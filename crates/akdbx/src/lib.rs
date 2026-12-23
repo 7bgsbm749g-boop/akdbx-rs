@@ -22,6 +22,7 @@ pub mod desktop_lock;
 pub mod entries;
 pub mod failure;
 pub mod field_rules;
+pub mod field_targets;
 pub mod fill_log;
 pub mod group_selection;
 pub mod group_tags;
