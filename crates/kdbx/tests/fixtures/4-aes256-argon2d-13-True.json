@@ -1,0 +1,18 @@
+{
+ "password": "synthetic p\u00e4ss \ud83d\udd11",
+ "xml_sha256": "9cd556e4d1fa244028b0b24a77045743d4ceb568c1c49560a8ea76c032594174",
+ "entries": 21,
+ "title": "Title \u4e2d\u6587",
+ "notes": "line 1\nline 2\ttab\r\nline 3",
+ "history_password": "p<&>\"'\u00e9\ud83d\ude00 end ",
+ "attachments": [
+  [
+   "file \u00e9.bin",
+   "689adecc5c45cffdf6c5aa22c99d6e50cadcffb5a31cbbad523b85ceb3cc467b"
+  ],
+  [
+   "empty.bin",
+   "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  ]
+ ]
+}

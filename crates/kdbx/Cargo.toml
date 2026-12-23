@@ -1,0 +1,27 @@
+[package]
+name = "akdbx-kdbx"
+description = "KDBX 3.1 and 4.x codec that keeps every element of the vault's XML"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+aes.workspace = true
+argon2.workspace = true
+base64.workspace = true
+cbc.workspace = true
+chacha20.workspace = true
+chrono.workspace = true
+flate2.workspace = true
+getrandom.workspace = true
+hmac.workspace = true
+salsa20.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+twofish.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
