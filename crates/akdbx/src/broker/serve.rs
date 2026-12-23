@@ -198,7 +198,7 @@ mod tests {
     fn start() -> Running {
         let (folder, base) = private_folder();
         let path = base.join("run/s");
-        let broker = Arc::new(Broker::new(None, 3600, Clock::monotonic(), Clock::wall()));
+        let broker = Broker::new(None, 3600, Clock::monotonic(), Clock::wall());
         let (stop, stopped) = UnixStream::pair().unwrap();
         let thread = std::thread::spawn({
             let path = path.clone();
@@ -228,7 +228,7 @@ mod tests {
         let locked = ask(&running.path, &json!({"action": "search"}));
         assert_eq!(locked, json!({"ok": false, "error": "vault locked"}));
         // A second listener on the same socket is refused.
-        let broker = Arc::new(Broker::new(None, 3600, Clock::monotonic(), Clock::wall()));
+        let broker = Broker::new(None, 3600, Clock::monotonic(), Clock::wall());
         assert!(serve(&running.path, &broker, None).is_err());
         let mut client = UnixStream::connect(&running.path).unwrap();
         client.write_all(b"\0\0\0\x02[]").unwrap();

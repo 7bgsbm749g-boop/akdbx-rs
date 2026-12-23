@@ -24,6 +24,7 @@ p256.workspace = true
 rcgen.workspace = true
 regex.workspace = true
 rsa.workspace = true
+rusqlite.workspace = true
 rustls.workspace = true
 rustls-native-certs.workspace = true
 rustls-pki-types.workspace = true

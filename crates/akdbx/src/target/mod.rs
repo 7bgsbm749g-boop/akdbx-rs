@@ -11,6 +11,7 @@ use crate::clock::Clock;
 use crate::json::{Object, Value, json};
 use crate::random;
 use crate::target_error::{DELIVERY, DeliveryError, TargetError};
+use parking_lot::Mutex;
 use std::collections::HashMap;
 use zeroize::Zeroizing;
 
@@ -182,6 +183,95 @@ impl<I> TargetPins<I> {
             Some((expires, identity)) if expires > self.clock.now() && protocol(request) => Ok(identity),
             _ => Err(TargetError::Unavailable),
         }
+    }
+}
+
+/// A pinned window, taken for its one fill.
+pub trait WindowPin {
+    /// As [`Typer::deliver`] for this window.
+    fn deliver(
+        &self,
+        steps: &[Step<'_>],
+        ready: Check<'_>,
+        guard: Option<Check<'_>>,
+    ) -> Result<(), DeliveryError>;
+}
+
+/// The window pins of a broker, whatever way its system has to fill a window.
+pub trait WindowRoute: Send + Sync {
+    fn pin(&self, request: &Object) -> Result<Value, PinError>;
+    /// Take the pin of a fill request, as [`TargetPins::consume`].
+    fn take(&self, request: &Object) -> Result<Box<dyn WindowPin + '_>, TargetError>;
+    fn clear(&self);
+}
+
+pub struct Windows<T: Typer> {
+    typer: T,
+    pins: Mutex<TargetPins<T::Identity>>,
+}
+
+impl<T: Typer> Windows<T> {
+    pub fn new(typer: T, clock: Clock, slots: Option<BrowserSlots>) -> Self {
+        Windows { typer, pins: Mutex::new(TargetPins::new(clock, slots)) }
+    }
+}
+
+struct Taken<'a, T: Typer> {
+    typer: &'a T,
+    identity: T::Identity,
+}
+
+impl<T: Typer> WindowPin for Taken<'_, T> {
+    fn deliver(
+        &self,
+        steps: &[Step<'_>],
+        ready: Check<'_>,
+        guard: Option<Check<'_>>,
+    ) -> Result<(), DeliveryError> {
+        self.typer.deliver(&self.identity, steps, ready, guard)
+    }
+}
+
+impl<T: Typer> WindowRoute for Windows<T> {
+    fn pin(&self, request: &Object) -> Result<Value, PinError> {
+        self.pins.lock().pin(&self.typer, request)
+    }
+
+    fn take(&self, request: &Object) -> Result<Box<dyn WindowPin + '_>, TargetError> {
+        let identity = self.pins.lock().consume(request)?;
+        Ok(Box::new(Taken { typer: &self.typer, identity }))
+    }
+
+    fn clear(&self) {
+        self.pins.lock().clear();
+    }
+}
+
+/// A system without keys for one window. Every pin refuses.
+#[cfg(not(target_os = "linux"))]
+struct NoWindows;
+
+#[cfg(not(target_os = "linux"))]
+impl WindowRoute for NoWindows {
+    fn pin(&self, _request: &Object) -> Result<Value, PinError> {
+        Err(TargetError::Unavailable.into())
+    }
+
+    fn take(&self, _request: &Object) -> Result<Box<dyn WindowPin + '_>, TargetError> {
+        Err(TargetError::Unavailable)
+    }
+
+    fn clear(&self) {}
+}
+
+/// The window route of this system.
+pub fn platform(clock: Clock, slots: Option<BrowserSlots>) -> Box<dyn WindowRoute> {
+    #[cfg(target_os = "linux")]
+    return Box::new(Windows::new(x11::X11Typer::default(), clock, slots));
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (clock, slots);
+        Box::new(NoWindows)
     }
 }
 

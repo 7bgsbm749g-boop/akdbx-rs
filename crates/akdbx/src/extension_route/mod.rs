@@ -42,12 +42,12 @@ pub mod versions;
 #[cfg(unix)]
 pub use channel::SocketHost;
 pub use channel::{Channel, HostConnection};
-pub use hub::ExtensionHub;
+pub use hub::{Digest, ExtensionHub};
 pub use pairing::pairing_code;
 pub use pins::{ExtensionPin, PinKind};
 pub(crate) use pins::{Needs, PinCall};
 pub use refusals::ExtensionError;
-pub use routed::{RoutedPin, RoutedTargets};
+pub use routed::{RoutedPin, RoutedTargets, Routes};
 pub use services::{HeldText, NoServices, Services};
 pub use versions::{EXTENSION_VERSION, built_version, version_status};
 

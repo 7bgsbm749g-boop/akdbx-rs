@@ -17,6 +17,7 @@ use crate::browser_password::valid_read_selector;
 use crate::card_processor::{self, CheckoutKind, checkout_keys, digit_spec, secure_url};
 use crate::field_rules::{BDAY_FIELDS, CARD_FIELDS, IDENTITY_FIELDS};
 use crate::json::{Object, SecretObject, Value, has_only, json, refused};
+use crate::namecheap;
 use crate::page_url::LIMIT;
 use crate::password_frames;
 use crate::random;
@@ -512,6 +513,20 @@ impl ExtensionHub {
         let mut answer = json!({"ok": true, "target": token, "expires_in": TTL as i64, "field": field});
         answer[format!("{}_delivery", kind.name())] = json!(DELIVERY);
         Ok(answer)
+    }
+}
+
+impl namecheap::Extension for ExtensionHub {
+    fn pin_namecheap(&self, request: &Object) -> std::result::Result<Value, namecheap::PinError> {
+        ExtensionHub::pin_namecheap(self, request).map_err(|error| match error {
+            ExtensionError::Page("page-focus") => namecheap::PinError::PageInactive,
+            ExtensionError::Reason("refused") => namecheap::PinError::Refused,
+            _ => namecheap::PinError::Other,
+        })
+    }
+
+    fn namecheap_controls(&self, request: &Object) -> Option<Value> {
+        ExtensionHub::namecheap_controls(self, request).ok()
     }
 }
 

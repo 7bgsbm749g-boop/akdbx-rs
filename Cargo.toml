@@ -27,6 +27,7 @@ p256 = { version = "0.14", features = ["ecdsa", "ecdh", "pkcs8", "pem"] }
 rcgen = "0.14"
 regex = "1"
 rsa = "0.9"
+rusqlite = { version = "0.44", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-native-certs = "0.8"
 rustls-pki-types = "1"

@@ -88,6 +88,11 @@ impl ExtensionHub {
         self.services.read().clone()
     }
 
+    /// The user's own processor origins. None while the vault is locked.
+    pub fn approved_processors(&self, broker: &Broker) -> Vec<String> {
+        broker.vault().map_or_else(Vec::new, |open| self.services().approved_processors(&open.vault))
+    }
+
     /// Use a new signed origin statement, and send it to every attached extension.
     pub fn set_identity(&self, broker: &Broker, identity: Option<Arc<Identity>>) {
         self.state.lock().identity = identity;
@@ -155,12 +160,6 @@ impl ExtensionHub {
         state
     }
 
-    /// The link that unlocks the vault. A blocked one is never offered: the agent replaces it after it asked the user.
-    pub(super) fn unlock_url(&self) -> Option<String> {
-        let services = self.services();
-        services.unlock_url().filter(|url| !url.is_empty() && !services.unlock_blocked())
-    }
-
     /// What the extension knows about this broker.
     pub(super) fn state_message(&self, broker: &Broker, channel: &Channel, kind: Option<&str>) -> Value {
         let (paired, identity) = {
@@ -187,7 +186,7 @@ impl ExtensionHub {
         if !paired {
             message.insert("pairing".into(), self.pairing_info(broker, &channel.digest).json(None));
         }
-        if let Some(url) = self.unlock_url().filter(|_| locked) {
+        if let Some(url) = unlock_url(broker).filter(|_| locked) {
             message.insert("unlock_url".into(), json!(url));
         }
         Value::Object(message)
@@ -280,7 +279,7 @@ impl ExtensionHub {
             return;
         }
         // An approved key that attaches (again) can be used now: wake the waits for it.
-        self.announce(&[channel.digest]);
+        self.announce(broker, &[channel.digest]);
         while !channel.is_closed() {
             if !channel.wait_readable(Duration::from_secs(1)) {
                 if self.state.lock().closed {
@@ -326,6 +325,11 @@ impl ExtensionHub {
         // A thread that cannot start frees its place, and the extension's own time limit ends the request.
         let _ = std::thread::Builder::new().name("akdbx-extension-request".to_owned()).spawn(work);
     }
+}
+
+/// The link that unlocks the vault. A blocked one is never offered: the agent replaces it after it asked the user.
+pub(super) fn unlock_url(broker: &Broker) -> Option<String> {
+    broker.unlock_url().filter(|url| !url.is_empty() && !broker.unlock_blocked())
 }
 
 fn respond(channel: &Channel, id: &str, result: Value) {

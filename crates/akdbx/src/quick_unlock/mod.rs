@@ -318,7 +318,7 @@ fn saved_keys(plain: &[u8]) -> Option<SavedKeys> {
 }
 
 /// The parts of a page address that must agree. The default port and no port are the same.
-fn page_origin(url: &str) -> Result<(String, String, Option<u16>), InvalidUrl> {
+pub fn page_origin(url: &str) -> Result<(String, String, Option<u16>), InvalidUrl> {
     let parts = UrlParts::parse(url)?;
     let default = match parts.scheme.as_str() {
         "https" => Some(443),

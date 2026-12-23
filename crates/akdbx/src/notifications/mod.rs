@@ -11,9 +11,13 @@ mod state;
 pub mod unlock;
 pub mod write;
 
+pub use card::CardSaveNotifications;
+pub use pairing::PairingNotifications;
 pub use send::{MAX_DELIVERY_INPUT, post_event};
+pub use sms::SmsNotifications;
 pub use state::{MAX_STATE_FILE, StateError};
 pub use unlock::{StatePaths, UnlockNotifications, capabilities};
+pub use write::WriteNotifications;
 
 use crate::clock::Clock;
 use crate::json::{self, Object, Value, json};

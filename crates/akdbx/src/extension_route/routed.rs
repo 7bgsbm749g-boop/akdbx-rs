@@ -4,8 +4,10 @@ use super::FillRoute;
 use super::hub::ExtensionHub;
 use super::pins::{ExtensionPin, PinKind};
 use crate::android_route::{AndroidPin, AndroidTargets};
+use crate::broker::Broker;
 use crate::browser_slots::{PinError, refuse_extension};
 use crate::card_processor::CheckoutKind;
+use crate::cards;
 use crate::field_targets::{FieldPin, FieldTargets, Fill, PinContext};
 use crate::json::{Object, Value, json};
 use crate::native_fields::{NativeFields, NativePin};
@@ -138,5 +140,63 @@ impl<C: FieldTargets> FieldTargets for RoutedTargets<C> {
 
     fn close(&self) {
         self.cdp.close();
+    }
+}
+
+/// A pin of any route on its way through a component of the broker.
+struct Taken<C: FieldTargets> {
+    targets: Arc<RoutedTargets<C>>,
+    pin: Option<RoutedPin<C::Pin>>,
+    field: String,
+    /// `phone_digit` and `of_last` when the field is one box of a split phone number.
+    digits: Option<Object>,
+}
+
+/// The routes as the card and identity components use them. One manager serves its own kind.
+pub struct Routes<C: FieldTargets>(pub Arc<RoutedTargets<C>>);
+
+impl<C: FieldTargets + 'static> cards::Targets for Routes<C> {
+    fn pin(&self, broker: &Broker, request: &Object) -> Result<Value, cards::PinRefusal> {
+        let approved = || self.0.hub.approved_processors(broker);
+        let context = PinContext { approved: &approved, passed: None };
+        self.0.pin(request, context).map_err(|error| match error {
+            PinError::Slot(error) => cards::PinRefusal::Slot(error.0),
+            PinError::Target(error) => cards::PinRefusal::Check(error.reason()),
+        })
+    }
+
+    fn consume(&self, _broker: &Broker, target: Option<&Value>) -> Option<Box<dyn cards::Pin>> {
+        let pin = self.0.take(target?.as_str()?).ok()?;
+        let digits = pin.digit_boxes().map(|boxes| {
+            Object::from_iter([("phone_digit".to_owned(), json!(1)), ("of_last".to_owned(), json!(boxes))])
+        });
+        let field = pin.field().to_owned();
+        Some(Box::new(Taken { targets: self.0.clone(), pin: Some(pin), field, digits }))
+    }
+}
+
+impl<C: FieldTargets> cards::Pin for Taken<C> {
+    fn field(&self) -> &str {
+        &self.field
+    }
+
+    fn request(&self) -> Option<&Object> {
+        self.digits.as_ref()
+    }
+
+    fn fill(&mut self, broker: &Broker, delivery: cards::Delivery) -> Value {
+        let Some(pin) = self.pin.take() else {
+            return cards::failure(self.targets.kind().name(), false);
+        };
+        let approved = || self.targets.hub.approved_processors(broker);
+        let fill = Fill {
+            value: delivery.value,
+            field: delivery.field,
+            ready: delivery.ready,
+            deadline: Some(delivery.deadline),
+            notify_page: delivery.notify_page,
+            approved: &approved,
+        };
+        self.targets.fill(pin, &fill)
     }
 }

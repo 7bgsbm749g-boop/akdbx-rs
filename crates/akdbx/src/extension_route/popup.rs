@@ -5,13 +5,15 @@
 
 use super::channel::Channel;
 use super::facts::{Facts, Place, card_route, facts, identity_route, is_pin_id, login_origin};
-use super::hub::{ExtensionHub, drop_oldest};
+use super::hub::{ExtensionHub, drop_oldest, unlock_url};
 use super::refusals::{ExtensionError, REFUSED, Result, require};
 use super::versions::{POPUP_SMS, POPUP_TOTP};
 use super::*;
 use crate::broker::{Broker, EntryRef, OpenVault};
+use crate::cards;
 use crate::entries::{self, allowed_origins, is_card, is_identity, is_secret_record, passwordless_method};
 use crate::field_rules::{CARD_FIELDS, IDENTITY_FIELDS};
+use crate::identities;
 use crate::json::{self, Object, SecretObject, Value, has_only, json, refused};
 use crate::passkey_window;
 use crate::random;
@@ -93,7 +95,7 @@ impl ExtensionHub {
         }
         if broker.locked() {
             let mut answer = refused("vault locked");
-            if let Some(url) = self.unlock_url() {
+            if let Some(url) = unlock_url(broker) {
                 answer["unlock_url"] = json!(url);
             }
             return Ok(answer);
@@ -191,8 +193,16 @@ impl ExtensionHub {
         card_route(&facts.chain, &services.approved_processors(vault))?;
         let now = broker.wall_clock.now();
         let cards = live_entries(vault).into_iter().filter(|entry| is_card(vault, *entry));
-        let row =
-            |entry| Some((services.card_label(vault, entry, now)?, Choice::Card(reference(open, entry))));
+        let row = |entry| {
+            let card = cards::metadata(vault, entry).ok()?;
+            // A card that is over can fill nothing.
+            cards::value_for(vault, entry, "cc-number", None, now).ok()?;
+            let mut item = Object::new();
+            item.insert("title".into(), json!(card.title));
+            item.insert("brand".into(), json!(card.brand.name()));
+            item.insert("last_four".into(), json!(card.last_four));
+            Some((item, Choice::Card(reference(open, entry))))
+        };
         Ok(cards.filter_map(row).collect())
     }
 
@@ -243,7 +253,7 @@ impl ExtensionHub {
             Choice::Card(entry) => self.card_values(broker, entry, &selection.facts, &roles)?,
             Choice::Identity(entry) => {
                 identity_route(chain)?;
-                self.identity_values(entry, &roles)?
+                Self::identity_values(entry, &roles)?
             }
         };
         require(!values.is_empty())?;
@@ -289,23 +299,22 @@ impl ExtensionHub {
         for role in &roles.names {
             require(CARD_FIELDS.contains(role))?;
             let now = broker.wall_clock.now();
-            match services.card_value(vault, entry.entry, role, roles.format(role), now) {
-                Some(value) => values.push(((*role).to_owned(), value)),
+            match cards::value_for(vault, entry.entry, role, roles.format(role), now) {
+                Ok(value) => values.push(((*role).to_owned(), value)),
                 // A card can be without its security code.
-                None => require(*role == "cc-csc")?,
+                Err(_) => require(*role == "cc-csc")?,
             }
         }
         Ok(values)
     }
 
     /// The details that the identity has. An empty one is left out and never made up.
-    fn identity_values(&self, entry: &EntryRef, roles: &Roles) -> Result<Values> {
+    fn identity_values(entry: &EntryRef, roles: &Roles) -> Result<Values> {
         require(roles.formats.is_empty())?;
-        let services = self.services();
         let mut values = Values::new();
         for role in &roles.names {
             require(IDENTITY_FIELDS.contains(role))?;
-            if let Some(value) = services.identity_value(entry.vault(), entry.entry, role) {
+            if let Some(value) = identities::value_for(entry.vault(), entry.entry, role) {
                 values.push(((*role).to_owned(), value));
             }
         }

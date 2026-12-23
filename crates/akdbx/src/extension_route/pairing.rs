@@ -79,7 +79,7 @@ impl ExtensionHub {
         };
         let base = broker.writes.public_base().filter(|base| base.starts_with("https://"));
         // A blocked unlock link also blocks pairing: both take the master password.
-        let base = base.filter(|_| !self.services().unlock_blocked());
+        let base = base.filter(|_| !broker.unlock_blocked());
         let url = base.map(|base| format!("{}/extension/pair?token={token}", base.trim_end_matches('/')));
         PairingInfo { code: pairing_code(digest), url }
     }
@@ -122,7 +122,7 @@ impl ExtensionHub {
                 state.approve(pending.digest);
                 pending.digest
             };
-            self.announce_one(&digest);
+            self.announce_one(broker, &digest);
         }
         self.refresh(broker);
         true
@@ -142,22 +142,22 @@ impl ExtensionHub {
     }
 
     /// Wake the waits for these keys when they are approved and attached.
-    pub fn announce(&self, digests: &[Digest]) {
+    pub fn announce(&self, broker: &Broker, digests: &[Digest]) {
         let _paired = self.paired.lock();
         for digest in digests {
-            self.announce_one(digest);
+            self.announce_one(broker, digest);
         }
     }
 
     /// The caller holds `paired`. The event means that the browser can fill now, so without a connection it waits
     /// for the key's next one.
-    fn announce_one(&self, digest: &Digest) {
+    fn announce_one(&self, broker: &Broker, digest: &Digest) {
         let browser = {
             let state = self.state.lock();
             state.paired_channels().find(|channel| channel.digest == *digest).map(|channel| channel.browser)
         };
         if let Some(browser) = browser {
-            self.services().publish_paired(&pairing_code(digest), browser);
+            broker.pairing_notifications.publish_paired(&pairing_code(digest), browser);
         }
     }
 
