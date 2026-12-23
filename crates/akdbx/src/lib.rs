@@ -26,6 +26,8 @@ pub mod json;
 #[cfg(target_os = "linux")]
 pub mod linux_fields;
 pub mod local_https;
+#[cfg(unix)]
+pub mod lock_watch;
 pub mod memory_guard;
 pub mod merge;
 pub mod namecheap;
@@ -57,6 +59,8 @@ pub mod target_error;
 mod testing;
 pub mod text;
 pub mod totp;
+#[cfg(unix)]
+mod unix_wait;
 pub mod unlock_keys;
 pub mod vault_lock;
 pub mod versions;
