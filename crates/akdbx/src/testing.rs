@@ -64,6 +64,11 @@ impl Bench {
         times.1 += seconds;
     }
 
+    /// Set the wall clock, for codes that depend on the time.
+    pub fn set_wall(&self, seconds: f64) {
+        self.times.lock().1 = seconds;
+    }
+
     pub fn ask(&self, request: Value) -> Value {
         self.broker.dispatch(request.as_object().expect("an object"), None)
     }

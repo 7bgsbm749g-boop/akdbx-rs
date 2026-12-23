@@ -341,7 +341,7 @@ impl Broker {
     // ----- pins -----
 
     /// The route of a request in a browser, which leaves the request. `None` for an unknown one.
-    fn route(&self, request: &mut Object) -> Option<FillRoute> {
+    pub(crate) fn route(&self, request: &mut Object) -> Option<FillRoute> {
         match request.shift_remove("route") {
             // The extension reads only in the top document.
             None if request.get("mode").is_some_and(|mode| mode == "read")
