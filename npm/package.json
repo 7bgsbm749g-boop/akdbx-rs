@@ -1,0 +1,41 @@
+{
+  "name": "akdbx",
+  "version": "0.0.0",
+  "description": "A secret-withholding KeePass autofill broker for local agents",
+  "license": "MIT",
+  "homepage": "https://github.com/7bgsbm749g-boop/akdbx#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/7bgsbm749g-boop/akdbx.git"
+  },
+  "bugs": {
+    "url": "https://github.com/7bgsbm749g-boop/akdbx/issues"
+  },
+  "keywords": [
+    "keepass",
+    "kdbx",
+    "password-manager",
+    "autofill",
+    "ai-agents",
+    "totp"
+  ],
+  "bin": {
+    "akdbx": "bin/akdbx.js",
+    "akdbx-browser-import": "bin/akdbx-browser-import.js"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "wheels/",
+    "LICENSE",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "os": [
+    "linux",
+    "darwin",
+    "win32"
+  ]
+}
