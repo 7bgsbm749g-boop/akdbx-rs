@@ -338,7 +338,21 @@ impl Document {
         if !valid_text(text) {
             return Err(XmlError("the XML has a forbidden character"));
         }
-        Parser { data: text, at: 0, document: Document { nodes: Vec::new(), root: NodeId(0) } }.run()
+        Parser { data: text, at: 0, document: Document::empty(), exact: false }.run()
+    }
+
+    /// Parse a document that is not a vault: all whitespace stays, and names can have a namespace prefix. A
+    /// namespace declaration is an attribute like the others; the caller gives the prefixes their meaning.
+    /// The text is decoded already, so an encoding in its declaration has no meaning.
+    pub fn parse_exact(text: &str) -> Result<Document, XmlError> {
+        if !valid_text(text) {
+            return Err(XmlError("the XML has a forbidden character"));
+        }
+        Parser { data: text, at: 0, document: Document::empty(), exact: true }.run()
+    }
+
+    fn empty() -> Document {
+        Document { nodes: Vec::new(), root: NodeId(0) }
     }
 
     /// The document as ASCII bytes, with character references for all other text.
@@ -425,6 +439,8 @@ struct Parser<'a> {
     data: &'a str,
     at: usize,
     document: Document,
+    /// Keep all whitespace and allow namespaces.
+    exact: bool,
 }
 
 struct Open {
@@ -468,7 +484,8 @@ impl<'a> Parser<'a> {
         }
         // Only the built-in `xml:` prefix has a meaning here. A vault with another namespace is
         // refused, because a copy of a part of it could lose the declaration.
-        if name == "xmlns" || name.contains(':') && !name.starts_with("xml:") {
+        let namespace = name == "xmlns" || name.contains(':') && !name.starts_with("xml:");
+        if namespace && !self.exact {
             return Err(XmlError("the XML uses a namespace"));
         }
         self.at += length;
@@ -478,12 +495,16 @@ impl<'a> Parser<'a> {
     fn run(mut self) -> Result<Document, XmlError> {
         if self.rest().starts_with("<?xml") && self.data.as_bytes().get(5).copied().is_some_and(blank) {
             let declaration = self.take_until("?>", "the XML declaration has no end")?;
+            if self.exact && !valid_declaration(&declaration[5..]) {
+                return Err(XmlError("the XML declaration is invalid"));
+            }
             if let Some((_, encoding)) = declaration.split_once("encoding") {
                 let encoding = encoding.trim_start_matches([' ', '\t', '\r', '\n', '=']);
                 let name = encoding.get(1..).and_then(|value| value.split(['"', '\'']).next()).unwrap_or("");
                 if !["utf-8", "utf8", "us-ascii", "ascii"]
                     .iter()
                     .any(|known| name.eq_ignore_ascii_case(known))
+                    && !self.exact
                 {
                     return Err(XmlError("the XML has an unsupported encoding"));
                 }
@@ -516,6 +537,10 @@ impl<'a> Parser<'a> {
                 let target = self.name()?;
                 if target.eq_ignore_ascii_case("xml") {
                     return Err(XmlError("the XML declaration is not at the start"));
+                }
+                let separated = self.rest().starts_with("?>") || self.peek().is_some_and(blank);
+                if self.exact && (!separated || target.contains(':')) {
+                    return Err(XmlError("the XML has an invalid processing instruction"));
                 }
                 let text = self.take_until("?>", "a processing instruction has no end")?;
                 if let Some(parent) = open.last() {
@@ -553,6 +578,7 @@ impl<'a> Parser<'a> {
                         Some(value) => value == "preserve",
                         None => open.last().is_some_and(|parent| parent.preserve),
                     };
+                    let preserve = preserve || self.exact;
                     open.push(Open { node, preserve });
                 }
             } else {
@@ -656,6 +682,36 @@ impl<'a> Parser<'a> {
     }
 }
 
+/// True for a version, then maybe an encoding and `standalone`: each a name with a quoted value.
+fn valid_declaration(text: &str) -> bool {
+    let space = [' ', '\t', '\r', '\n'];
+    let mut rest = text;
+    let mut next = 0;
+    while !rest.trim_start_matches(space).is_empty() {
+        let part = rest.trim_start_matches(space);
+        let Some((name, value)) = part.split_once('=') else { return false };
+        let value = value.trim_start_matches(space);
+        let Some(quote) = value.chars().next().filter(|c| matches!(c, '"' | '\'')) else { return false };
+        let Some((value, after)) = value[1..].split_once(quote) else { return false };
+        let known = ["version", "encoding", "standalone"];
+        let Some(place) = known.iter().position(|known| *known == name.trim_end_matches(space)) else {
+            return false;
+        };
+        let plain = value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+        let good = match place {
+            0 => plain,
+            1 => plain && value.starts_with(|c: char| c.is_ascii_alphabetic()),
+            _ => matches!(value, "yes" | "no"),
+        };
+        if !good || part.len() == rest.len() || place < next || next == 0 && place != 0 {
+            return false;
+        }
+        next = place + 1;
+        rest = after;
+    }
+    next > 0
+}
+
 /// XML line ends: CR LF and CR are read as LF.
 fn newlines(text: &str) -> String {
     if text.contains('\r') { text.replace("\r\n", "\n").replace('\r', "\n") } else { text.to_owned() }
@@ -721,6 +777,20 @@ mod tests {
             "<a t=\"&#10;&quot;\">&lt;&#128512;&#233;&#13;</a>"
         );
         assert_eq!(round("<a><![CDATA[<x>]]></a>"), "<a>&lt;x&gt;</a>");
+    }
+
+    #[test]
+    fn an_exact_document_keeps_blanks_and_namespaces() {
+        let text = "<?xml version='1.0' encoding='x'?><n:a xmlns:n=\"u\"> <b/> </n:a>";
+        let document = Document::parse_exact(text).unwrap();
+        assert_eq!(document.tag(document.root()), "n:a");
+        assert_eq!(document.to_bytes(), b"<n:a xmlns:n=\"u\"> <b/> </n:a>");
+        assert!(Document::parse(text.as_bytes()).is_err());
+        for declaration in
+            ["", "version=1", "encoding='x'", "version='1.0'encoding='x'", "version='1.0' x='y'"]
+        {
+            assert!(Document::parse_exact(&format!("<?xml {declaration}?><a/>")).is_err(), "{declaration}");
+        }
     }
 
     #[test]
