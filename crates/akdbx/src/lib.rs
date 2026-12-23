@@ -49,10 +49,12 @@ pub mod runtime;
 pub mod selection;
 pub mod site_access;
 pub mod site_access_server;
+pub mod site_url;
 pub mod sms;
 pub mod target;
 #[cfg(test)]
 mod testing;
+pub mod text;
 pub mod totp;
 pub mod unlock_keys;
 pub mod vault_lock;
