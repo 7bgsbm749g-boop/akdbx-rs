@@ -118,7 +118,8 @@ fn number(number: &serde_json::Number) -> String {
     format!("{digits}e{sign}{exponent:0>2}")
 }
 
-fn string(value: &str, ascii: bool, output: &mut String) {
+/// Add a JSON string to `output`.
+pub fn string(value: &str, ascii: bool, output: &mut String) {
     output.push('"');
     for c in value.chars() {
         match c {
