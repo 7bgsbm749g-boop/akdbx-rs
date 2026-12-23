@@ -57,7 +57,8 @@ fn keys_and_addresses_round_trip_without_the_key_in_debug_text() {
 fn invalid_setups_have_one_fixed_error() {
     let long = "x".repeat(4097);
     let short_key = "A".repeat(207);
-    let mut values: Vec<String> = ["", &long, "123456", "abc!", "JBSWY3DP", &short_key].map(String::from).into();
+    let mut values: Vec<String> =
+        ["", &long, "123456", "abc!", "JBSWY3DP", &short_key].map(String::from).into();
     values.push("otpauth-migration://offline?data=synthetic".into());
     values.push(format!("{KEY}="));
     values.push(format!("{KEY}\n{KEY}"));
@@ -137,5 +138,8 @@ fn origins_are_exact() {
     let origin = https_origin("HTTPS://EXAMPLE.com./login?a#b").unwrap();
     assert_eq!((origin.scheme, origin.host.as_str(), origin.port), ("https", "example.com.", 443));
     assert_eq!(https_origin("https://[2001:DB8:0::1]:8443").unwrap().host, "2001:db8::1");
-    assert_ne!(https_origin("https://xn--fa-hia.test/challenge"), https_origin("https://fass.test/challenge"));
+    assert_ne!(
+        https_origin("https://xn--fa-hia.test/challenge"),
+        https_origin("https://fass.test/challenge")
+    );
 }

@@ -10,7 +10,7 @@ use akdbx_kdbx::xml::valid_text;
 use akdbx_kdbx::{Entry, Group, NewEntry, Vault, encode64};
 use chrono::{DateTime, Timelike, Utc};
 use indexmap::IndexMap;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -111,6 +111,47 @@ pub fn sso_method(vault: &Vault, entry: Entry) -> Option<&'static str> {
         return None;
     }
     SSO_METHODS.into_iter().find(|known| entry.field(vault, AUTH_METHOD) == Some(known))
+}
+
+/// A captured authenticator that waits until the site accepted a code.
+pub const TOTP_PENDING: &str = "akdbx.pending-otp";
+/// A new passkey that waits until the site accepted it.
+pub const PASSKEY_PENDING: &str = "akdbx.pending-passkey";
+
+/// Whether the entry has a complete passkey in KeePassXC's form. StrongBox names the credential differently.
+pub fn has_passkey(vault: &Vault, entry: Entry) -> bool {
+    let set = |key: &str| entry.field(vault, key).is_some_and(|value| !value.is_empty());
+    (set("KPEX_PASSKEY_GENERATED_USER_ID") || set("KPEX_PASSKEY_CREDENTIAL_ID"))
+        && set("KPEX_PASSKEY_PRIVATE_KEY_PEM")
+        && set("KPEX_PASSKEY_RELYING_PARTY")
+}
+
+/// The names of the captured secrets of an entry.
+pub const CAPTURED_FIELDS: &str = "akdbx.captured-fields";
+
+/// Whether a capture may write this custom field: not a standard, authenticator, URL or akdbx field.
+pub fn is_capture_field(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    name.len() <= 64
+        && name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !["title", "username", "password", "url", "notes", "otp"].contains(&lower.as_str())
+        && !["akdbx", "kp2a_url", "totp"].iter().any(|prefix| lower.starts_with(prefix))
+}
+
+/// The captured fields that exist. A protected marker is never read.
+pub fn captured_fields(vault: &Vault, entry: Entry) -> Vec<String> {
+    if entry.is_protected(vault, CAPTURED_FIELDS) {
+        return Vec::new();
+    }
+    let names = entry.field(vault, CAPTURED_FIELDS).unwrap_or("");
+    let found: BTreeSet<&str> = names
+        .split(',')
+        .filter(|name| {
+            is_capture_field(name) && entry.field(vault, name).is_some() && entry.is_protected(vault, name)
+        })
+        .collect();
+    found.into_iter().map(str::to_owned).collect()
 }
 
 // ----- origins -----

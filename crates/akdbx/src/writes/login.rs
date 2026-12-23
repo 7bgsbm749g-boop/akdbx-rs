@@ -286,24 +286,23 @@ impl Writes {
         broker
             .commit(
                 |candidate| {
-                    let entry = match uuid {
+                    match uuid {
                         Some(uuid) => {
                             let entry = selected(candidate, uuid, &values)?;
                             check_has_password(candidate, entry)?;
                             let changed = next_version_time(candidate, entry, &broker.wall_clock, None)?;
                             entry.save_history(candidate);
+                            entry.set_field(candidate, PASSWORD, secret, Some(true));
                             entries::set_modified(candidate, entry, changed);
-                            entry
                         }
                         None => {
                             if duplicate(candidate, &values) {
                                 return refuse(DUPLICATE);
                             }
                             let group = group_for(candidate, &values["group"], false)?;
-                            append_entry(candidate, group, &values, "", None)
+                            append_entry(candidate, group, &values, secret, None);
                         }
-                    };
-                    entry.set_field(candidate, PASSWORD, secret, Some(true));
+                    }
                     Ok(())
                 },
                 |candidate| {

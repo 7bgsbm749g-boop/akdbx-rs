@@ -3,6 +3,8 @@
 //! Lock order: the unlock link, the vault session, the vault lock, then the short locks (`state`, the write
 //! store and those of the components). A short lock is never held while another component runs.
 
+mod dispatch;
+mod search;
 mod session;
 
 use crate::clock::Clock;

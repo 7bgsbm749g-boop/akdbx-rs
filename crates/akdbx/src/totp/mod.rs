@@ -30,8 +30,7 @@ impl std::error::Error for TotpError {}
 
 pub const INVALID_SETUP: TotpError =
     TotpError("invalid TOTP setup; use a Base32 key or supported otpauth TOTP URI");
-pub const NO_SETUP: TotpError =
-    TotpError("no TOTP configuration on this entry; import it privately first");
+pub const NO_SETUP: TotpError = TotpError("no TOTP configuration on this entry; import it privately first");
 pub const UNSUPPORTED_SETUP: TotpError =
     TotpError("unsupported saved TOTP configuration; import it privately again");
 pub const INVALID_CLOCK: TotpError = TotpError("invalid authenticator clock; no code filled");

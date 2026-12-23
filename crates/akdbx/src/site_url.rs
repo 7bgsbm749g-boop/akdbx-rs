@@ -38,7 +38,7 @@ pub struct UrlParts {
     pub fragment: String,
 }
 
-fn split_once_or<'a>(text: &'a str, mark: char) -> (&'a str, &'a str) {
+fn split_once_or(text: &str, mark: char) -> (&str, &str) {
     text.split_once(mark).unwrap_or((text, ""))
 }
 
@@ -387,7 +387,7 @@ pub fn normalize_site_url(typed: &str) -> Result<String> {
     };
     let parts = UrlParts::parse(&value).or(Err(Refused))?;
     let mut host = parts.hostname().ok_or(Refused)?;
-    let mut port = parts.port()?;
+    let mut port = parts.port().or(Err(Refused))?;
     if !matches!(parts.scheme.as_str(), "http" | "https") || parts.has_userinfo() {
         return Err(Refused);
     }
@@ -400,7 +400,7 @@ pub fn normalize_site_url(typed: &str) -> Result<String> {
             return Err(Refused);
         }
         if !host.is_ascii() {
-            host = site_origin(&format!("https://{host}"))?.host;
+            host = site_origin(&format!("https://{host}")).or(Err(Refused))?.host;
         }
         if ends_in_number(&host) {
             return Err(Refused);
