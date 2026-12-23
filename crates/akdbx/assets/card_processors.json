@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "origins": [
+    {"origin": "https://checkoutshopper-live.adyen.com"},
+    {"origin": "https://js.stripe.com"},
+    {"origin": "https://www.computop-paygate.com"}
+  ],
+  "removed": []
+}

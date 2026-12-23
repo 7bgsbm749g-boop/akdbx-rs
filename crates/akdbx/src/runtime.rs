@@ -5,6 +5,8 @@ pub use unix::*;
 
 #[cfg(unix)]
 mod unix {
+    #![allow(clippy::unnecessary_cast)] // The field types differ between Linux and macOS.
+
     use rustix::fs::{
         AtFlags, FlockOperation, Mode, OFlags, Stat, fchmod, flock, fstat, mkdirat, open, openat, statat,
         unlinkat,

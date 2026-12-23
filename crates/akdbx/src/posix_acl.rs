@@ -42,7 +42,9 @@ pub fn parse(raw: &[u8]) -> io::Result<Vec<AclEntry>> {
     let entries = raw.strip_prefix(&VERSION.to_le_bytes()).filter(|rest| rest.len().is_multiple_of(8));
     let entries = entries.ok_or_else(|| unknown("an ACL with an unknown form"))?;
     Ok(entries
-        .chunks_exact(8)
+        .as_chunks::<8>()
+        .0
+        .iter()
         .map(|e| {
             (
                 u16::from_le_bytes([e[0], e[1]]),

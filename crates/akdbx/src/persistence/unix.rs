@@ -1,5 +1,7 @@
 //! The vault file on Linux and macOS: anchored folders, private files, one lock and an atomic replacement.
 
+#![allow(clippy::unnecessary_cast)] // The field types differ between Linux and macOS.
+
 use super::{OpenError, SaveError, open_encrypted, serialize_encrypted};
 use crate::json::{self, Object, json};
 use crate::runtime::{self, FOLDER_FLAGS, client_uid, own_uid, serves_another_user};
@@ -45,7 +47,6 @@ fn refuse<T>(message: &'static str) -> Result<T> {
 /// Device, inode, size, and the times of the last write and change in nanoseconds.
 pub type FileIdentity = (u64, u64, u64, i128, i128);
 
-#[allow(clippy::unnecessary_cast)] // The field types differ between Linux and macOS.
 fn identity(info: &Stat) -> FileIdentity {
     let nanos = |seconds: i64, nanos: i64| i128::from(seconds) * 1_000_000_000 + i128::from(nanos);
     (

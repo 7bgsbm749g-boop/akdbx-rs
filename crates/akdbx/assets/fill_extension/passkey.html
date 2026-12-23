@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>akdbx passkey</title><link rel="stylesheet" href="popup.css"></head>
+<body class="passkey">
+<h1 id="heading">Passkey</h1>
+<p id="origin" class="origin" hidden></p>
+<p id="status" role="status">Loading the request…</p>
+<p id="account" hidden></p>
+<ul id="choices"></ul>
+<div id="other" hidden>
+  <button id="fallback" type="button">Use another device or security key</button>
+  <button id="cancel" type="button">Cancel</button>
+</div>
+<p id="note" class="footer" hidden></p>
+<script src="api.js"></script>
+<script src="passkey.js"></script>
+</body>
+</html>
