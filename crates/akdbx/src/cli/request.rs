@@ -490,3 +490,81 @@ pub fn check_response(response: &Object, expected: &str) -> Result<()> {
         Some(_) => invalid(INVALID),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ORIGIN: &str = "https://node.example:9443";
+
+    fn check(answer: Value) -> std::result::Result<(), String> {
+        check_response(answer.as_object().unwrap(), ORIGIN).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn origins_are_the_same_with_the_same_host_and_port() {
+        assert!(same_origin("https://Node.example", "https://node.example:443/"));
+        for other in ["https://node.example:444", "http://node.example", "https://node.example/a", "", "node"]
+        {
+            assert!(!same_origin("https://node.example", other), "{other}");
+        }
+        assert!(!same_origin("no origin", "no origin"));
+    }
+
+    #[test]
+    fn a_link_leads_to_the_configured_origin_with_one_token() {
+        for name in ["pairing_url", "private_url", "unlock_url"] {
+            assert_eq!(check(json!({"ok": true, name: format!("{ORIGIN}/unlock?token=abc")})), Ok(()));
+        }
+        for link in [
+            json!("https://other.example:9443/unlock?token=abc"),
+            json!("https://node.example/unlock?token=abc"),
+            json!("http://node.example:9443/unlock?token=abc"),
+            json!("https://user@node.example:9443/unlock?token=abc"),
+            json!(format!("{ORIGIN}/unlock?token=abc#part")),
+            json!(format!("{ORIGIN}/unlock?token=")),
+            json!(format!("{ORIGIN}/unlock?token=abc&token=def")),
+            json!(format!("{ORIGIN}/unlock?token=abc&next=x")),
+            json!(format!("{ORIGIN}/unlock")),
+            json!(7),
+        ] {
+            assert!(check(json!({"ok": true, "unlock_url": link})).is_err(), "{link}");
+        }
+        let link = json!(format!("{ORIGIN}/unlock?token=abc"));
+        for origin in ["http://node.example:9443", "https://node.example:9443/page", "https://a@node.example"]
+        {
+            assert!(check_unlock_url(Some(&link), origin).is_err(), "{origin}");
+        }
+    }
+
+    #[test]
+    fn an_answer_has_typed_common_fields() {
+        assert_eq!(check(json!({"ok": false, "error": "no", "locked": true, "version": "1"})), Ok(()));
+        for answer in [
+            json!({}),
+            json!({"ok": 1}),
+            json!({"ok": true, "locked": "yes"}),
+            json!({"ok": true, "version": 1}),
+            json!({"ok": false, "error": null}),
+            json!({"ok": true, "totp_import_protocol": 2}),
+        ] {
+            assert!(check(answer.clone()).is_err(), "{answer}");
+        }
+    }
+
+    #[test]
+    fn long_operations_have_long_time_limits() {
+        for (request, seconds) in [
+            (json!({"action": "ping"}), 5),
+            (json!({"action": "lock"}), 490),
+            (json!({"action": "merge"}), 240),
+            (json!({"action": "merge", "refresh_target": true}), 480),
+            (json!({"action": "sms-wait", "timeout": 120}), 130),
+            (json!({"action": "sms-wait", "timeout": 301}), 10),
+            (json!({"action": "pin-password-target"}), 5),
+            (json!({"action": "pin-password-target", "mode": "read"}), 15),
+        ] {
+            assert_eq!(seconds_for(request.as_object().unwrap()), seconds, "{request}");
+        }
+    }
+}
