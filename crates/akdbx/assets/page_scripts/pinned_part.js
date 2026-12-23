@@ -1,0 +1,1 @@
+function(node) { return this.part(node) === true; }
