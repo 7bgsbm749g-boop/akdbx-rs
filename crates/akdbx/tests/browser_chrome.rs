@@ -1,0 +1,1213 @@
+//! The page routes in a real Chrome: a temporary private profile on an X server of its own, with synthetic
+//! pages from a loopback HTTPS server. It never uses a browser, a profile or a display that exists already.
+//!
+//! The host names go to the loopback server through Chrome's host resolver rules. Chrome keeps
+//! `auth.example.com` in a process of its own, so frames in the tab's process and outside it both run.
+#![cfg(target_os = "linux")]
+
+use akdbx::browser_password::cdp::{self, Cdp, Limits, PASSWORD_LIMITS};
+use akdbx::browser_password::endpoint::{self, Connector, Profile};
+use akdbx::browser_password::{BrowserPasswords, DELIVERY, FILL, Mode};
+use akdbx::browser_slots::PinError;
+use akdbx::card_processor::{self, FrameTarget, Held, PIN_SCRIPT, PinOptions};
+use akdbx::clock::{self, Clock};
+use akdbx::json::{Object, Value, json};
+use akdbx::page_shape::{self, ShapeSource};
+use akdbx::password_frames;
+use akdbx::site_url::{Origin, canonical_origin};
+use akdbx::target_error::{DeliveryError, TargetError};
+use parking_lot::Mutex;
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+use x11rb::connection::Connection as _;
+use x11rb::protocol::xproto::{
+    AtomEnum, ConnectionExt as _, CreateWindowAux, InputFocus, MapState, PropMode, WindowClass,
+};
+use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as _;
+
+/// A busy computer must not fail these tests, so a call may take longer than usual.
+const LIMITS: Limits = Limits { timeout: Duration::from_secs(20), ..PASSWORD_LIMITS };
+
+const HOSTS: [&str; 4] = ["login.example.com", "auth.example.com", "sso.example.com", "evil.example.net"];
+const FORM: &str = "<!doctype html><style>body{margin:0}input{display:block;width:200px;height:20px;margin:2px}\
+</style><form><input id=username autocomplete=username><input id=password type=password \
+autocomplete=current-password></form>";
+const CARD: &str = "<!doctype html><style>body{margin:0}</style><input id=number autocomplete=cc-number>";
+const VALUE: &str = "SynthCapture-0123456789abcdef";
+const OTHER: &str = "SynthOther-fedcba9876543210";
+const KEY_URI: &str = "otpauth://totp/Synthetic:a?secret=JBSWY3DPEHPK3PXP&issuer=Synthetic";
+const USERNAME: &str = "frame.user+7@example.test";
+const SECRET: &str = "Synthetic-ONLY!$`\\Aa19 Ω";
+const NO_VALUES: &str = "Array.from(document.querySelectorAll('input')).every(e => !e.value)";
+
+/// The page of a path: the same pages on every host.
+fn page(path: &str) -> String {
+    let frame = |url: &str, attributes: &str| {
+        format!(
+            "<iframe id=f src=\"{url}\" {attributes} style=\"width:280px;height:110px;border:0\"></iframe>"
+        )
+    };
+    match path {
+        "/form" => FORM.into(),
+        "/card" => CARD.into(),
+        "/inproc" => frame("https://sso.example.com/form", ""),
+        "/same" => frame("https://login.example.com/form", ""),
+        "/oopif" | "/hostile-top" => frame("https://auth.example.com/form", ""),
+        "/nested" => frame("https://sso.example.com/mid", ""),
+        "/mid" => {
+            frame("https://auth.example.com/form", "").replace("280px", "260px").replace("110px", "90px")
+        }
+        "/hostile-child" => frame("https://evil.example.net/form", ""),
+        "/hostile-middle" => frame("https://evil.example.net/mid", ""),
+        "/sandbox-scripts-only" => {
+            frame("https://sso.example.com/form", "sandbox='allow-scripts allow-forms'")
+        }
+        "/sandbox-no-scripts" => {
+            frame("https://sso.example.com/form", "sandbox='allow-same-origin allow-forms'")
+        }
+        "/sandbox-allowed" => {
+            frame("https://sso.example.com/form", "sandbox='allow-scripts allow-same-origin allow-forms'")
+        }
+        "/shop" => frame("https://evil.example.net/card", ""),
+        "/shop-same-site" => frame("https://sso.example.com/card", ""),
+        "/secret-frame" => frame("https://sso.example.com/secret", ""),
+        "/secret-cross-site-frame" => frame("https://evil.example.net/secret", ""),
+        "/code" => {
+            format!("<!doctype html><style>body{{margin:0}}</style>{}", include_str!("data/setup_code.svg"))
+        }
+        "/secret" => format!(
+            "<!doctype html><style>body{{margin:0}}code,input,span{{display:block;margin:2px;font:14px monospace}}\
+             </style><p>Copy it now.</p><code id=secret tabindex=0>\n   {VALUE}\n</code>\
+             <input id=tok readonly value=\"{VALUE}\"><input id=pw type=password value=\"{VALUE}\">\
+             <code id=multi>{VALUE}<br>{OTHER}</code><code id=spaced>{VALUE} {OTHER}</code>\
+             <code id=empty tabindex=0>   </code><code id=invisible style=\"visibility:hidden\">{VALUE}</code>\
+             <code id=transparent style=\"opacity:0\">{VALUE}</code>\
+             <code id=twin class=dup>{VALUE}</code><code class=dup>{OTHER}</code>\
+             <code id=wrapper><span style=\"opacity:0\">{VALUE}</span></code><input id=writable value=\"{VALUE}\">\
+             <div style=\"position:relative\"><code id=covered>{VALUE}</code>\
+             <div style=\"position:absolute;inset:0;background:#fff\"></div></div>\
+             <code id=clipped style=\"clip-path:inset(50%)\">{VALUE}</code>\
+             <code id=indented style=\"overflow:hidden;text-indent:-9999px\">{VALUE}</code>\
+             <code id=halfclip style=\"clip-path:inset(0 0 0 60%)\">{VALUE}</code>\
+             <code id=clear style=\"color:transparent\">{VALUE}</code>\
+             <code id=tiny style=\"font-size:0.5px\">{VALUE}</code>\
+             <input id=masked readonly style=\"-webkit-text-security:disc\" value=\"{VALUE}\">"
+        ),
+        _ => "<!doctype html>blank".into(),
+    }
+}
+
+/// Serve the pages over TLS until the test process ends. The threads own nothing but their sockets.
+#[allow(deprecated)] // A loopback test server needs no post-quantum key exchange.
+fn serve() -> u16 {
+    let made = rcgen::generate_simple_self_signed(HOSTS.map(str::to_owned)).unwrap();
+    let key = rustls::pki_types::PrivateKeyDer::try_from(made.signing_key.serialize_der()).unwrap();
+    let config =
+        rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![made.cert.der().clone()], key)
+            .unwrap();
+    let config = Arc::new(config);
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for socket in listener.incoming().flatten() {
+            let config = config.clone();
+            std::thread::spawn(move || answer(socket, config));
+        }
+    });
+    port
+}
+
+fn answer(socket: TcpStream, config: Arc<rustls::ServerConfig>) -> Option<()> {
+    socket.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    let stream = rustls::StreamOwned::new(rustls::ServerConnection::new(config).ok()?, socket);
+    let mut stream = BufReader::new(stream);
+    let mut first = String::new();
+    stream.read_line(&mut first).ok()?;
+    let mut line = String::new();
+    while stream.read_line(&mut line).ok()? > 2 {
+        line.clear();
+    }
+    let body = page(first.split(' ').nth(1)?.split('?').next()?);
+    let stream = stream.get_mut();
+    let head =
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ";
+    write!(stream, "{head}{}\r\n\r\n{body}", body.len()).ok()?;
+    stream.conn.send_close_notify();
+    stream.flush().ok()
+}
+
+/// Something that runs just before the page gets one named function.
+type Race = Arc<Mutex<Option<(&'static str, Box<dyn FnOnce() + Send>)>>>;
+
+struct Racing {
+    inner: Box<dyn Cdp>,
+    race: Race,
+}
+
+impl Cdp for Racing {
+    fn timeout(&self) -> Duration {
+        self.inner.timeout()
+    }
+
+    fn call_within(
+        &mut self,
+        method: &str,
+        params: Value,
+        session: Option<&str>,
+        timeout: Duration,
+    ) -> cdp::Result<Object> {
+        let race = self.race.lock().take_if(|(function, _)| params["functionDeclaration"] == *function);
+        if let Some((_, act)) = race {
+            act();
+        }
+        self.inner.call_within(method, params, session, timeout)
+    }
+}
+
+/// A second connection that looks at the page and changes it.
+struct Observer {
+    browser: Mutex<Box<dyn Cdp>>,
+    page: String,
+    session: String,
+    /// The session of each frame target, by target ID.
+    sessions: Mutex<HashMap<String, String>>,
+}
+
+impl Observer {
+    fn call(&self, method: &str, params: Value, session: Option<&str>) -> cdp::Result<Object> {
+        self.browser.lock().call(method, params, session)
+    }
+
+    fn evaluate(&self, mut params: Value, session: &str) -> cdp::Result<Value> {
+        params["returnByValue"] = json!(true);
+        params["userGesture"] = json!(true);
+        let result = self.call("Runtime.evaluate", params, Some(session))?;
+        if result.contains_key("exceptionDetails") {
+            return Err(TargetError::Unavailable);
+        }
+        Ok(cdp::value(&result).cloned().unwrap_or_default())
+    }
+
+    fn top(&self, expression: &str) -> Value {
+        self.evaluate(json!({ "expression": expression }), &self.session).expect(expression)
+    }
+
+    /// The ID, URL and session of each frame of the tab.
+    fn frames(&self) -> cdp::Result<Vec<(String, String, String)>> {
+        let mut sessions = vec![self.session.clone()];
+        // The loop below takes the lock again.
+        let targets = cdp::targets(&mut **self.browser.lock())?;
+        for target in targets {
+            if target["type"] == "iframe" {
+                let id = cdp::text(&target, "targetId")?;
+                let known = self.sessions.lock().get(id).cloned();
+                let session = match known {
+                    Some(session) => session,
+                    None => cdp::attach(&mut **self.browser.lock(), id)?,
+                };
+                self.sessions.lock().insert(id.to_owned(), session.clone());
+                sessions.push(session);
+            }
+        }
+        let mut found = Vec::new();
+        for session in sessions {
+            let mut pending = vec![Value::Object(cdp::frame_tree(&mut **self.browser.lock(), &session)?)];
+            while let Some(mut node) = pending.pop() {
+                let frame = node["frame"].as_object().unwrap();
+                found.push((
+                    cdp::text(frame, "id")?.to_owned(),
+                    password_frames::document_url(frame)?,
+                    session.clone(),
+                ));
+                if let Some(Value::Array(children)) = node.get_mut("childFrames").map(Value::take) {
+                    pending.extend(children);
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    fn try_frame(&self, id: &str, expression: &str) -> cdp::Result<Value> {
+        let frames = self.frames()?;
+        let (_, _, session) = frames.iter().find(|frame| frame.0 == id).ok_or(TargetError::Unavailable)?;
+        let world = cdp::isolated_world(&mut **self.browser.lock(), id, "observer", session)?;
+        self.evaluate(json!({"expression": expression, "contextId": world}), session)
+    }
+
+    fn frame(&self, id: &str, expression: &str) -> Value {
+        self.try_frame(id, expression).expect(expression)
+    }
+
+    /// True when a field of some document has the secret. A document that went away has no field.
+    fn secret_anywhere(&self) -> bool {
+        let look = format!(
+            "Array.from(document.querySelectorAll('input')).some(e => e.value === {})",
+            json!(SECRET)
+        );
+        self.frames()
+            .unwrap()
+            .iter()
+            .any(|(id, _, _)| self.try_frame(id, &look).is_ok_and(|found| found == true))
+    }
+}
+
+fn wait<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
+    let end = Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Some(found) = look() {
+            return found;
+        }
+        assert!(Instant::now() < end, "{what} did not happen in time");
+        sleep(Duration::from_millis(20));
+    }
+}
+
+/// A child process of this test, ended with it.
+struct Owned(Child);
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+struct Lab {
+    passwords: BrowserPasswords,
+    race: Race,
+    observer: Arc<Observer>,
+    profile: PathBuf,
+    display: RustConnection,
+    window: u32,
+    other_window: u32,
+    // Fields drop in this order: Chrome, its display, its folder.
+    chrome: Owned,
+    _server: Owned,
+    _folder: tempfile::TempDir,
+}
+
+impl Drop for Lab {
+    fn drop(&mut self) {
+        let _ = self.observer.call("Browser.close", json!({}), None);
+        let end = Instant::now() + Duration::from_secs(8);
+        while matches!(self.chrome.0.try_wait(), Ok(None)) && Instant::now() < end {
+            sleep(Duration::from_millis(20));
+        }
+        if matches!(self.chrome.0.try_wait(), Ok(None)) {
+            // The process group of this test's own Chrome.
+            if let Some(group) = rustix::process::Pid::from_raw(self.chrome.0.id() as i32) {
+                let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+            }
+        }
+    }
+}
+
+fn program(names: &[&str]) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    let folders: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    names
+        .iter()
+        .flat_map(|name| folders.iter().map(move |folder| folder.join(name)))
+        .find(|file| file.is_file())
+}
+
+fn start_display() -> (Owned, String) {
+    let mut server = Owned(
+        Command::new("Xvfb")
+            .args(["-displayfd", "1", "-screen", "0", "640x480x24", "-nolisten", "tcp"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut number = Vec::new();
+    let mut output = server.0.stdout.take().unwrap();
+    let mut byte = [0];
+    while output.read(&mut byte).unwrap() == 1 && byte != *b"\n" {
+        number.push(byte[0]);
+    }
+    (server, format!(":{}", String::from_utf8(number).unwrap()))
+}
+
+impl Lab {
+    /// `None` when Chrome or Xvfb is not installed.
+    fn start() -> Option<Lab> {
+        let binary = program(&["google-chrome", "chromium"])?;
+        program(&["Xvfb"])?;
+        let folder =
+            tempfile::Builder::new().permissions(PermissionsExt::from_mode(0o700)).tempdir().unwrap();
+        let profile = folder.path().canonicalize().unwrap().join("profile");
+        std::fs::create_dir(&profile).unwrap();
+        std::fs::set_permissions(&profile, PermissionsExt::from_mode(0o700)).unwrap();
+        let (server, display_name) = start_display();
+        let port = serve();
+        let rules: Vec<String> = HOSTS.iter().map(|host| format!("MAP {host} 127.0.0.1:{port}")).collect();
+        let chrome = Command::new("sh")
+            .args(["-c", "umask 077; exec \"$@\"", "sh"])
+            .arg(binary)
+            .arg(format!("--user-data-dir={}", profile.display()))
+            .args([
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-background-networking",
+                "--disable-component-update",
+                "--disable-sync",
+                "--disable-extensions",
+                "--disable-gpu",
+                "--disable-dev-shm-usage",
+                "--remote-debugging-port=0",
+                "--site-per-process",
+                "--isolate-origins=https://auth.example.com",
+                "--no-proxy-server",
+                "--ignore-certificate-errors",
+                "--window-position=0,0",
+                "--window-size=620,460",
+                "--ozone-platform=x11",
+            ])
+            .arg(format!("--host-resolver-rules={}", rules.join(",")))
+            .arg("https://login.example.com/blank")
+            .env("DISPLAY", &display_name)
+            .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/akdbx-page-test")
+            .env("NO_AT_BRIDGE", "1")
+            .env_remove("AT_SPI_BUS_ADDRESS")
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("XAUTHORITY")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut chrome = Owned(chrome);
+        let source = Profile::Folder(profile.clone());
+        let mut browser = wait("the debugging connection", || {
+            assert!(chrome.0.try_wait().unwrap().is_none(), "Chrome ended");
+            endpoint::open(&source, endpoint::endpoint, LIMITS).ok()
+        });
+        let page = wait("the first page", || {
+            let targets = cdp::targets(&mut *browser).ok()?;
+            let page = targets.iter().find(|target| target["type"] == "page")?;
+            Some(cdp::text(page, "targetId").unwrap().to_owned())
+        });
+        let session = cdp::attach(&mut *browser, &page).unwrap();
+        let observer =
+            Arc::new(Observer { browser: Mutex::new(browser), page, session, sessions: Mutex::default() });
+        let (display, _) = x11rb::connect(Some(&display_name)).unwrap();
+        let window = wait("the browser window", || browser_window(&display, chrome.0.id()));
+        let screen = &display.setup().roots[0];
+        let other_window = display.generate_id().unwrap();
+        let options = CreateWindowAux::new().override_redirect(1);
+        display
+            .create_window(
+                0,
+                other_window,
+                screen.root,
+                630,
+                470,
+                5,
+                5,
+                0,
+                WindowClass::INPUT_OUTPUT,
+                0,
+                &options,
+            )
+            .unwrap();
+        display.map_window(other_window).unwrap();
+        display.sync().unwrap();
+        let race = Race::default();
+        let hook = race.clone();
+        let connector: Connector = Box::new(move |profile| {
+            let inner = endpoint::open(profile, endpoint::endpoint, LIMITS)?;
+            Ok(Box::new(Racing { inner, race: hook.clone() }))
+        });
+        let passwords = BrowserPasswords::with_connector(Some(source), None, Clock::monotonic(), connector);
+        Some(Lab {
+            passwords,
+            race,
+            observer,
+            profile,
+            display,
+            window,
+            other_window,
+            chrome,
+            _server: server,
+            _folder: folder,
+        })
+    }
+
+    fn activate(&self, window: u32) {
+        let root = self.display.setup().roots[0].root;
+        let atom = self.display.intern_atom(false, b"_NET_ACTIVE_WINDOW").unwrap().reply().unwrap().atom;
+        self.display.change_property32(PropMode::REPLACE, root, atom, AtomEnum::WINDOW, &[window]).unwrap();
+        self.display.set_input_focus(InputFocus::PARENT, window, x11rb::CURRENT_TIME).unwrap();
+        self.display.sync().unwrap();
+    }
+
+    /// Load a page, and return the ID of the frame whose document is `inner`.
+    fn open(&self, url: &str, inner: &str) -> String {
+        // The mark goes away with the old document, also when both have one URL. A new fragment alone would not
+        // load a new document, so such a page comes after another one.
+        let blank = "https://login.example.com/blank";
+        for url in [blank, url].into_iter().skip(usize::from(!url.contains('#'))) {
+            self.observer.top("window.old = true; null");
+            self.observer.call("Page.navigate", json!({ "url": url }), Some(&self.observer.session)).unwrap();
+            wait("a page load", || {
+                let state =
+                    json!({"expression": "window.old ? '' : location.href + ' ' + document.readyState"});
+                let state = self.observer.evaluate(state, &self.observer.session).ok()?;
+                (state == format!("{url} complete")).then_some(())
+            });
+        }
+        wait("a frame load", || {
+            let frames = self.observer.frames().ok()?;
+            let (id, _, _) = frames.iter().find(|frame| frame.1 == inner)?;
+            let done = self.observer.try_frame(id, "document.readyState === 'complete'").ok()?;
+            (done == true).then(|| id.clone())
+        })
+    }
+
+    fn focus(&self, frame: &str, selector: &str) {
+        self.activate(self.window);
+        let field = format!("document.querySelector({})", json!(selector));
+        self.observer.frame(
+            frame,
+            &format!("(e => {{ window.focus(); if (e.tabIndex < 0) e.tabIndex = -1; e.focus(); }})({field})"),
+        );
+        let focused = format!("document.hasFocus() && document.activeElement === {field}");
+        wait("the focus", || (self.observer.frame(frame, &focused) == true).then_some(()));
+        // The process of the top document can learn it a little later than the process of the frame.
+        wait("the focus of the page", || (self.observer.top("document.hasFocus()") == true).then_some(()));
+    }
+
+    /// Give the page the focus, but none of its fields.
+    fn focus_page(&self) {
+        self.activate(self.window);
+        wait("the focus", || {
+            (self.observer.top("window.focus(), document.hasFocus()") == true).then_some(())
+        });
+    }
+
+    fn unfocus(&self) {
+        self.activate(self.other_window);
+        wait("the loss of the focus", || (self.observer.top("!document.hasFocus()") == true).then_some(()));
+    }
+
+    fn pin(&self, request: &Object) -> Result<Value, PinError> {
+        self.passwords.pin(request, None)
+    }
+
+    fn fill_until(
+        &self,
+        pinned: &Value,
+        mode: Mode,
+        origin: &str,
+        deadline: f64,
+    ) -> Result<(), DeliveryError> {
+        let mut pin = self
+            .passwords
+            .consume(pinned["target"].as_str().unwrap())
+            .map_err(|_| DeliveryError { started: false })?;
+        let (username, password) = if mode == Mode::Totp { ("", "050471") } else { (USERNAME, SECRET) };
+        self.passwords.deliver(&mut pin, mode, username, password, &origins(origin), &|| true, deadline)
+    }
+
+    fn fill(&self, pinned: &Value, mode: Mode, origin: &str) -> Result<(), DeliveryError> {
+        self.fill_until(pinned, mode, origin, clock::monotonic() + 30.0)
+    }
+
+    fn read(&self, pinned: &Value, origin: &str) -> cdp::Result<String> {
+        let mut pin = self.passwords.consume(pinned["target"].as_str().unwrap())?;
+        let value = self.passwords.read(&mut pin, &origins(origin), &|| true, clock::monotonic() + 30.0)?;
+        Ok(value.to_string())
+    }
+
+    /// Run `act` just before the page gets `function`.
+    fn before(&self, function: &'static str, act: impl FnOnce(&Observer) + Send + 'static) {
+        let observer = self.observer.clone();
+        *self.race.lock() = Some((function, Box::new(move || act(&observer))));
+    }
+
+    fn values(&self, frame: &str) -> Value {
+        self.observer.frame(frame, "[username.value, password.value]")
+    }
+
+    fn request(&self, top_url: &str, frame: &str, mode: Mode, origin: Option<&str>) -> Object {
+        let mut request = json!({"action": "pin-password-target", "password_protocol": 1,
+                                 "page_id": self.observer.page, "frame_id": frame, "top_url": top_url,
+                                 "selector": if mode == Mode::Username { "#username" } else { "#password" },
+                                 "mode": mode.name()});
+        if mode == Mode::Login {
+            request["username_selector"] = json!("#username");
+        }
+        if mode == Mode::Read {
+            request["capture_protocol"] = json!(1);
+        }
+        if let Some(origin) = origin {
+            request["frame_protocol"] = json!(1);
+            request["frame_origin"] = json!(origin);
+        }
+        object(request)
+    }
+
+    fn listing(&self, top_url: &str) -> Value {
+        let request = json!({"action": "list-password-frames", "password_protocol": 1, "frame_protocol": 1,
+                             "top_url": top_url});
+        self.passwords.frames(&object(request), None).unwrap()
+    }
+}
+
+/// The window of a process, once it shows.
+fn browser_window(display: &RustConnection, process: u32) -> Option<u32> {
+    let atom = display.intern_atom(false, b"_NET_WM_PID").ok()?.reply().ok()?.atom;
+    let root = display.setup().roots[0].root;
+    display.query_tree(root).ok()?.reply().ok()?.children.into_iter().find(|&window| {
+        let look = || {
+            let owner =
+                display.get_property(false, window, atom, AtomEnum::CARDINAL, 0, 1).ok()?.reply().ok()?;
+            let class = display
+                .get_property(false, window, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 1)
+                .ok()?
+                .reply()
+                .ok()?;
+            let shown = display.get_window_attributes(window).ok()?.reply().ok()?.map_state;
+            Some(
+                owner.value32()?.next() == Some(process)
+                    && class.value_len > 0
+                    && shown == MapState::VIEWABLE,
+            )
+        };
+        // A window of the start can go away during the look.
+        look() == Some(true)
+    })
+}
+
+fn object(value: Value) -> Object {
+    value.as_object().unwrap().clone()
+}
+
+fn with(request: &Object, changes: Value) -> Object {
+    let mut request = request.clone();
+    request.extend(object(changes));
+    request
+}
+
+fn origins(origin: &str) -> Vec<Origin> {
+    vec![canonical_origin(origin).unwrap()]
+}
+
+fn refused(reason: &'static str) -> Result<Value, PinError> {
+    Err(PinError::Target(TargetError::Refused(reason)))
+}
+
+const LOGIN: &str = "https://login.example.com";
+const FORM_URL: &str = "https://login.example.com/form";
+
+/// The main document's form with a pin on its password field.
+fn pinned_form(lab: &Lab) -> (String, Value) {
+    let frame = lab.open(FORM_URL, FORM_URL);
+    lab.focus(&frame, "#password");
+    let pinned = lab.pin(&lab.request(FORM_URL, &frame, Mode::Password, None)).unwrap();
+    (frame, pinned)
+}
+
+fn main_document_fills(lab: &Lab) {
+    for (mode, suffix) in [
+        (Mode::Password, ""),
+        (Mode::Username, ""),
+        (Mode::Login, ""),
+        (Mode::Password, "#account%2Fpassword"),
+        (Mode::Password, "?step=password#signin"),
+        (Mode::Password, "#"),
+        (Mode::Login, "#signin"),
+    ] {
+        let url = format!("{FORM_URL}{suffix}");
+        let frame = lab.open(&url, &url);
+        let field = if mode == Mode::Password { "#password" } else { "#username" };
+        lab.focus(&frame, field);
+        let pinned = lab
+            .pin(&lab.request(&url, &frame, mode, None))
+            .unwrap_or_else(|error| panic!("{mode:?} {suffix}: {error}"));
+        assert_eq!((&pinned["expires_in"], &pinned["target_delivery"]), (&json!(30), &json!(DELIVERY)));
+        assert_eq!(lab.fill(&pinned, mode, LOGIN), Ok(()), "{mode:?} {suffix}");
+        let username = if mode == Mode::Password { "" } else { USERNAME };
+        let password = if mode == Mode::Username { "" } else { SECRET };
+        assert_eq!(lab.values(&frame), json!([username, password]));
+        // The fill moves no focus, and a pin works once.
+        assert_eq!(lab.observer.top("'#' + document.activeElement.id"), field);
+        assert_eq!(lab.fill(&pinned, mode, LOGIN), Err(DeliveryError { started: false }));
+    }
+}
+
+fn wrong_requests_refuse(lab: &Lab) {
+    let url = format!("{FORM_URL}#account%2Fpassword");
+    let frame = lab.open(&url, &url);
+    lab.focus(&frame, "#password");
+    let good = lab.request(&url, &frame, Mode::Password, None);
+    for wrong in [FORM_URL.to_owned(), url.replace("%2F", "/"), format!("{url}-other")] {
+        assert_eq!(lab.pin(&with(&good, json!({ "top_url": wrong }))), refused("page-changed"));
+    }
+    for (changes, reason) in [
+        (json!({"frame_id": "wrong"}), "frame-changed"),
+        (json!({"selector": "#missing"}), "selector-none"),
+        (json!({"selector": "input"}), "selector-many"),
+        (json!({"selector": "#username"}), "field-kind"),
+    ] {
+        assert_eq!(lab.pin(&with(&good, changes)), refused(reason));
+    }
+    assert_eq!(
+        lab.pin(&with(&good, json!({"password_protocol": true}))),
+        Err(PinError::Target(TargetError::Unavailable))
+    );
+    // A login of another origin, or another mode, never fills.
+    let pinned = lab.pin(&good).unwrap();
+    assert_eq!(
+        lab.fill(&pinned, Mode::Password, "https://auth.example.com"),
+        Err(DeliveryError { started: false })
+    );
+    let pinned = lab.pin(&good).unwrap();
+    assert_eq!(lab.fill(&pinned, Mode::Login, LOGIN), Err(DeliveryError { started: false }));
+    assert_eq!(lab.values(&frame), json!(["", ""]));
+}
+
+fn changes_after_the_pin_refuse(lab: &Lab) {
+    for change in [
+        "username.focus()",
+        "password.type='text'",
+        "password.autocomplete='cc-csc'",
+        "password.autocomplete='off'",
+        "password.disabled=true",
+        "password.readOnly=true",
+        "password.style.display='none'",
+        "password.setAttribute('inert','')",
+        "password.outerHTML='<input id=password type=password>'",
+        "document.body.insertAdjacentHTML('beforeend','<input id=password type=password>')",
+        "history.pushState(null,'','/other')",
+        "history.pushState(null,'','/other');history.replaceState(null,'','/form')",
+        "{const old=password;old.remove();document.body.append(old);old.focus()}",
+        // The focus came back, but the pin does not.
+        "username.focus();password.focus()",
+        "location.hash='other'",
+        "location.reload()",
+    ] {
+        let (_, pinned) = pinned_form(lab);
+        lab.observer.top(change);
+        assert!(lab.fill(&pinned, Mode::Password, LOGIN).is_err(), "{change}");
+        assert!(!lab.observer.secret_anywhere(), "{change}");
+    }
+    let (_, pinned) = pinned_form(lab);
+    lab.unfocus();
+    assert!(lab.fill(&pinned, Mode::Password, LOGIN).is_err());
+    assert_eq!(lab.observer.top(NO_VALUES), true);
+}
+
+fn a_change_just_before_the_write_refuses(lab: &Lab) {
+    for change in [
+        "username.focus()",
+        "password.outerHTML='<input id=password type=password>'",
+        "location.hash='other'",
+        "location.hash='other';history.replaceState(null,'','/form')",
+    ] {
+        let (_, pinned) = pinned_form(lab);
+        lab.before(FILL, move |page| drop(page.top(change)));
+        assert!(lab.fill(&pinned, Mode::Password, LOGIN).is_err(), "{change}");
+        assert!(lab.race.lock().is_none(), "the race did not run");
+        assert!(!lab.observer.secret_anywhere(), "{change}");
+    }
+    // A busy page runs the queued fill only after its deadline.
+    let (_, pinned) = pinned_form(lab);
+    lab.before(FILL, |page| {
+        page.top("setTimeout(()=>{const end=performance.now()+900;while(performance.now()<end){}},0)");
+    });
+    assert!(lab.fill_until(&pinned, Mode::Password, LOGIN, clock::monotonic() + 0.6).is_err());
+    assert!(lab.race.lock().is_none(), "the race did not run");
+    assert_eq!(lab.observer.top(NO_VALUES), true);
+}
+
+fn a_login_writes_both_fields_before_any_page_handler(lab: &Lab) {
+    let frame = lab.open(FORM_URL, FORM_URL);
+    lab.focus(&frame, "#username");
+    lab.observer.top("username.addEventListener('input',()=>{window.seen=password.value;username.focus()})");
+    let pinned = lab.pin(&lab.request(FORM_URL, &frame, Mode::Login, None)).unwrap();
+    assert_eq!(lab.fill(&pinned, Mode::Login, LOGIN), Ok(()));
+    assert_eq!(lab.observer.top("window.seen"), SECRET);
+}
+
+fn a_page_without_the_focus_has_one_reason(lab: &Lab) {
+    let frame = lab.open(FORM_URL, FORM_URL);
+    let requests = [Mode::Password, Mode::Username, Mode::Login, Mode::Totp, Mode::Read];
+    let requests = requests.map(|mode| lab.request(FORM_URL, &frame, mode, None));
+    let refuse = |lab: &Lab| {
+        for request in &requests {
+            for selector in ["#password", "#missing", "input"] {
+                let answer = lab.pin(&with(request, json!({ "selector": selector })));
+                assert_eq!(answer, Err(PinError::Target(TargetError::PAGE_FOCUS)));
+            }
+        }
+    };
+    lab.focus(&frame, "#password");
+    lab.unfocus();
+    refuse(lab);
+    lab.focus(&frame, "#password");
+    let tab = lab.observer.call("Target.createTarget", json!({"url": "about:blank"}), None).unwrap();
+    lab.observer.call("Target.activateTarget", json!({"targetId": tab["targetId"]}), None).unwrap();
+    wait("a hidden page", || {
+        (lab.observer.top("document.visibilityState === 'hidden' && !document.hasFocus()") == true)
+            .then_some(())
+    });
+    refuse(lab);
+    lab.observer.call("Target.closeTarget", json!({"targetId": tab["targetId"]}), None).unwrap();
+    lab.observer.call("Target.activateTarget", json!({"targetId": lab.observer.page}), None).unwrap();
+    // With the focus back, the check of the field answers.
+    lab.focus(&frame, "#password");
+    assert_eq!(lab.pin(&with(&requests[0], json!({"selector": "#missing"}))), refused("selector-none"));
+    lab.observer.top("password.setAttribute('autocomplete', 'off'); password.disabled = true");
+    // Chrome takes the focus from a disabled field at its next update.
+    wait("the lost focus", || {
+        (lab.observer.top("document.activeElement !== password") == true).then_some(())
+    });
+    let found = lab.pin(&with(&requests[0], json!({"explain": true}))).unwrap();
+    assert_eq!(found, akdbx::reasons::explained(["token-off", "field-disabled", "field-focus"]));
+}
+
+fn codes_fill_only_as_a_whole(lab: &Lab) {
+    let form = "https://sso.example.com/form";
+    for (top, origin) in [(form, None), ("https://login.example.com/inproc", Some("https://sso.example.com"))]
+    {
+        let frame = lab.open(top, form);
+        let change = "password.id='otp';otp.type='text';otp.autocomplete='one-time-code'";
+        lab.observer.frame(&frame, change);
+        lab.focus(&frame, "#otp");
+        let request = with(&lab.request(top, &frame, Mode::Totp, origin), json!({"selector": "#otp"}));
+        let pinned = lab.pin(&request).unwrap();
+        assert_eq!(lab.fill(&pinned, Mode::Totp, "https://sso.example.com"), Ok(()));
+        assert_eq!(lab.observer.frame(&frame, "[otp.value, username.value]"), json!(["050471", ""]));
+        // A field for one digit never gets the code.
+        lab.observer.frame(&frame, "otp.value=''; otp.maxLength=1");
+        let pinned = lab.pin(&request).unwrap();
+        assert_eq!(
+            lab.fill(&pinned, Mode::Totp, "https://sso.example.com"),
+            Err(DeliveryError { started: false })
+        );
+        assert_eq!(lab.observer.frame(&frame, "otp.value"), "");
+    }
+}
+
+fn child_frames_fill_only_their_own_fields(lab: &Lab) {
+    for (path, origin, own_process) in [
+        ("/same", LOGIN, Some(false)),
+        ("/inproc", "https://sso.example.com", Some(false)),
+        ("/oopif", "https://auth.example.com", Some(true)),
+        ("/nested", "https://auth.example.com", Some(true)),
+        ("/sandbox-allowed", "https://sso.example.com", None),
+    ] {
+        for mode in [Mode::Password, Mode::Login, Mode::Username] {
+            let top = format!("{LOGIN}{path}");
+            let frame = lab.open(&top, &format!("{origin}/form"));
+            let listed = lab.listing(&top);
+            assert_eq!(listed["page_id"], json!(lab.observer.page));
+            assert!(!listed.to_string().contains("/form"));
+            let mine = listed["frames"].as_array().unwrap().iter().find(|entry| entry["frame_id"] == *frame);
+            let mine = mine.unwrap();
+            assert_eq!((&mine["eligible"], &mine["origin"]), (&json!(true), &json!(origin)), "{path}");
+            assert_eq!(mine["visible_fields"], json!({"password": 1, "text": 1}));
+            assert!(own_process.is_none_or(|own| mine["out_of_process"] == own), "{path}");
+            lab.focus(&frame, if mode == Mode::Password { "#password" } else { "#username" });
+            let request = lab.request(&top, &frame, mode, Some(origin));
+            let pinned = lab.pin(&request).unwrap();
+            assert_eq!(lab.fill(&pinned, mode, origin), Ok(()), "{path} {mode:?}");
+            let username = if mode == Mode::Password { "" } else { USERNAME };
+            let password = if mode == Mode::Username { "" } else { SECRET };
+            assert_eq!(lab.values(&frame), json!([username, password]));
+            assert_eq!(lab.observer.top(NO_VALUES), true);
+        }
+    }
+}
+
+fn hostile_and_sandboxed_routes_refuse(lab: &Lab) {
+    for (top, origin, reason) in [
+        ("https://login.example.com/hostile-child", "https://evil.example.net", "frame-cross-site"),
+        ("https://login.example.com/hostile-middle", "https://auth.example.com", "frame-cross-site"),
+        ("https://evil.example.net/hostile-top", "https://auth.example.com", "frame-cross-site"),
+        ("https://login.example.com/sandbox-no-scripts", "https://sso.example.com", "frame-owner"),
+        ("https://login.example.com/sandbox-scripts-only", "https://sso.example.com", "frame-owner"),
+    ] {
+        let frame = lab.open(top, &format!("{origin}/form"));
+        let listed = lab.listing(top);
+        let mine = listed["frames"].as_array().unwrap().iter().find(|entry| entry["frame_id"] == *frame);
+        assert_eq!(mine.unwrap()["eligible"], false, "{top}");
+        if !top.contains("no-scripts") {
+            lab.focus(&frame, "#password");
+        } else {
+            lab.focus_page();
+        }
+        assert_eq!(
+            lab.pin(&lab.request(top, &frame, Mode::Password, Some(origin))),
+            refused(reason),
+            "{top}"
+        );
+        assert_eq!(lab.values(&frame), json!(["", ""]));
+    }
+}
+
+fn a_wrong_route_refuses(lab: &Lab) {
+    let (top, origin) = ("https://login.example.com/oopif", "https://auth.example.com");
+    let frame = lab.open(top, "https://auth.example.com/form");
+    lab.focus(&frame, "#password");
+    let good = lab.request(top, &frame, Mode::Password, Some(origin));
+    let main = lab.listing(top)["main_frame_id"].clone();
+    for changes in [
+        json!({"frame_origin": "https://sso.example.com"}),
+        json!({"frame_origin": "https://auth.example.com/"}),
+        json!({"frame_origin": "https://AUTH.example.com"}),
+        json!({"frame_origin": "http://auth.example.com"}),
+        json!({"frame_origin": "https://auth.example.com:443"}),
+        json!({"frame_id": main}),
+        json!({"frame_id": "0".repeat(32)}),
+        json!({"top_url": format!("{top}#x")}),
+        json!({"frame_protocol": 2}),
+        json!({"frame_protocol": true}),
+    ] {
+        assert!(lab.pin(&with(&good, changes.clone())).is_err(), "{changes}");
+    }
+    // The route of the main document never reaches a child.
+    assert_eq!(lab.pin(&lab.request(top, &frame, Mode::Password, None)), refused("frame-changed"));
+    let pinned = lab.pin(&good).unwrap();
+    assert!(lab.fill(&pinned, Mode::Password, LOGIN).is_err());
+    assert_eq!(lab.values(&frame), json!(["", ""]));
+    // A frame that is gone. It had no focus, so the page keeps its own.
+    let (top, origin) = ("https://login.example.com/inproc", "https://sso.example.com");
+    let frame = lab.open(top, "https://sso.example.com/form");
+    lab.focus_page();
+    lab.observer.top("f.remove()");
+    assert_eq!(lab.pin(&lab.request(top, &frame, Mode::Password, Some(origin))), refused("frame-changed"));
+}
+
+const TOP_CHANGES: [&str; 11] = [
+    "document.body.insertAdjacentHTML('beforeend','<input id=topfield>'); topfield.focus()",
+    "f.style.display = 'none'",
+    "f.style.opacity = '0'",
+    "f.setAttribute('sandbox', 'allow-scripts')",
+    "f.setAttribute('src', f.src + '?again')",
+    "f.remove()",
+    "history.pushState(null, '', location.pathname + '?next')",
+    // The first state comes back, but the pin does not.
+    "{const u = location.href; history.pushState(null, '', '/elsewhere'); history.replaceState(null, '', u)}",
+    "f.setAttribute('name', 'other'); f.removeAttribute('name')",
+    "f.setAttribute('sandbox', ''); f.removeAttribute('sandbox')",
+    "{const e = f; e.remove(); document.body.prepend(e)}",
+];
+const FRAME_CHANGES: [&str; 3] = [
+    "location.reload()",
+    "location.hash = 'moved'",
+    "password.outerHTML = '<input id=password type=password autocomplete=current-password>'",
+];
+
+fn changes_of_a_frame_or_its_owner_refuse(lab: &Lab) {
+    for (path, origin) in [("/inproc", "https://sso.example.com"), ("/oopif", "https://auth.example.com")] {
+        let top = format!("{LOGIN}{path}");
+        let changes = TOP_CHANGES.map(|change| (true, change)).into_iter();
+        for (in_top, change) in changes.chain(FRAME_CHANGES.map(|change| (false, change))) {
+            let frame = lab.open(&top, &format!("{origin}/form"));
+            lab.focus(&frame, "#password");
+            let pinned = lab.pin(&lab.request(&top, &frame, Mode::Password, Some(origin))).unwrap();
+            if in_top {
+                lab.observer.top(change)
+            } else {
+                lab.observer.frame(&frame, change)
+            };
+            sleep(Duration::from_millis(100));
+            assert!(lab.fill(&pinned, Mode::Password, origin).is_err(), "{path} {change}");
+            assert!(!lab.observer.secret_anywhere(), "{path} {change}");
+        }
+    }
+}
+
+fn a_frame_change_during_the_last_checks_refuses(lab: &Lab) {
+    let check = include_str!("../assets/page_scripts/frame_owner_check.js");
+    let (top, origin) = ("https://login.example.com/oopif", "https://auth.example.com");
+    for (in_top, change) in [
+        (true, "f.style.visibility='hidden'"),
+        (true, "document.body.insertAdjacentHTML('beforeend','<input id=topfield>'); topfield.focus()"),
+        (false, "history.pushState(null, '', '/elsewhere')"),
+    ] {
+        let frame = lab.open(top, "https://auth.example.com/form");
+        lab.focus(&frame, "#password");
+        let pinned = lab.pin(&lab.request(top, &frame, Mode::Password, Some(origin))).unwrap();
+        lab.before(check, move |page| {
+            if in_top {
+                page.top(change)
+            } else {
+                page.frame(&frame, change)
+            };
+        });
+        assert!(lab.fill(&pinned, Mode::Password, origin).is_err(), "{change}");
+        assert!(lab.race.lock().is_none(), "the race did not run");
+        assert!(!lab.observer.secret_anywhere(), "{change}");
+    }
+}
+
+const SECRET_URL: &str = "https://login.example.com/secret";
+
+fn read_pins_take_one_plain_visible_text(lab: &Lab) {
+    let refusal = Err(PinError::Target(TargetError::Unavailable));
+    let frame = lab.open(SECRET_URL, SECRET_URL);
+    let read = |selector: &str| {
+        with(&lab.request(SECRET_URL, &frame, Mode::Read, None), json!({ "selector": selector }))
+    };
+    for selector in ["#secret", "#twin", "#tok", "body input#tok:nth-of-type(1)"] {
+        lab.focus(&frame, selector);
+        let pinned = lab.pin(&read(selector)).unwrap();
+        assert!(!pinned.to_string().contains(VALUE));
+        assert_eq!(lab.read(&pinned, LOGIN).unwrap(), VALUE, "{selector}");
+        assert!(lab.read(&pinned, LOGIN).is_err());
+    }
+    let unsafe_elements = [
+        "#multi",
+        "#spaced",
+        "#empty",
+        "#invisible",
+        "#transparent",
+        "#wrapper",
+        "#writable",
+        "#covered",
+        "#clipped",
+        "#indented",
+        "#halfclip",
+        "#clear",
+        "#tiny",
+        "#masked",
+        ".dup",
+        "#pw",
+        "#missing",
+    ];
+    for selector in unsafe_elements {
+        if [".dup", "#missing", "#invisible"].contains(&selector) {
+            lab.focus(&frame, "#secret");
+        } else {
+            lab.focus(&frame, selector);
+        }
+        assert_eq!(lab.pin(&read(selector)), refusal, "{selector}");
+    }
+    // A selector that tests the value refuses, true or false.
+    lab.focus(&frame, "#tok");
+    for selector in ["input[value^=\"Synth\"]", "input[value^=\"nope\"]", "#twin ~ #tok", "#tok,#twin"] {
+        assert_eq!(lab.pin(&read(selector)), refusal, "{selector}");
+    }
+    assert_eq!(lab.pin(&read("#secret")), refusal);
+    lab.observer.frame(&frame, "document.getElementById('tok').select()");
+    assert_eq!(lab.pin(&read("#tok")), refusal);
+    // A login that is not of this origin gets nothing.
+    let frame = lab.open(SECRET_URL, SECRET_URL);
+    lab.focus(&frame, "#secret");
+    let request = with(&lab.request(SECRET_URL, &frame, Mode::Read, None), json!({"selector": "#secret"}));
+    let pinned = lab.pin(&request).unwrap();
+    assert!(lab.read(&pinned, "https://sso.example.com").is_err());
+}
+
+fn a_changed_text_is_not_read(lab: &Lab) {
+    for (selector, change) in [
+        ("#secret", "document.getElementById('secret').textContent = 'other'"),
+        ("#secret", "document.getElementById('secret').setAttribute('data-x', '1')"),
+        ("#secret", "document.getElementById('secret').remove()"),
+        ("#secret", "document.getElementById('tok').focus()"),
+        ("#secret", "document.getElementById('secret').firstChild.appendData(' ')"),
+        ("#secret", "document.body.contentEditable = 'true'"),
+        ("#secret", "history.pushState(null, '', '/secret?moved')"),
+        ("#tok", "document.getElementById('tok').value = ' ' + document.getElementById('tok').value"),
+    ] {
+        let frame = lab.open(SECRET_URL, SECRET_URL);
+        lab.focus(&frame, selector);
+        let request =
+            with(&lab.request(SECRET_URL, &frame, Mode::Read, None), json!({ "selector": selector }));
+        let pinned = lab.pin(&request).unwrap();
+        lab.observer.frame(&frame, change);
+        assert!(lab.read(&pinned, LOGIN).is_err(), "{change}");
+    }
+}
+
+fn read_pins_in_child_frames_need_one_site(lab: &Lab) {
+    let (top, origin) = ("https://login.example.com/secret-frame", "https://sso.example.com");
+    let frame = lab.open(top, "https://sso.example.com/secret");
+    lab.focus(&frame, "#secret");
+    let request = with(&lab.request(top, &frame, Mode::Read, Some(origin)), json!({"selector": "#secret"}));
+    let pinned = lab.pin(&request).unwrap();
+    assert_eq!(lab.read(&pinned, origin).unwrap(), VALUE);
+    let (top, origin) = ("https://login.example.com/secret-cross-site-frame", "https://evil.example.net");
+    let frame = lab.open(top, "https://evil.example.net/secret");
+    lab.focus(&frame, "#secret");
+    let request = with(&lab.request(top, &frame, Mode::Read, Some(origin)), json!({"selector": "#secret"}));
+    assert_eq!(lab.pin(&request), refused("frame-cross-site"));
+}
+
+fn a_setup_code_is_read_from_its_picture(lab: &Lab) {
+    let url = "https://login.example.com/code";
+    let frame = lab.open(url, url);
+    lab.focus(&frame, "#qr");
+    let read =
+        with(&lab.request(url, &frame, Mode::Read, None), json!({"selector": "#qr", "read_kind": "qr"}));
+    let pinned = lab.pin(&read).unwrap();
+    assert!(!pinned.to_string().contains("JBSW"));
+    assert_eq!(lab.read(&pinned, LOGIN).unwrap(), KEY_URI);
+    let pinned = lab.pin(&read).unwrap();
+    lab.observer.frame(&frame, "document.querySelector('#qr path').remove()");
+    assert!(lab.read(&pinned, LOGIN).is_err());
+}
+
+fn a_card_frame_holds_until_the_shop_changes(lab: &Lab) {
+    for (path, origin, in_process) in
+        [("/shop", "https://evil.example.net", false), ("/shop-same-site", "https://sso.example.com", true)]
+    {
+        let top_url = format!("{LOGIN}{path}");
+        for change in [
+            "f.style.opacity = '0'",
+            "f.style.pointerEvents = 'none'",
+            "f.remove()",
+            "history.pushState(null, '', '/other')",
+            "document.body.insertAdjacentHTML('beforeend', '<div style=\"position:fixed;inset:0\"></div>')",
+        ] {
+            let frame = lab.open(&top_url, &format!("{origin}/card"));
+            lab.focus(&frame, "#number");
+            let target = FrameTarget {
+                page_id: lab.observer.page.clone(),
+                frame_id: frame.clone(),
+                top_url: top_url.clone(),
+                frame_url: format!("{origin}/card"),
+                frame_url_sha256: None,
+                selector: "#number".into(),
+                field: "cc-number".into(),
+            };
+            let options = PinOptions { identity: false, purpose: None, allow_autocomplete_off: false };
+            let profile = Profile::Folder(lab.profile.clone());
+            let mut browser = endpoint::open(&profile, endpoint::endpoint, LIMITS).unwrap();
+            let session = cdp::attach(&mut *browser, &lab.observer.page).unwrap();
+            let clock = Clock::monotonic();
+            let mut pin = |target: &FrameTarget| {
+                card_processor::pin(&mut *browser, &session, target, &PIN_SCRIPT, &options, &clock, None)
+            };
+            let other = FrameTarget { selector: "#missing".into(), ..target.clone() };
+            assert!(pin(&other).is_err());
+            let pinned = pin(&target).unwrap();
+            assert_eq!(pinned.proof.in_process, in_process, "{path}");
+            assert_eq!(card_processor::check(&mut *browser, &pinned, &target), Ok(Held::Yes));
+            lab.observer.top(change);
+            assert_ne!(
+                card_processor::check(&mut *browser, &pinned, &target),
+                Ok(Held::Yes),
+                "{path} {change}"
+            );
+        }
+    }
+}
+
+fn a_shape_names_the_reasons_and_has_no_value(lab: &Lab) {
+    let profile = Profile::Folder(lab.profile.clone());
+    let connector: Connector = Box::new(|profile| endpoint::open(profile, endpoint::endpoint, LIMITS));
+    let capture = |top: &str,
+                   frame: &str,
+                   frame_url: &str,
+                   selector: &str,
+                   kind: &str,
+                   field: &str,
+                   approved: &[&str]| {
+        let approved: Vec<String> = approved.iter().map(|&origin| origin.to_owned()).collect();
+        let approved = || approved.clone();
+        let source =
+            ShapeSource { profile: Some(&profile), slots: None, connector: &connector, approved: &approved };
+        let request = json!({"action": "capture-page-shape", "shape_protocol": 1, "page_id": lab.observer.page,
+                             "frame_id": frame, "top_url": top, "frame_url": frame_url, "selector": selector,
+                             "kind": kind, "field": field});
+        let found = page_shape::capture(&source, &object(request), None).unwrap();
+        assert!(!found.to_string().contains("Synthetic"));
+        found
+    };
+    let frame = lab.open(FORM_URL, FORM_URL);
+    lab.focus(&frame, "#password");
+    lab.observer.top("password.value = 'Synthetic'");
+    let found = capture(FORM_URL, &frame, FORM_URL, "#password", "password", "password", &[]);
+    assert_eq!((&found["reasons"], &found["top_origin"]), (&json!([]), &json!(LOGIN)));
+    assert_eq!(found["shape"]["target"]["attributes"]["type"], "password");
+    lab.observer.top("password.style.opacity = '0'; password.autocomplete = 'off'");
+    let found = capture(FORM_URL, &frame, FORM_URL, "#password", "password", "password", &[]);
+    assert_eq!(found["reasons"], json!(["token-off", "field-hidden"]), "{found}");
+    let (top, card) = ("https://login.example.com/shop", "https://evil.example.net/card");
+    let frame = lab.open(top, card);
+    lab.focus(&frame, "#number");
+    let found = capture(top, &frame, card, "#number", "card", "cc-number", &["https://evil.example.net"]);
+    assert_eq!((&found["reasons"], &found["frame_origin"]), (&json!([]), &json!("https://evil.example.net")));
+    let found = capture(top, &frame, card, "#number", "card", "cc-number", &[]);
+    assert_ne!(found["reasons"], json!([]));
+}
+
+type Part = fn(&Lab);
+
+/// Run each part in one browser. One failed part does not hide the others, and the browser closes in every case.
+fn run(parts: &[(&str, Part)]) {
+    let Some(lab) = Lab::start() else {
+        assert!(std::env::var_os("AKDBX_REQUIRE_CARD_CHROMIUM").is_none(), "Chrome and Xvfb are necessary");
+        eprintln!("skipped: Chrome or Xvfb is not installed");
+        return;
+    };
+    let mut failed = Vec::new();
+    for (name, part) in parts {
+        let started = Instant::now();
+        lab.race.lock().take();
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| part(&lab))).is_err() {
+            failed.push(name);
+        }
+        eprintln!("{name}: {:.1} s", started.elapsed().as_secs_f64());
+    }
+    assert!(failed.is_empty(), "failed: {failed:?}");
+}
+
+macro_rules! parts {
+    ($($name:ident),+ $(,)?) => { run(&[$((stringify!($name), $name)),+]) };
+}
+
+#[test]
+fn the_main_document_in_a_real_browser() {
+    parts!(
+        main_document_fills,
+        wrong_requests_refuse,
+        changes_after_the_pin_refuse,
+        a_change_just_before_the_write_refuses,
+        a_login_writes_both_fields_before_any_page_handler,
+        a_page_without_the_focus_has_one_reason,
+        codes_fill_only_as_a_whole,
+    );
+}
+
+#[test]
+fn child_frames_in_a_real_browser() {
+    parts!(
+        child_frames_fill_only_their_own_fields,
+        hostile_and_sandboxed_routes_refuse,
+        a_wrong_route_refuses,
+        changes_of_a_frame_or_its_owner_refuse,
+        a_frame_change_during_the_last_checks_refuses,
+    );
+}
+
+#[test]
+fn reads_cards_and_shapes_in_a_real_browser() {
+    parts!(
+        read_pins_take_one_plain_visible_text,
+        a_changed_text_is_not_read,
+        read_pins_in_child_frames_need_one_site,
+        a_setup_code_is_read_from_its_picture,
+        a_card_frame_holds_until_the_shop_changes,
+        a_shape_names_the_reasons_and_has_no_value,
+    );
+}
