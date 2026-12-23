@@ -1,0 +1,8 @@
+// Shared runners can hit Maven Central's rate limit even on the first download.
+// Keep Google Maven ahead of Central for Android artifacts published to both.
+beforeSettings { settings ->
+    [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repos ->
+        repos.google()
+        repos.maven { url = 'https://maven-central.storage-download.googleapis.com/maven2/' }
+    }
+}

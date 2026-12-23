@@ -1,0 +1,474 @@
+name: Release
+
+# One release per version for every platform. akdbx is pure Python: the same
+# wheel installs on Linux and Windows, and environment markers select
+# python-xlib or pywin32. A tag publishes only after the same suites that gate
+# pull requests pass on the tagged code. A suite that CI already passed on exactly
+# this code (the pull request head or the push to main) is not run again
+# (tools/release_ci.py). The release also attaches the
+# generic browser extension (one build for every user, fill extension 0.19.0+):
+# a Chrome ZIP, an unsigned Firefox ZIP and, when the AMO_JWT_ISSUER and
+# AMO_JWT_SECRET secrets are set, the same Firefox build signed by Mozilla.
+# Mozilla's review can take hours: when it is still running after 20 minutes,
+# the release publishes without the signed add-on, its notes say that the
+# signed add-on is not available yet, and the firefox-signature job adds it
+# (with its own .sha256 file) once Mozilla signs it.
+on:
+  push:
+    tags: ['v*']
+  # A card processor removal releases at once (processor-submission.yml); a tag
+  # pushed with the workflow token starts no push run, so it starts this one.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify tag
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tests: ${{ steps.reuse.outputs.tests }}
+      card-safety: ${{ steps.reuse.outputs.card-safety }}
+      password-fields: ${{ steps.reuse.outputs.password-fields }}
+      private-import: ${{ steps.reuse.outputs.private-import }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - id: version
+        name: Tag, package and module versions match
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          python - <<'EOF'
+          import os, re, tomllib
+          tag = os.environ['TAG']
+          if not re.fullmatch(r'v\d+\.\d+\.\d+', tag):
+              raise SystemExit(f'release tags must look like v1.2.3, not {tag!r}')
+          with open('pyproject.toml', 'rb') as stream:
+              package = tomllib.load(stream)['project']['version']
+          module = re.search(r'^__version__ = "([^"]+)"', open('src/akdbx/__init__.py', encoding='utf-8').read(), re.M)
+          if not module or {package, module.group(1)} != {tag[1:]}:
+              raise SystemExit(f'tag {tag} does not match pyproject {package} and __version__ {module and module.group(1)}')
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+              output.write(f'version={package}\n')
+          EOF
+      - name: Tagged commit is on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - id: reuse
+        name: Suites that already passed on this code
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python tools/release_ci.py "$GITHUB_SHA"
+
+  tests:
+    needs: verify
+    if: needs.verify.outputs.tests != 'true'
+    uses: ./.github/workflows/tests.yml
+  card-safety:
+    needs: verify
+    if: needs.verify.outputs.card-safety != 'true'
+    uses: ./.github/workflows/card-safety.yml
+  password-fields:
+    needs: verify
+    if: needs.verify.outputs.password-fields != 'true'
+    uses: ./.github/workflows/password-fields.yml
+  private-import:
+    needs: verify
+    if: needs.verify.outputs.private-import != 'true'
+    uses: ./.github/workflows/private-import.yml
+
+  build:
+    name: Build sdist and wheel
+    needs: [verify, tests, card-safety, password-fields, private-import]
+    # Runs after a suite that was skipped because it already passed; never after a failed, cancelled
+    # or timed-out one (cancelled() is true only when the whole run is cancelled).
+    if: ${{ !cancelled() && needs.verify.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install build==1.2.2
+      - run: python -m build
+      - name: Exactly one universal wheel and one sdist
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          ls dist
+          test "$(ls dist | wc -l)" -eq 2
+          test -f "dist/akdbx-${VERSION}-py3-none-any.whl"
+          test -f "dist/akdbx-${VERSION}.tar.gz"
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum akdbx-* > SHA256SUMS && cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+      # The npm package wraps this exact wheel; its launcher installs it with pip at the first run.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build the npm package
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          python tools/build_npm_package.py "dist/akdbx-${VERSION}-py3-none-any.whl" build/npm
+          mkdir npm-dist
+          npm pack ./build/npm --pack-destination npm-dist
+          test -f "npm-dist/akdbx-${VERSION}.tgz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm
+          path: npm-dist/
+          if-no-files-found: error
+
+      # Keep the unsigned package separate from the Python distribution. The build
+      # process gets no signing key. Only the publication job signs the artifact.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-disabled: true
+      - run: |
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+      - run: gradle -p android/provider --no-daemon assembleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-provider
+          path: android/provider/build/outputs/apk/release/AKDBX-release-unsigned.apk
+          if-no-files-found: error
+
+  install:
+    name: Install wheel (${{ matrix.os }})
+    needs: [verify, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm
+          path: npm-dist
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install the released wheel and npm package into clean environments and run them
+        shell: bash
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: tools/check_install.sh "$VERSION" "dist/akdbx-${VERSION}-py3-none-any.whl" "npm-dist/akdbx-${VERSION}.tgz"
+
+  extension:
+    name: Generic extension archives and Mozilla's signature
+    needs: [verify, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      signed: ${{ steps.sign.outputs.signed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Build the extension from the released wheel
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          python -m venv clean
+          clean/bin/python -m pip install "dist/akdbx-${VERSION}-py3-none-any.whl"
+          mkdir ext
+          for browser in chrome firefox; do
+            name=$(clean/bin/python -c 'import sys; from akdbx.extension_host import archive_name; print(archive_name(sys.argv[1]))' "$browser")
+            clean/bin/python -m akdbx.cli extension pack --browser "$browser" --output "ext/$name"
+          done
+          ls -l ext
+      # The upload is the unsigned Firefox ZIP above, byte for byte, at the build's own version. A re-run
+      # of this tag finds that version on AMO and resumes it (review, then download); nothing is uploaded twice.
+      # Exit 4: AMO has the version and is still reviewing it; the release publishes without it (pending).
+      - name: Mozilla signs the Firefox build (AMO, unlisted)
+        id: sign
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          set +e
+          clean/bin/python -m akdbx.firefox_signing --output ext --timeout 1200 > "$RUNNER_TEMP/sign.json"
+          status=$?
+          set -e
+          cat "$RUNNER_TEMP/sign.json"
+          if [ "$status" -eq 0 ]; then
+            echo signed=true >> "$GITHUB_OUTPUT"
+          elif [ "$status" -eq 3 ]; then
+            echo signed=false >> "$GITHUB_OUTPUT"
+            echo "::warning::AMO_JWT_ISSUER and AMO_JWT_SECRET are not set: this release has no signed Firefox add-on"
+          elif [ "$status" -eq 4 ]; then
+            echo signed=pending >> "$GITHUB_OUTPUT"
+            echo "::warning::Mozilla is still reviewing the Firefox build: the release publishes without the signed add-on, and the firefox-signature job adds it later"
+          else
+            echo "::error::Mozilla did not sign the Firefox build; nothing is published. Re-run the failed jobs to resume."
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: extension
+          path: ext/
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub release
+    needs: [verify, build, install, extension]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.install.result == 'success' && needs.extension.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: Verify checksums
+        working-directory: dist
+        run: sha256sum --check SHA256SUMS
+      - uses: actions/download-artifact@v4
+        with:
+          name: extension
+          path: ext
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-provider
+          path: apk
+      - run: |
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"
+      - name: Sign Android provider
+        env:
+          STORE: ${{ secrets.AKDBX_ANDROID_KEYSTORE }}
+          STORE_PASSWORD: ${{ secrets.AKDBX_ANDROID_PASSWORD }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$STORE" && -z "$STORE_PASSWORD" ]]; then
+            echo "::notice::No Android signing key configured. Skipping the APK."
+            exit 0
+          fi
+          test -n "$STORE" && test -n "$STORE_PASSWORD"
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$STORE" | base64 --decode > "$key"
+          unset STORE
+          signer="$ANDROID_SDK_ROOT/build-tools/35.0.0/apksigner"
+          output="dist/akdbx-android-$VERSION.apk"
+          "$signer" sign --ks "$key" --ks-type PKCS12 --ks-pass env:STORE_PASSWORD --v4-signing-enabled false \
+            --out "$output" apk/AKDBX-release-unsigned.apk
+          unset STORE_PASSWORD
+          "$signer" verify --verbose --print-certs "$output"
+      - name: Add the extension archives and refresh all checksums
+        env:
+          SIGNED: ${{ needs.extension.outputs.signed }}
+        run: |
+          set -- ext/akdbx-extension-chrome-*.zip; test "$#" -eq 1 && test -f "$1"
+          set -- ext/akdbx-extension-firefox-*.zip; test "$#" -eq 1 && test -f "$1"
+          if [ "$SIGNED" = true ]; then set -- ext/akdbx-extension-firefox-*.xpi; test "$#" -eq 1 && test -f "$1"; fi
+          mv ext/akdbx-extension-* dist/
+          cd dist
+          sha256sum akdbx-* > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/akdbx-*
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          SIGNED: ${{ needs.extension.outputs.signed }}
+        run: |
+          sed "s/{{VERSION}}/${VERSION}/g" .github/release-notes.md > notes.md
+          if [ "$SIGNED" = pending ]; then
+            set -- dist/akdbx-extension-firefox-*.zip; test "$#" -eq 1
+            extension=$(basename "$1" .zip); extension=${extension#akdbx-extension-firefox-}
+            # The firefox-signature job replaces the paragraph between the markers when Mozilla signs the add-on.
+            printf '\n<!-- akdbx-firefox-signature -->\n**The Mozilla-signed Firefox add-on of this release is not available yet.** Mozilla is still reviewing fill extension %s; `akdbx-extension-firefox-%s.xpi` is added to this release when Mozilla signs it. Until then, keep the signed add-on you have (`akdbx status` shows it as outdated), or load the unsigned Firefox ZIP as a temporary add-on (docs/firefox.md). The wheel, the sdist and the Chrome ZIP are complete, and the npm package follows.\n<!-- /akdbx-firefox-signature -->\n' "$extension" "$extension" >> notes.md
+          elif [ "$SIGNED" != true ]; then
+            printf '\n**This release has no Mozilla-signed Firefox add-on** (the AMO API key was not set). Load the unsigned Firefox ZIP as a temporary add-on (docs/firefox.md), or use the signed XPI of an earlier release with the same extension version.\n' >> notes.md
+          fi
+          gh release create "$TAG" dist/akdbx-* dist/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "akdbx $VERSION" --notes-file notes.md --generate-notes
+
+  firefox-signature:
+    name: Add Mozilla's late signature
+    needs: [verify, extension, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.extension.outputs.signed == 'pending' }}
+    runs-on: ubuntu-latest
+    # Mozilla's review can take hours. If this job also ends first, re-run it: it resumes the same version.
+    timeout-minutes: 345
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      # The wheel comes from this run's build artifact, never from the release: release assets can be replaced
+      # by any contents-write token, and this step's code runs with the AMO key.
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: Install the released wheel
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          (cd dist && sha256sum --check SHA256SUMS)
+          python -m venv clean
+          clean/bin/python -m pip install "dist/akdbx-${VERSION}-py3-none-any.whl"
+      - name: Mozilla signs the Firefox build (AMO, unlisted)
+        id: late
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          set +e
+          clean/bin/python -m akdbx.firefox_signing --output ext --timeout 19800 > "$RUNNER_TEMP/sign.json"
+          status=$?
+          set -e
+          cat "$RUNNER_TEMP/sign.json"
+          # Mozilla rejected, disabled or deleted this version: it will never be signed.
+          if [ "$status" -ne 0 ] && grep -q -e 'Mozilla did not sign' -e 'can never be used again' "$RUNNER_TEMP/sign.json"; then
+            echo rejected=true >> "$GITHUB_OUTPUT"
+          fi
+          exit "$status"
+      # The release's SHA256SUMS stays as published (a deploy may be reading it); the XPI gets its own file.
+      - name: Checksum
+        working-directory: ext
+        run: |
+          set -- akdbx-extension-firefox-*.xpi; test "$#" -eq 1 && test -f "$1"
+          sha256sum "$1" > "$1.sha256"
+          cat "$1.sha256"
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: ext/akdbx-extension-firefox-*.xpi
+      - name: Add the signed add-on and update the release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -- ext/akdbx-extension-firefox-*.xpi; test "$#" -eq 1
+          # A re-run after a partial failure replaces the same files (AMO returns the same signed bytes).
+          gh release upload "$TAG" "$1" "$1.sha256" --clobber --repo "$GITHUB_REPOSITORY"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body > notes.md
+          python3 - notes.md "$(basename "$1")" <<'PY'
+          import re, sys
+          path, name = sys.argv[1], sys.argv[2]
+          text = open(path, encoding='utf-8').read()
+          done = (f'**The Mozilla-signed Firefox add-on is now attached** ({name}, with {name}.sha256 and a '
+                  'build-provenance attestation): Mozilla finished its review after the release was published.')
+          text, count = re.subn(r'<!-- akdbx-firefox-signature -->.*?<!-- /akdbx-firefox-signature -->', done, text,
+                                flags=re.S)
+          if count == 0 and done in text:
+              sys.exit(0)  # A re-run after the notes were already changed.
+          if count != 1:
+              sys.exit('the release notes have no pending-signature paragraph')
+          open(path, 'w', encoding='utf-8').write(text)
+          PY
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
+      - name: Say in the notes that Mozilla refused the add-on
+        if: ${{ failure() && steps.late.outputs.rejected == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body > notes.md
+          python3 - notes.md <<'PY'
+          import re, sys
+          path = sys.argv[1]
+          text = open(path, encoding='utf-8').read()
+          refused = ('**This release has no Mozilla-signed Firefox add-on**: Mozilla did not sign this extension '
+                     'version. Load the unsigned Firefox ZIP as a temporary add-on (docs/firefox.md), or use the signed '
+                     'XPI of a later release.')
+          text, count = re.subn(r'<!-- akdbx-firefox-signature -->.*?<!-- /akdbx-firefox-signature -->', refused, text,
+                                flags=re.S)
+          if count == 1:
+              open(path, 'w', encoding='utf-8').write(text)
+          PY
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
+
+  npm:
+    name: Publish to npm
+    needs: [verify, build, install, publish]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.install.result == 'success' && needs.publish.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # npm trusted publishing: npm exchanges this workflow's OIDC token for a
+      # one-time publish token and adds a provenance statement. No npm token is stored.
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm
+          path: npm-dist
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+      - name: npm supports trusted publishing (11.5.1+)
+        run: |
+          npm --version
+          node -e 'const [a,b,c]=process.argv[1].split(".").map(Number); process.exit(a>11||(a===11&&(b>5||(b===5&&c>=1)))?0:1)' "$(npm --version)" \
+            || npm install --global npm@11
+      - name: Publish
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: npm publish "./npm-dist/akdbx-${VERSION}.tgz" --access public --provenance

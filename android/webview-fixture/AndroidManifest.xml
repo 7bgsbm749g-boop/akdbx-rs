@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A synthetic test app: one sign-in page in a web view, for tests/test_android_emulator.py. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.akdbx.webviewfixture">
+    <!-- Target 34: no forced edge-to-edge, so the page starts below the status bar. -->
+    <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34" />
+    <application android:label="akdbx web view fixture" android:debuggable="false"
+        android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+        <activity android:name=".Main" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

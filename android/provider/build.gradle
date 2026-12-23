@@ -1,0 +1,37 @@
+plugins {
+    id 'com.android.application' version '8.7.3'
+    id 'org.jetbrains.kotlin.android' version '2.1.21'
+}
+
+android {
+    namespace 'org.akdbx.provider'
+    compileSdk 35
+    defaultConfig {
+        minSdk 34
+        targetSdk 35
+        def release = file('../../pyproject.toml').readLines().find { it.startsWith('version = ') }.split('"')[1]
+        def (major, minor, patch) = release.tokenize('.').collect { it.toInteger() }
+        versionCode major * 1000000 + minor * 1000 + patch
+        versionName release
+        testInstrumentationRunner 'org.akdbx.provider.Lab'
+    }
+    buildTypes {
+        debug { applicationIdSuffix '.debug' }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = '17' }
+}
+dependencies {
+    implementation 'androidx.credentials:credentials:1.5.0'
+    implementation 'app.keemobile:kotpass:0.13.0'
+    implementation 'com.lambdapioneer.argon2kt:argon2kt:1.6.0'
+    implementation 'com.squareup.okio:okio:3.15.0'
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    implementation 'com.upokecenter:cbor:4.5.6'
+    implementation 'commons-codec:commons-codec:1.17.2'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
+}

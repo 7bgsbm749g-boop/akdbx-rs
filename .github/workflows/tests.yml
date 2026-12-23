@@ -1,0 +1,754 @@
+name: Tests
+
+on:
+  # The Release workflow reuses this exact suite as a gate.
+  workflow_call:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels that pull request's older run, so
+# superseded runs stop holding GitHub's shared runner slots (20 jobs, 5 macOS).
+# Reruns and other events get a group of their own, so every rerun, branch push
+# and Release gate (workflow_call) runs to the end.
+concurrency:
+  group: tests-${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  android-provider:
+    name: Android credential provider
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+      - run: |
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+      - name: Compile the provider and lab, check caller policy and run lint
+        working-directory: android/provider
+        run: >-
+          gradle --no-daemon --init-script ../../.github/android-ci.gradle
+          testDebugUnitTest lintDebug assembleDebug assembleDebugAndroidTest assembleRelease
+
+  firefox-extension-browser:
+    name: Firefox ${{ matrix.firefox }} extension (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-15]
+        firefox: ['161.0']
+        include:
+          - os: ubuntu-24.04
+            firefox: '153.0'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -e '.[test]' selenium==4.38.0
+      - uses: browser-actions/setup-firefox@0bc507ddf224827e3b1af68e014d5e42ab93e795 # v1.7.2
+        id: firefox
+        with:
+          firefox-version: ${{ matrix.firefox }}
+      - name: Install pinned geckodriver from Mozilla
+        shell: bash
+        run: |
+          python - <<'PY'
+          import hashlib, io, os, platform, tarfile, urllib.request, zipfile
+          from pathlib import Path
+          suffix = ('win64.zip' if os.name == 'nt' else
+                    ('macos-aarch64.tar.gz' if platform.machine() == 'arm64' else 'macos.tar.gz')
+                    if platform.system() == 'Darwin' else 'linux64.tar.gz')
+          checksums = {
+              'linux64.tar.gz': '0bde38707eb0a686a20c6bd50f4adcc7d60d4f73c60eb83ee9e0db8f65823e04',
+              'macos-aarch64.tar.gz': 'c045c8c0d859e6045defbb1c31b37ebeb3c942fc61daaf11e21fc634f2d71c52',
+              'macos.tar.gz': 'b5627bfc29801b8752c9f1e7699018963c39c076aab6576dc14fcb1ce7a256f6',
+              'win64.zip': '4c23d54681d431b42575a66c3c89202a40add3ef45e64b94acac620a89774ad2',
+          }
+          url = 'https://github.com/mozilla/geckodriver/releases/download/v0.36.0/geckodriver-v0.36.0-' + suffix
+          with urllib.request.urlopen(url, timeout=60) as response:
+              data = response.read(16 * 1024 * 1024)
+          assert hashlib.sha256(data).hexdigest() == checksums[suffix], 'geckodriver checksum mismatch'
+          name = 'geckodriver.exe' if os.name == 'nt' else 'geckodriver'
+          archive = zipfile.ZipFile(io.BytesIO(data)) if suffix.endswith('.zip') else tarfile.open(fileobj=io.BytesIO(data))
+          with archive:
+              member = archive.open(name) if suffix.endswith('.zip') else archive.extractfile(name)
+              with member:
+                  binary = member.read(16 * 1024 * 1024 + 1)
+          assert len(binary) <= 16 * 1024 * 1024, 'geckodriver exceeds size limit'
+          folder = Path(os.environ['RUNNER_TEMP']) / 'geckodriver'
+          folder.mkdir()
+          path = folder / name
+          path.write_bytes(binary)
+          path.chmod(0o755)
+          with open(os.environ['GITHUB_PATH'], 'a', encoding='utf-8') as stream:
+              print(folder, file=stream)
+          PY
+      - name: Private QR import from the Firefox toolbar
+        if: runner.os == 'Linux'
+        env:
+          AKDBX_TEST_FIREFOX: ${{ steps.firefox.outputs.firefox-path }}
+        run: |
+          sudo apt-get update && sudo apt-get install -y xvfb xdotool
+          python -m pytest -q tests/test_import_extension_linux.py -k firefox --basetemp="$RUNNER_TEMP/if"
+      - name: Firefox host, exact documents, iframe fills and navigation refusal
+        shell: bash
+        env:
+          AKDBX_REQUIRE_FIREFOX_BROWSER: '1'
+          AKDBX_TEST_FIREFOX: ${{ steps.firefox.outputs.firefox-path }}
+        run: |
+          firefox_test_base="$RUNNER_TEMP/f"
+          if [ "$RUNNER_OS" = Windows ]; then firefox_test_base="$LOCALAPPDATA/akdbx-firefox-tests"; fi
+          python -m pytest -q -rs tests/test_firefox_browser.py tests/test_firefox_extension.py \
+            --basetemp="$firefox_test_base" --junitxml="$RUNNER_TEMP/firefox.xml"
+      - name: Mozilla's add-on validator accepts the archive that the release signs
+        if: runner.os == 'Linux' && matrix.firefox == '161.0'
+        env:
+          AKDBX_TEST_ADDONS_LINTER: ${{ runner.temp }}/linter/node_modules/addons-linter/bin/addons-linter
+        run: |
+          npm install --prefix "$RUNNER_TEMP/linter" --no-audit --no-fund --ignore-scripts addons-linter@10.16.0
+          python -m pytest -q -rs tests/test_firefox_signing.py -k validator --basetemp="$RUNNER_TEMP/lint"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: firefox-results-${{ matrix.os }}-${{ matrix.firefox }}
+          path: ${{ runner.temp }}/firefox.xml
+  macos-broker:
+    name: Native macOS broker
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -e '.[test]'
+      - name: Retained AppKit fields on the runner desktop
+        env:
+          AKDBX_TEST_APPKIT: '1'
+        run: python -m pytest -q -rs tests/test_macos_fields.py --basetemp="$RUNNER_TEMP/a"
+      - name: Direct secret delivery on Darwin filesystems
+        run: python -m pytest -q tests/test_secret_sinks.py -k 'macos_sink or write_keeps_other_lines' --basetemp="/private/tmp/akdbx-sinks"
+      - name: Install and remove per-user browser hosts
+        run: python -m pytest -q tests/test_extension_host_install.py
+      - name: Site-access database client and server, and the browser-profile reset
+        run: python -m pytest -q -rs tests/test_site_access.py tests/test_profile_reset.py --basetemp="$RUNNER_TEMP/sa"
+      - name: Darwin IPC, TLS, encrypted persistence, and extension contract
+        run: >-
+          python -m pytest -q -rs tests/test_macos_native.py tests/test_protocol.py tests/test_cdp_handoff.py
+          tests/test_local_https.py tests/test_extension_route.py tests/test_firefox_signing.py tests/test_hardware_key.py
+          tests/test_ssh_agent.py
+          --basetemp="${{ runner.temp }}/m"
+      - name: Verified CDP in native Chrome, including a foreign UID receiving zero bytes
+        env:
+          AKDBX_TEST_FOREIGN_UID: '1'
+        run: |
+          umask 077
+          python -m pytest -q -rs \
+            tests/test_cdp_profile_chromium.py tests/test_sms_chromium.py \
+            tests/test_card_chromium.py::test_private_identity_save_and_cli_fill_on_real_loopback_https \
+            tests/test_card_processor.py::test_stripe_card_element_fills_each_exact_field_once \
+            tests/test_card_processor.py::test_habanero_fills_its_four_fields_once_by_their_tokens \
+            tests/test_card_processor.py::test_the_same_form_on_an_unlisted_or_lookalike_origin_is_refused \
+            tests/test_card_chromium.py::test_real_transport_fills_only_pinned_field_and_reports_no_values \
+            tests/test_card_processor.py::test_attested_oopif_fills_retained_field_without_secret_receipts \
+            tests/test_card_computop.py::test_computop_fills_only_the_attested_field \
+            tests/test_card_amazon.py::test_an_in_process_amazon_frame_fills_each_exact_field_once \
+            tests/test_card_amazon.py::test_an_out_of_process_amazon_frame_fills_each_exact_field_once \
+            tests/test_card_amazon.py::test_a_frame_posted_into_a_named_iframe_fills_each_exact_field_once \
+            tests/test_card_target.py::test_foreign_uid_endpoint_receives_no_websocket_bytes \
+            tests/test_password_endpoint.py::test_real_connected_peer_uid_before_accept \
+            --basetemp="$HOME/cdp" --junitxml="$RUNNER_TEMP/macos-cdp.xml"
+          python -c 'import os, xml.etree.ElementTree as ET; cases = ET.parse(os.environ["RUNNER_TEMP"] + "/macos-cdp.xml").findall(".//testcase"); assert cases and all(c.find("skipped") is None for c in cases)'
+      # No emulator here: GitHub's arm64 macOS runners have no nested virtualization.
+      - name: Android attach, real adb and DevTools owner checks, including a foreign UID receiving zero bytes
+        env:
+          AKDBX_TEST_FOREIGN_UID: '1'
+        run: |
+          umask 077
+          python -m pytest -q -rs tests/test_android_route.py tests/test_android_app_approval.py \
+            --deselect tests/test_android_route.py::test_helper_build_is_reproducible \
+            --deselect tests/test_android_route.py::test_each_sms_route_spends_only_its_own_token_once \
+            tests/test_android_lifecycle.py::test_attach_and_repeat_preserve_other_devices \
+            tests/test_android_lifecycle.py::test_attach_setup_checks_the_real_adb_server_owner_then_writes_a_private_file \
+            tests/test_android_lifecycle.py::test_attach_keeps_a_macos_adb_link_that_upgrades_retarget \
+            tests/test_android_lifecycle.py::test_managed_setup_is_refused_on_macos_before_any_change \
+            tests/test_android_lifecycle.py::test_macos_setup_without_a_choice_offers_only_attach \
+            tests/test_android_lifecycle.py::test_managed_entry_on_macos_is_refused_with_the_linux_reason \
+            tests/test_android_lifecycle.py::test_run_refuses_offline_attached_device_before_launch \
+            --basetemp="$RUNNER_TEMP/android" --junitxml="$RUNNER_TEMP/macos-android.xml"
+          python -c 'import sys, xml.etree.ElementTree as E; cases = E.parse(sys.argv[1]).findall(".//testcase"); sys.exit(not cases or any(c.find("skipped") is not None for c in cases))' "$RUNNER_TEMP/macos-android.xml"
+      # Key unlock: the KeePassXC compatibility case needs /usr/bin/keepassxc-cli, which this runner lacks.
+      - name: macOS setup, LaunchAgent, lock notifications, key unlock and private page transports
+        env:
+          AKDBX_MACOS_RUNNER: '1'
+        run: |
+          umask 077
+          python -m pytest -q -rs tests/test_macos_platform.py \
+            tests/test_relay.py::test_serve_uses_the_saved_relay_and_unlocks_from_a_phone \
+            tests/test_notifications.py::test_real_private_unlock_triggers_event_without_agent_wait \
+            tests/test_notifications.py::test_verified_https_delivery_and_redirect_refusal \
+            tests/test_sms.py::test_https_intake_from_a_shortcut_and_twilio \
+            tests/test_sms.py::test_https_intake_refuses_wrong_token_host_origin_method_and_body \
+            tests/test_sms.py::test_shortcut_state_allows_a_full_length_filename \
+            tests/test_sms.py::test_equivalent_state_names_share_a_writer_lock \
+            tests/test_sms.py::test_state_filename_only_needs_to_encode_as_spelled \
+            tests/test_sms.py::test_independent_state_files_allow_lock_like_names \
+            tests/test_sms.py::test_state_writer_refuses_a_file_replaced_between_open_and_lock \
+            tests/test_sms.py::test_successful_state_save_needs_no_cleanup \
+            tests/test_sms.py::test_published_state_stays_active_when_finishing_the_save_fails \
+            tests/test_sms.py::test_failed_file_sync_preserves_the_active_registration \
+            tests/test_sms.py::test_failed_first_state_save_leaves_no_empty_registry \
+            tests/test_sms.py::test_receipt_and_source_edits_cannot_replace_each_others_writes \
+            tests/test_sms.py::test_configuration_change_can_finish_while_a_receipt_still_reaches_the_inbox \
+            tests/test_sms.py::test_delayed_receipt_keeps_the_newer_saved_time \
+            tests/test_sms.py::test_source_edit_preserves_another_writers_newer_receipt_and_registration \
+            tests/test_web_unlock.py::test_tailscale_identity_and_one_time_web_unlock \
+            tests/test_import_totp.py::test_host_install_is_explicit_and_refuses_overwrite \
+            tests/test_import_totp.py::test_host_install_records_invoked_script_without_path_lookup \
+            tests/test_import_totp.py::test_host_install_registration_is_private_under_shared_umask \
+            tests/test_import_totp.py::test_host_install_refuses_replaceable_manifest_directory \
+            tests/test_import_totp.py::test_macos_launcher_is_shared_only_when_identical \
+            tests/test_import_totp.py::test_native_host_subprocess_to_private_broker \
+            tests/test_unlock_keys.py \
+            --basetemp="$RUNNER_TEMP/p" --junitxml="$RUNNER_TEMP/platform.xml"
+          python -c 'import sys, xml.etree.ElementTree as E; sys.exit(bool(E.parse(sys.argv[1]).findall(".//skipped")))' "$RUNNER_TEMP/platform.xml"
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -e '.[test]'
+      - name: Install and remove per-user browser hosts
+        run: python -m pytest -q tests/test_extension_host_install.py
+      - run: sudo apt-get update && sudo apt-get install -y xvfb
+      # A virtual USB hardware key (tests/virtual_hardware_key.py) needs /dev/uhid.
+      - run: sudo modprobe uhid && test -c /dev/uhid
+      - name: Hardware key over a real kernel hidraw device
+        env:
+          AKDBX_REQUIRE_VIRTUAL_KEY: '1'
+        run: python -m pytest -q -rs tests/test_hardware_key.py --basetemp="${{ runner.temp }}/akdbx-hardware-key"
+      - env:
+          AKDBX_TEST_FOREIGN_UID: '1'  # Android: a foreign adb server gets zero bytes.
+          AKDBX_REQUIRE_XVFB: '1'  # The X11 key-event transport and window-pin SMS fills on real Xvfb windows must not skip.
+        run: python -m pytest -q tests/test_vault_lock.py tests/test_restart_handoff.py tests/test_protocol.py tests/test_cdp_handoff.py tests/test_cli.py tests/test_memory_guard.py tests/test_fill_log.py tests/test_broker.py tests/test_writes.py tests/test_write_notifications.py tests/test_web_unlock.py tests/test_totp.py tests/test_target.py tests/test_target_guards.py tests/test_password_frames_policy.py tests/test_additional_urls.py tests/test_cross_site_urls.py tests/test_card_processor_lists.py tests/test_slow_work.py tests/test_page_results.py tests/test_save_secret.py tests/test_secret_sinks.py tests/test_namecheap.py tests/test_firefox_signing.py tests/test_generated_native_clock.py tests/test_windows_target.py tests/test_windows_unlock.py tests/test_local_https.py tests/test_mobile.py tests/test_android_attestation.py tests/test_windows_native.py tests/test_extension_route.py tests/test_relay.py tests/test_relay_integration.py tests/test_setup.py tests/test_page_url_file.py tests/test_broker_identity.py tests/test_browser_slots.py tests/test_extension_launcher.py tests/test_pairing_notifications.py tests/test_android_route.py tests/test_android_app_approval.py tests/test_android_lifecycle.py tests/test_android_emulator.py tests/test_entry_organize.py tests/test_entry_edit.py tests/test_unlock_keys.py tests/test_quick_unlock.py tests/test_entry_creation.py tests/test_write_readiness.py tests/test_sms.py tests/test_sms_reading.py tests/test_sms_real_formats.py tests/test_sms_notifications.py tests/test_page_lifetime.py tests/test_passkeys.py tests/test_passkey_window.py tests/test_site_access.py tests/test_profile_reset.py tests/test_ssh_agent.py tests/test_release_ci.py tests/test_isolated_broker_macos.py tests/test_isolate_macos.py --basetemp="${{ runner.temp }}/akdbx-tests"
+      # A real broker in a second system account (sudo useradd) serves the runner's user only;
+      # sudo akdbx isolate then sets one up from this build's wheel and takes it down again.
+      - name: Broker in its own account
+        env:
+          AKDBX_TEST_ISOLATED: '1'
+          AKDBX_REQUIRE_ISOLATED: '1'  # the real isolate and undo test must not skip
+        run: |
+          python -m pip wheel . --no-deps -w "${{ runner.temp }}/akdbx-wheel"
+          export AKDBX_TEST_WHEEL="$(ls "${{ runner.temp }}"/akdbx-wheel/akdbx-*.whl)"
+          python -m pytest -q -rs tests/test_isolated_broker.py tests/test_isolated_vault.py tests/test_isolate.py --basetemp="${{ runner.temp }}/akdbx-isolated"
+      - run: node --test tests/test_fill_extension.js tests/test_npm_package.js
+      # The bundled Android helper dex must be the build of its Java source.
+      - name: Android helper build is reproducible
+        run: |
+          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0" "platforms;android-35" > /dev/null
+          JAVA_HOME="$JAVA_HOME_17_X64" ANDROID_SDK="$ANDROID_SDK_ROOT" python -m pytest -q -rs tests/test_android_route.py -k "helper" --basetemp="${{ runner.temp }}/akdbx-android"
+  linux-native-fields:
+    name: Native Linux controls (X11 and Wayland)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -e '.[test]'
+      - run: python -m pip install 'PyQt6==6.8.1' 'PyQt6-Qt6==6.8.2'
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb openbox weston xwayland at-spi2-core dbus-x11 libgtk-3-0t64 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xinerama0 libxkbcommon-x11-0
+      - name: Native delivery and encrypted saves on both Linux display systems
+        env:
+          AKDBX_TEST_NATIVE_LINUX: '1'
+        run: dbus-run-session -- python -m pytest -q -rs tests/test_linux_fields.py tests/test_native_fields.py --basetemp="${{ runner.temp }}/native-fields"
+  native-merge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # Compatibility cases run historical broker code.
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -e '.[test]'
+      # The independent merge reference (tests/keepassxc_reference.py) is exactly KeePassXC 2.7.10;
+      # Ubuntu 24.04 ships an older one. The group admission and selection fixtures need it too.
+      - name: Install pinned KeePassXC 2.7.10 as the independent reference
+        run: |
+          curl --fail --location --max-time 300 --max-filesize 67108864 --output "$RUNNER_TEMP/KeePassXC.AppImage" \
+            https://github.com/keepassxreboot/keepassxc/releases/download/2.7.10/KeePassXC-2.7.10-x86_64.AppImage
+          echo "3f8308a4d905d067367d541b4dccd5e80700798039046ffc388ede4f50887b36  $RUNNER_TEMP/KeePassXC.AppImage" | sha256sum --check
+          chmod 700 "$RUNNER_TEMP/KeePassXC.AppImage"
+          (cd "$RUNNER_TEMP" && ./KeePassXC.AppImage --appimage-extract > /dev/null)
+          sudo mv "$RUNNER_TEMP/squashfs-root" /opt/keepassxc-2.7.10
+          sudo chown -R root:root /opt/keepassxc-2.7.10
+          # Old brokers (test_admission.py) need a root-owned engine at this fixed path and run it without PATH.
+          # The CLI finds its bundled libraries through RUNPATH $ORIGIN/../lib.
+          printf '#!/bin/sh\nexec /opt/keepassxc-2.7.10/usr/bin/keepassxc-cli "$@"\n' | sudo tee /usr/bin/keepassxc-cli > /dev/null
+          sudo chmod 755 /usr/bin/keepassxc-cli
+          test "$(/usr/bin/keepassxc-cli --version)" = 2.7.10
+      - name: Merge encrypted vaults without an external engine
+        run: |
+          python -m pytest -q -rs tests/test_merge.py tests/test_native_merge_edges.py tests/test_refresh_merge.py tests/test_selection.py \
+            tests/test_versions.py tests/test_signature_resources.py \
+            tests/test_admission.py tests/test_group_admission.py tests/test_group_selection.py tests/test_upload_contract.py \
+            tests/test_recovery_paths.py tests/test_keyfile_paths.py tests/test_import_compat.py tests/test_protected_decoding.py \
+            tests/test_verification_resources.py tests/test_target_legacy.py \
+                      --basetemp="$RUNNER_TEMP/native-merge" --junitxml="$RUNNER_TEMP/native-merge.xml"
+          python -c 'import sys, xml.etree.ElementTree as E; cases = E.parse(sys.argv[1]).findall(".//testcase"); skipped = [c.get("name") for c in cases if c.find("skipped") is not None]; print(len(cases), "cases,", len(skipped), "skipped", skipped[:5]); sys.exit(len(cases) < 500 or bool(skipped))' "$RUNNER_TEMP/native-merge.xml"
+      # Full-cost KDBX 4.1 (Argon2id, 64 MiB) admission must meet its 30-second deadline on a CI runner.
+      - name: Full-cost admission deadlines
+        run: python -m pytest -q -rs tests/test_admission_performance.py --basetemp="${{ runner.temp }}/admission-performance"
+  linux-extension-browser:
+    # The extension route in a real browser: secret capture and frame owners.
+    # Google Chrome 137+ ignores --load-extension; Chrome
+    # for Testing still loads the unpacked test extension.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -e '.[test]'
+      - name: Install pinned Chrome for Testing
+        run: |
+          curl --fail --location --max-time 300 --max-filesize 268435456 --output "$RUNNER_TEMP/chrome-linux64.zip" \
+            https://storage.googleapis.com/chrome-for-testing-public/153.0.8010.12/linux64/chrome-linux64.zip
+          echo "8aac35011c18f6e2d10696154af89a5728ac2ddd6dc6fad24ffdf243c3fcfd5a  $RUNNER_TEMP/chrome-linux64.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/chrome-linux64.zip" -d "$RUNNER_TEMP/cft"
+      # The hardware key test drives a virtual USB key through the real extension and native host.
+      - run: sudo modprobe uhid && test -c /dev/uhid
+      - name: Extension route in Chrome for Testing
+        env:
+          AKDBX_REQUIRE_EXTENSION_BROWSER: '1'
+          AKDBX_REQUIRE_VIRTUAL_KEY: '1'
+          AKDBX_TEST_EXTENSION_BROWSER: ${{ runner.temp }}/cft/chrome-linux64/chrome
+          # A disposable synthetic profile only; the runner may not allow Chromium's user-namespace sandbox.
+          AKDBX_TEST_BROWSER_NO_SANDBOX: '1'
+        run: python -m pytest -q -rs tests/test_extension_browser.py --basetemp="${{ runner.temp }}/akdbx-tests" --junitxml="${{ runner.temp }}/extension-browser.xml"
+      # Google Chrome stable ignores --load-extension; the lab loads the extension over the DevTools pipe there.
+      - name: Passkeys and a password fill in Google Chrome stable
+        env:
+          AKDBX_REQUIRE_EXTENSION_BROWSER: '1'
+          AKDBX_TEST_EXTENSION_BROWSER: /usr/bin/google-chrome
+          AKDBX_TEST_LOAD_EXTENSION: pipe
+          AKDBX_TEST_BROWSER_NO_SANDBOX: '1'
+        run: |
+          /usr/bin/google-chrome --version
+          python -m pytest -q -rs tests/test_extension_browser.py \
+            -k "passkey or security_key or strict_csp or frozen or agent_route_fills_the_pinned" \
+            --basetemp="${{ runner.temp }}/akdbx-chrome-stable"
+      - name: Private QR import from the toolbar in Chrome for Testing
+        env:
+          AKDBX_TEST_EXTENSION_BROWSER: ${{ runner.temp }}/cft/chrome-linux64/chrome
+        run: |
+          sudo apt-get update && sudo apt-get install -y xvfb xdotool
+          python -m pytest -q tests/test_import_extension_linux.py -k chrome --basetemp="$RUNNER_TEMP/ic"
+      - name: TOTP delivery through real extension pins
+        env:
+          AKDBX_REQUIRE_EXTENSION_BROWSER: '1'
+          AKDBX_TEST_EXTENSION_BROWSER: ${{ runner.temp }}/cft/chrome-linux64/chrome
+          AKDBX_TEST_BROWSER_NO_SANDBOX: '1'
+        run: python -m pytest -q -rs tests/test_totp_browser.py -k extension --basetemp="${{ runner.temp }}/akdbx-totp-extension" --junitxml="${{ runner.temp }}/extension-totp.xml"
+      - name: Authenticator QR capture on the CDP and extension routes
+        env:
+          AKDBX_REQUIRE_EXTENSION_BROWSER: '1'
+          AKDBX_REQUIRE_QR_CHROMIUM: '1'
+          AKDBX_TEST_EXTENSION_BROWSER: ${{ runner.temp }}/cft/chrome-linux64/chrome
+          AKDBX_TEST_BROWSER: ${{ runner.temp }}/cft/chrome-linux64/chrome
+          AKDBX_TEST_BROWSER_NO_SANDBOX: '1'
+        run: python -m pytest -q -rs tests/test_totp_qr_capture.py --basetemp="${{ runner.temp }}/akdbx-qr" --junitxml="${{ runner.temp }}/qr-capture.xml"
+      - name: Require every extension browser case to run
+        run: |
+          python - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+          cases = list(ET.parse(os.path.join(os.environ['RUNNER_TEMP'], 'extension-browser.xml')).iter('testcase'))
+          skipped = sum(case.find('skipped') is not None for case in cases)
+          assert len(cases) >= 20 and skipped == 0, f'{len(cases)} cases, {skipped} skipped'
+          print(f'All {len(cases)} extension browser cases ran without skips.')
+          totp = list(ET.parse(os.path.join(os.environ['RUNNER_TEMP'], 'extension-totp.xml')).iter('testcase'))
+          assert totp and not any(c.find('skipped') is not None for c in totp), 'Extension TOTP cases must run without skips'
+          qr = list(ET.parse(os.path.join(os.environ['RUNNER_TEMP'], 'qr-capture.xml')).iter('testcase'))
+          assert len(qr) >= 40 and not any(c.find('skipped') is not None for c in qr), 'QR capture cases must run without skips'
+          PY
+  macos-extension-browser:
+    # The Chromium extension route on macOS 15 (arm64). Google Chrome 137+ ignores
+    # --load-extension; Chrome for Testing still loads the unpacked test extension.
+    # Test folders are under $HOME: the CDP endpoint check refuses a profile below
+    # a folder that other accounts can write.
+    name: Chromium extension (macos-15)
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      AKDBX_REQUIRE_EXTENSION_BROWSER: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -e '.[test]'
+      - name: Install pinned Chrome for Testing
+        run: |
+          test "$(uname -m)" = arm64
+          curl --fail --location --max-time 300 --max-filesize 268435456 --output "$RUNNER_TEMP/chrome-mac-arm64.zip" \
+            https://storage.googleapis.com/chrome-for-testing-public/153.0.8010.12/mac-arm64/chrome-mac-arm64.zip
+          echo "930e2a2c15addbaca1fe9b07bfa520667bced556d7988707186819cb4279ef3b  $RUNNER_TEMP/chrome-mac-arm64.zip" | shasum -a 256 --check
+          ditto -x -k "$RUNNER_TEMP/chrome-mac-arm64.zip" "$RUNNER_TEMP/cft"
+          browser="$RUNNER_TEMP/cft/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+          "$browser" --version
+          echo "AKDBX_TEST_EXTENSION_BROWSER=$browser" >> "$GITHUB_ENV"
+      - name: Extension route in Chrome for Testing
+        run: |
+          umask 077
+          python -m pytest -q -rs tests/test_extension_browser.py --basetemp="$HOME/ext" --junitxml="$RUNNER_TEMP/extension-browser.xml"
+      - name: TOTP delivery through real extension pins
+        run: |
+          umask 077
+          python -m pytest -q -rs tests/test_totp_browser.py -k extension --basetemp="$HOME/totp" --junitxml="$RUNNER_TEMP/extension-totp.xml"
+      - name: Authenticator QR capture on the CDP and extension routes
+        env:
+          AKDBX_REQUIRE_QR_CHROMIUM: '1'
+        run: |
+          umask 077
+          AKDBX_TEST_BROWSER="$AKDBX_TEST_EXTENSION_BROWSER" python -m pytest -q -rs tests/test_totp_qr_capture.py \
+            --basetemp="$HOME/qr" --junitxml="$RUNNER_TEMP/qr-capture.xml"
+      - name: Require every macOS extension case to run
+        run: |
+          python - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+          for name, minimum in (('extension-browser.xml', 20), ('extension-totp.xml', 1), ('qr-capture.xml', 40)):
+              cases = list(ET.parse(os.path.join(os.environ['RUNNER_TEMP'], name)).iter('testcase'))
+              skipped = sum(case.find('skipped') is not None for case in cases)
+              assert len(cases) >= minimum and skipped == 0, f'{name}: {len(cases)} cases, {skipped} skipped'
+              print(f'{name}: all {len(cases)} cases ran without skips.')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: macos-extension-browser-logs
+          path: |
+            ${{ runner.temp }}/*.xml
+            ~/ext/**/synthetic-chromium.log
+            ~/totp/**/synthetic-chromium.log
+            ~/qr/**/synthetic-chromium.log
+  package:
+    # The release builds these files and installs them the same way (tools/check_install.sh):
+    # a package or launcher that does not install fails here, before a tag.
+    name: Install the package (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS runners are scarce here; the release install job still checks macOS.
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build the wheel and the npm package as the release does
+        shell: bash
+        run: |
+          python -m pip install --quiet build==1.2.2
+          python -m build
+          version=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
+          python tools/build_npm_package.py "dist/akdbx-${version}-py3-none-any.whl" build/npm
+          mkdir npm-dist
+          npm pack ./build/npm --pack-destination npm-dist
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Install both into clean environments and run them
+        shell: bash
+        run: tools/check_install.sh "$VERSION" "dist/akdbx-${VERSION}-py3-none-any.whl" "npm-dist/akdbx-${VERSION}.tgz"
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -e '.[test]'
+      - name: Install and remove per-user browser hosts
+        run: python -m pytest -q tests/test_extension_host_install.py
+      - run: python -m akdbx.cli --version
+      - name: Site-access database client and server, and the browser-profile reset
+        run: python -m pytest -q -rs tests/test_site_access.py tests/test_profile_reset.py --deselect tests/test_profile_reset.py::test_classic_level_opens_written_store_and_compacted_tables_read_back --basetemp="$env:LOCALAPPDATA/akdbx-site-access"
+      - name: Win32, WinForms and WPF native fields
+        run: python -m pytest -q -rs tests/test_windows_fields.py --basetemp="$env:LOCALAPPDATA/akdbx-field-tests" --junitxml="$env:RUNNER_TEMP/akdbx-windows-fields.xml"
+      # The extension suite in Edge and TOTP delivery run in windows-extension-browser, at the same time.
+      - name: Native pipe, saves, DOM and extension routes in real Chromium, merge and admission
+        env:
+          AKDBX_REQUIRE_WINDOWS_CHROMIUM: '1'
+          AKDBX_TEST_BROWSER: 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+          # Google Chrome 137+ ignores --load-extension; Edge still loads the
+          # unpacked test extension into its disposable profile.
+          AKDBX_REQUIRE_EXTENSION_BROWSER: '1'
+          AKDBX_TEST_EXTENSION_BROWSER: 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
+        # addons-linter runs only in the Linux Firefox job; the archive it checks has the same bytes on every
+        # platform (test_the_signed_upload_is_the_release_firefox_zip_at_the_build_version).
+        run: python -m pytest -q -rs tests/test_vault_lock.py::test_windows_receives_session_and_power_messages tests/test_vault_lock.py::test_windows_suspend_waits_until_the_broker_has_locked tests/test_vault_lock.py::test_windows_lock_helper_keeps_the_user_site tests/test_protocol.py tests/test_windows_target.py tests/test_native_fields.py tests/test_windows_unlock.py tests/test_windows_native.py tests/test_windows_sinks.py tests/test_windows_browser.py tests/test_windows_chromium.py tests/test_windows_merge.py tests/test_windows_unlock_keys.py tests/test_extension_route.py tests/test_firefox_signing.py tests/test_ssh_agent.py tests/test_memory_guard.py tests/test_fill_log.py tests/test_windows_isolation.py tests/test_windows_isolated_vault.py tests/test_windows_service.py tests/test_isolate_windows.py --deselect tests/test_memory_guard.py::test_linux_same_user_process_cannot_read_broker_memory --deselect tests/test_fill_log.py::test_a_generated_password_fill_names_the_staged_entry --deselect tests/test_ssh_agent.py::test_agent_socket_is_private_and_removed_on_stop --deselect tests/test_ssh_agent.py::test_env_prints_the_agent_endpoint --deselect tests/test_firefox_signing.py::test_mozillas_add_on_validator_accepts_the_archive_that_the_release_signs --basetemp="$env:LOCALAPPDATA/akdbx-tests" --junitxml="$env:RUNNER_TEMP/akdbx-windows.xml"
+      - name: Windows Edge CDP, processor frames and SMS delivery
+        env:
+          AKDBX_TEST_BROWSER: 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
+        run: >-
+          python -m pytest -q -rs
+          tests/test_windows_chromium.py::test_saved_values_reach_only_the_pinned_fields_without_keys_or_tab
+          tests/test_card_processor.py::test_attested_oopif_fills_retained_field_without_secret_receipts
+          tests/test_card_processor.py::test_stripe_fills_three_exact_fields_and_handles_spaced_expiry
+          tests/test_card_processor.py::test_habanero_fills_its_four_fields_once_by_their_tokens
+          tests/test_card_processor.py::test_the_same_form_on_an_unlisted_or_lookalike_origin_is_refused
+          tests/test_card_computop.py::test_computop_fills_only_the_attested_field
+          tests/test_card_amazon.py::test_an_in_process_amazon_frame_fills_each_exact_field_once
+          tests/test_card_amazon.py::test_an_out_of_process_amazon_frame_fills_each_exact_field_once
+          tests/test_card_amazon.py::test_a_frame_posted_into_a_named_iframe_fills_each_exact_field_once
+          tests/test_sms_chromium.py::test_code_fills_only_the_pinned_focused_input_and_returns_no_code
+          --basetemp="$env:LOCALAPPDATA/akdbx-edge" --junitxml="$env:RUNNER_TEMP/edge-cdp.xml"
+      - name: Windows authenticator QR capture on the CDP and extension routes
+        env:
+          AKDBX_REQUIRE_EXTENSION_BROWSER: '1'
+          AKDBX_REQUIRE_QR_CHROMIUM: '1'
+          AKDBX_TEST_EXTENSION_BROWSER: 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
+          AKDBX_TEST_BROWSER: 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+        run: python -m pytest -q -rs tests/test_totp_qr_capture.py --basetemp="$env:LOCALAPPDATA/akdbx-qr" --junitxml="$env:RUNNER_TEMP/qr-capture.xml"
+      - name: Require every Windows case to run
+        shell: pwsh
+        run: |
+          [xml]$report = Get-Content (Join-Path $env:RUNNER_TEMP 'akdbx-windows.xml')
+          $suite = $report.testsuites.testsuite
+          if ([int]$suite.tests -lt 200) { throw "only $($suite.tests) Windows cases ran" }
+          if ([int]$suite.skipped -ne 0) { throw "$($suite.skipped) Windows cases were skipped" }
+          "All $($suite.tests) Windows cases ran without skips."
+          [xml]$fields = Get-Content (Join-Path $env:RUNNER_TEMP 'akdbx-windows-fields.xml')
+          if ([int]$fields.testsuites.testsuite.skipped -ne 0) { throw 'Windows native fields must run without skips' }
+          [xml]$edge = Get-Content (Join-Path $env:RUNNER_TEMP 'edge-cdp.xml')
+          if ([int]$edge.testsuites.testsuite.skipped -ne 0) { throw 'Edge CDP cases must run without skips' }
+          [xml]$qrReport = Get-Content (Join-Path $env:RUNNER_TEMP 'qr-capture.xml')
+          $qr = $qrReport.testsuites.testsuite
+          if ([int]$qr.tests -lt 40 -or [int]$qr.skipped -ne 0) { throw 'QR capture cases must run without skips' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-results
+          path: |
+            ${{ runner.temp }}/akdbx-windows-fields.xml
+            ${{ runner.temp }}/akdbx-windows.xml
+            ${{ runner.temp }}/edge-cdp.xml
+            ${{ runner.temp }}/qr-capture.xml
+  linux-isolated-older-systemd:
+    # systemd 249: no $FDSTORE and no FileDescriptorStorePreserve=; the restart hand-off uses the unit's marker.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -e '.[test]'
+      - run: systemctl --version | head -1
+      # /usr/bin/python3 is 3.10 here; isolate needs a root-owned Python 3.11 or newer.
+      - run: sudo apt-get update && sudo apt-get install -y python3.11 python3.11-venv
+      - name: sudo akdbx isolate, a restart that keeps the session, and --undo
+        env:
+          AKDBX_TEST_ISOLATED: '1'
+          AKDBX_REQUIRE_ISOLATED: '1'
+          AKDBX_TEST_ISOLATE_PYTHON: /usr/bin/python3.11
+        run: |
+          python -m pip wheel . --no-deps -w "${{ runner.temp }}/akdbx-wheel"
+          export AKDBX_TEST_WHEEL="$(ls "${{ runner.temp }}"/akdbx-wheel/akdbx-*.whl)"
+          python -m pytest -q -rs tests/test_isolate.py::test_isolate_and_undo_on_a_real_system tests/test_restart_handoff.py --basetemp="${{ runner.temp }}/akdbx-isolated"
+  macos-isolated:
+    # A real broker in a hidden second account: the job adds an account and writes the trust file in
+    # /private/etc/akdbx, which only a disposable runner may do.
+    name: macOS broker in its own account
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -e '.[test]'
+      # Before the root install below, which leaves a build folder in the checkout that only root can change.
+      - name: This build's wheel for akdbx isolate
+        run: python -m pip wheel . --no-deps -w "$RUNNER_TEMP/akdbx-wheel"
+      # The broker account cannot enter the runner's home, where this Python is: it gets a Python and the
+      # dependencies in a root-owned folder that it can read, as an administrator installs one for it.
+      - name: A Python for the broker account
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        run: |
+          brew list python@3.12 > /dev/null 2>&1 || brew install python@3.12
+          sudo "$(brew --prefix python@3.12)/bin/python3.12" -m venv /opt/akdbx-ci/venv
+          sudo /opt/akdbx-ci/venv/bin/python -m pip install --quiet --no-cache-dir .
+          sudo chmod -R a+rX /opt/akdbx-ci
+          echo "AKDBX_TEST_BROKER_PYTHON=/opt/akdbx-ci/venv/bin/python" >> "$GITHUB_ENV"
+      - name: Broker in a hidden second account, another account, the trust file and the lock watch
+        env:
+          AKDBX_TEST_ISOLATED: '1'
+        run: python -m pytest -q -rs tests/test_isolated_broker_macos.py --basetemp="$RUNNER_TEMP/iso" --junitxml="$RUNNER_TEMP/macos-isolated.xml"
+      # sudo akdbx isolate needs a Python whose files only root can change: the python.org installer, then its
+      # framework made root's only (the installer lets the admin group change it).
+      - name: A root-owned Python for akdbx isolate
+        if: ${{ !cancelled() }}
+        run: |
+          curl --fail --location --max-time 300 --max-filesize 134217728 --output "$RUNNER_TEMP/python.pkg" \
+            https://www.python.org/ftp/python/3.12.10/python-3.12.10-macos11.pkg
+          echo "8373e58da4ea146b3eb1c1f9834f19a319440b6b679b06050b1f9ee3237aa8e4  $RUNNER_TEMP/python.pkg" | shasum -a 256 --check
+          sudo installer -pkg "$RUNNER_TEMP/python.pkg" -target /
+          sudo "/Applications/Python 3.12/Install Certificates.command"
+          sudo chown -R root:wheel /Library/Frameworks/Python.framework
+          sudo chmod -R go-w /Library/Frameworks/Python.framework
+      - name: sudo akdbx isolate, a second run, the lock watch and --undo
+        if: ${{ !cancelled() }}
+        env:
+          AKDBX_TEST_ISOLATED: '1'
+          AKDBX_TEST_PYTHON: /Library/Frameworks/Python.framework/Versions/3.12/bin/python3.12
+        run: |
+          export AKDBX_TEST_WHEEL="$(ls "$RUNNER_TEMP"/akdbx-wheel/akdbx-*.whl)"
+          python -m pytest -q -rs tests/test_isolate_macos.py --basetemp="$RUNNER_TEMP/isolate" --junitxml="$RUNNER_TEMP/macos-isolate.xml"
+      - name: Require every macOS isolated case to run
+        run: python -c 'import sys, xml.etree.ElementTree as E; runs = [E.parse(path).findall(".//testcase") for path in sys.argv[1:]]; sys.exit(any(not cases or any(c.find("skipped") is not None for c in cases) for cases in runs))' "$RUNNER_TEMP/macos-isolated.xml" "$RUNNER_TEMP/macos-isolate.xml"
+  windows-isolated:
+    # A real broker in its own account: the job creates local accounts and writes the trust file under
+    # Program Files, which only a disposable runner may do.
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      # akdbx isolate needs a Python for all users in a folder that only administrators can change: a copy of
+      # this Python, made before anything is installed in it, takes the access list of Program Files.
+      - name: Python for all users
+        shell: pwsh
+        run: |
+          Copy-Item -Recurse -Path $env:pythonLocation -Destination 'C:\Program Files\Python311'
+          & 'C:\Program Files\Python311\python.exe' -I -m pip --version
+      - run: python -m pip install -e '.[test]'
+      - run: python -m pip wheel . --no-deps -w (Join-Path $env:RUNNER_TEMP 'akdbx-wheel')
+      - name: Broker in a second account, the desktop user and a third account; a vault in the desktop user's folder; a broker in a Windows service
+        env:
+          AKDBX_TEST_WINDOWS_ISOLATED: '1'
+        run: python -m pytest -q -rs tests/test_windows_isolated_broker.py --basetemp="$env:LOCALAPPDATA/akdbx-isolated" --junitxml="$env:RUNNER_TEMP/isolated.xml"
+      # Its temporary files are outside the runner's profile, whose access lists the test checks.
+      - name: akdbx isolate and --undo
+        if: ${{ !cancelled() }}
+        env:
+          AKDBX_TEST_WINDOWS_ISOLATED: '1'
+          AKDBX_TEST_PYTHON: 'C:\Program Files\Python311\python.exe'
+        run: |
+          $env:AKDBX_TEST_WHEEL = (Get-ChildItem (Join-Path $env:RUNNER_TEMP 'akdbx-wheel') -Filter 'akdbx-*.whl').FullName
+          python -m pytest -q -rs -s tests/test_windows_isolate_command.py --basetemp="$env:RUNNER_TEMP/akdbx-isolate" --junitxml="$env:RUNNER_TEMP/isolate-command.xml"
+      - name: Access lists of the runner's own folders
+        if: failure()
+        shell: pwsh
+        run: |
+          foreach ($path in @($env:USERPROFILE, (Join-Path $env:USERPROFILE 'AppData'), $env:LOCALAPPDATA)) { icacls $path }
+          exit 0
+      - name: Require every isolated-broker case to run
+        shell: pwsh
+        run: |
+          foreach ($file in @(@('isolated.xml', 10), @('isolate-command.xml', 1))) {
+            [xml]$report = Get-Content (Join-Path $env:RUNNER_TEMP $file[0])
+            $suite = $report.testsuites.testsuite
+            if ([int]$suite.tests -lt $file[1] -or [int]$suite.skipped -ne 0) { throw "$($file[0]): $($suite.tests) cases, $($suite.skipped) skipped" }
+            "$($file[0]): all $($suite.tests) cases ran without skips."
+          }
+  windows-extension-browser:
+    name: Windows extension in Edge and TOTP
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      AKDBX_REQUIRE_WINDOWS_CHROMIUM: '1'
+      AKDBX_TEST_BROWSER: 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+      # Google Chrome 137+ ignores --load-extension; Edge still loads the
+      # unpacked test extension into its disposable profile.
+      AKDBX_REQUIRE_EXTENSION_BROWSER: '1'
+      AKDBX_TEST_EXTENSION_BROWSER: 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -e '.[test]'
+      - name: Extension route in Edge, with Chrome CDP
+        run: python -m pytest -q -rs tests/test_extension_browser.py --basetemp="$env:LOCALAPPDATA/akdbx-tests" --junitxml="$env:RUNNER_TEMP/akdbx-windows-extension.xml"
+      - name: Windows TOTP delivery through Chrome CDP and Edge extension pins
+        run: python -m pytest -q -rs tests/test_totp_browser.py --basetemp="$env:LOCALAPPDATA/akdbx-totp-extension" --junitxml="$env:RUNNER_TEMP/extension-totp.xml"
+      - name: Require every Windows extension case to run
+        shell: pwsh
+        run: |
+          [xml]$report = Get-Content (Join-Path $env:RUNNER_TEMP 'akdbx-windows-extension.xml')
+          $suite = $report.testsuites.testsuite
+          if ([int]$suite.tests -lt 80) { throw "only $($suite.tests) Windows extension cases ran" }
+          if ([int]$suite.skipped -ne 0) { throw "$($suite.skipped) Windows extension cases were skipped" }
+          "All $($suite.tests) Windows extension cases ran without skips."
+          [xml]$totpReport = Get-Content (Join-Path $env:RUNNER_TEMP 'extension-totp.xml')
+          $totp = $totpReport.testsuites.testsuite
+          foreach ($route in @('cdp', 'extension')) {
+            if (-not ($totp.testcase | Where-Object { $_.name -match "\[$route(\]|-)" })) { throw "Missing $route TOTP tests" }
+          }
+          if ([int]$totp.skipped -ne 0) { throw 'TOTP tests must run without skips' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-extension-results
+          path: |
+            ${{ runner.temp }}/akdbx-windows-extension.xml
+            ${{ runner.temp }}/extension-totp.xml
