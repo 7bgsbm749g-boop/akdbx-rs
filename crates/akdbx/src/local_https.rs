@@ -10,7 +10,6 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use std::fmt;
-use std::fs::File;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
@@ -128,7 +127,7 @@ fn checked_file(path: &Path, private: bool) -> io::Result<Zeroizing<Vec<u8>>> {
     }
     // Room for the whole file, so that no part of a key stays in a smaller buffer.
     let mut data = Zeroizing::new(Vec::with_capacity(info.st_size as usize + 1));
-    File::from(file).read_to_end(&mut data)?;
+    std::fs::File::from(file).read_to_end(&mut data)?;
     Ok(data)
 }
 
