@@ -12,6 +12,7 @@ mod search;
 pub mod serve;
 mod session;
 pub mod settings;
+mod sms;
 
 use crate::android_route::AndroidTargets;
 use crate::browser_password::BrowserPasswords;
@@ -30,6 +31,7 @@ use crate::notifications::{
 use crate::persistence::VaultStore;
 use crate::random;
 use crate::site_url::Origin;
+use crate::sms::SmsInbox;
 use crate::ssh_keys::SshKeys;
 use crate::target::WindowRoute;
 use crate::text;
@@ -130,7 +132,8 @@ pub struct Broker {
     pub card_save_notifications: CardSaveNotifications,
     pub write_notifications: WriteNotifications,
     pub pairing_notifications: PairingNotifications,
-    pub sms_notifications: SmsNotifications,
+    pub sms: SmsInbox,
+    pub sms_notifications: Arc<SmsNotifications>,
     pub cards: Cards,
     pub identities: Identities,
     pub ssh: SshKeys,

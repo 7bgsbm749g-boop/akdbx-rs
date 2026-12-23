@@ -14,7 +14,7 @@ use crate::notifications::{self, StateError};
 use crate::target_error::{self, TargetError};
 use crate::writes::{self, App, Kind, Writes};
 use crate::{
-    browser_password, cards, identities, password_frames, processor_list, reasons, ssh_keys, totp,
+    browser_password, cards, identities, password_frames, processor_list, reasons, sms, ssh_keys, totp,
     totp_capture,
 };
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -190,7 +190,9 @@ impl Broker {
         if ready.is_none() && starts_fill(&request, action) && !request.contains_key("start_deadline") {
             request.insert("start_deadline".into(), json!(self.clock.now() + FILL_START_TIMEOUT));
         }
-        let connected = || ready.is_none_or(|ready| ready());
+        // A lock ends the waits for something that is still to come.
+        let waits = matches!(action, "sms-wait" | "passkey-result");
+        let connected = || !(waits && self.session.is_closing()) && ready.is_none_or(|ready| ready());
         if self.locked() {
             return self.locked_answer();
         }
@@ -248,6 +250,9 @@ impl Broker {
             "ssh-generate" => {
                 let _vault = self.lock_vault();
                 self.ssh.generate(self, &request)
+            }
+            _ if sms::COMMANDS.contains(&action) => {
+                sms::dispatch(self, &request, &connected).unwrap_or_else(|_| refused("request failed"))
             }
             _ => refused("unknown action"),
         }
@@ -435,6 +440,7 @@ impl Broker {
         add(fill_approvals::capabilities());
         let live = |profile: &Path| endpoint(profile, &[]);
         add(Value::Object(browser_slots::status(self.passwords.slots.as_ref(), live)));
+        add(Value::Object(self.sms.capabilities()));
         add(ssh_keys::capabilities());
         add(self.ssh.agent_capabilities());
         add(writes::generated_capabilities());

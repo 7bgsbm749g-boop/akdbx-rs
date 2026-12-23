@@ -15,6 +15,7 @@ use crate::notifications::{
     CardSaveNotifications, Options, PairingNotifications, SmsNotifications, StateError, StatePaths,
     UnlockNotifications, WriteNotifications,
 };
+use crate::sms::SmsInbox;
 use crate::ssh_keys::SshKeys;
 use crate::target::{self, WindowRoute};
 use crate::vault_lock::VaultSession;
@@ -39,6 +40,7 @@ pub struct Settings {
     /// The waiting subscriptions of the broker. The other private state lies beside this file.
     pub notification_state: Option<PathBuf>,
     pub state_paths: StatePaths,
+    pub sms_sources: Option<PathBuf>,
     pub android_devices: Option<PathBuf>,
     /// How windows get their keys. `None` takes the way of this system.
     pub windows: Option<Box<dyn WindowRoute>>,
@@ -56,6 +58,7 @@ impl Default for Settings {
             browser_profile_root: None,
             notification_state: None,
             state_paths: StatePaths::default(),
+            sms_sources: None,
             android_devices: None,
             windows: None,
         }
@@ -68,6 +71,8 @@ pub enum StartError {
     Settings(&'static str),
     /// Saved state that cannot be read or trusted.
     State(StateError),
+    /// Other state that cannot be read or trusted.
+    Text(String),
     Io(std::io::Error),
 }
 
@@ -76,6 +81,7 @@ impl std::fmt::Display for StartError {
         match self {
             StartError::Settings(message) => f.write_str(message),
             StartError::State(error) => error.fmt(f),
+            StartError::Text(message) => f.write_str(message),
             StartError::Io(error) => error.fmt(f),
         }
     }
@@ -140,6 +146,13 @@ impl Broker {
         let write_expiry = expiry(&owner, |broker, handle| {
             broker.end_page(handle, |state| broker.write_notifications.publish_save(handle, state));
         });
+        let sms = SmsInbox::open(settings.sms_sources.as_deref(), clock.clone(), wall_clock.clone())
+            .map_err(|error| StartError::Text(error.to_string()))?;
+        let sms_notifications = Arc::new(SmsNotifications::new(state(".sms"))?);
+        let events = sms_notifications.clone();
+        sms.on_text(move |source, message| events.publish_text(source, message));
+        let events = sms_notifications.clone();
+        sms.on_any_text(move |source, message, result| events.publish_any(source, message, result));
         let fields = FillFields { card: &cards::FILL_FIELDS, identity: identities::FILL_FIELDS };
         let broker = Arc::new(Broker {
             session: VaultSession::new(settings.lock_timeout, settings.vault.is_some()),
@@ -151,6 +164,7 @@ impl Broker {
             cards: Cards::default(),
             identities: Identities::default(),
             ssh: SshKeys::default(),
+            sms,
             link: OnceLock::new(),
             locks: AtomicU64::new(0),
             windows: settings.windows.unwrap_or_else(|| target::platform(clock.clone(), slots.clone())),
@@ -170,7 +184,7 @@ impl Broker {
             card_save_notifications: CardSaveNotifications::new(state(".card-saves"), card_expiry)?,
             write_notifications: WriteNotifications::new(state(".writes"), write_expiry)?,
             pairing_notifications: PairingNotifications::new(state(".pairings"))?,
-            sms_notifications: SmsNotifications::new(state(".sms"))?,
+            sms_notifications,
             unlock_notifications,
             clock,
             wall_clock,

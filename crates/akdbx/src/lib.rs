@@ -24,6 +24,7 @@ pub mod entries;
 pub mod failure;
 pub mod field_pin;
 pub mod field_rules;
+pub mod field_targets;
 pub mod fill_approvals;
 pub mod fill_log;
 pub mod group_selection;

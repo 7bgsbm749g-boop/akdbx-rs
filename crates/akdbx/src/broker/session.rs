@@ -117,6 +117,7 @@ impl Broker {
         };
         drop(handles);
         self.ssh.clear();
+        self.sms.clear();
         if let Some(link) = link {
             // A security key setup belongs to the unlock that made its page.
             link.quick.end_setups();

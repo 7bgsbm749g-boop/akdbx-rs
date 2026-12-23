@@ -81,16 +81,16 @@ pub trait SmsBroker {
     fn pin_code_target(&self, request: &Object) -> Result<Value, PinError>;
 
     /// A field of a desktop app.
-    fn take_native(&self, token: &Value) -> Result<Option<Box<dyn PinnedField>>, Fault>;
+    fn take_native(&self, token: &Value) -> Result<Option<Box<dyn PinnedField + '_>>, Fault>;
 
     /// A field on an Android device.
-    fn take_android(&self, token: &Value) -> Result<Option<Box<dyn PinnedField>>, Fault>;
+    fn take_android(&self, token: &Value) -> Result<Option<Box<dyn PinnedField + '_>>, Fault>;
 
     /// A field of a browser page.
-    fn take_page_field(&self, token: &Value) -> Result<Option<Box<dyn PinnedField>>, Fault>;
+    fn take_page_field(&self, token: &Value) -> Result<Option<Box<dyn PinnedField + '_>>, Fault>;
 
     /// A whole window.
-    fn take_window(&self, token: &Value, protocol: &Value) -> Result<Box<dyn PinnedWindow>, Fault>;
+    fn take_window(&self, token: &Value, protocol: &Value) -> Result<Box<dyn PinnedWindow + '_>, Fault>;
 
     /// Run `action` while no other request can type into a window. False when the keyboard stays busy for
     /// `wait`; the action did not run then.
@@ -239,15 +239,15 @@ fn page(origin: &str, key: &str) -> String {
     format!("{origin}{ROUTE_SETUP}?token={key}")
 }
 
-enum Target {
-    Native(Box<dyn PinnedField>),
-    Android(Box<dyn PinnedField>),
-    Page(Box<dyn PinnedField>),
-    Window(Box<dyn PinnedWindow>),
+enum Target<'a> {
+    Native(Box<dyn PinnedField + 'a>),
+    Android(Box<dyn PinnedField + 'a>),
+    Page(Box<dyn PinnedField + 'a>),
+    Window(Box<dyn PinnedWindow + 'a>),
 }
 
 /// Spend one pin of a desktop app, an Android device, a page or a window, including refused pins.
-fn take_target(broker: &dyn SmsBroker, request: &Object) -> Result<Target, Fault> {
+fn take_target<'a>(broker: &'a dyn SmsBroker, request: &Object) -> Result<Target<'a>, Fault> {
     let token = request.get("target").unwrap_or(&Value::Null);
     let protocol = request.get("target_protocol").unwrap_or(&Value::Null);
     let known = is_protocol(Some(protocol), 1);
@@ -275,7 +275,7 @@ fn deadline(broker: &dyn SmsBroker, request: &Object) -> Result<f64, SmsError> {
 /// Type a value through the pinned field or window; a fill receipt.
 fn deliver(
     broker: &dyn SmsBroker,
-    target: Target,
+    target: Target<'_>,
     value: &str,
     field: &str,
     ready: &dyn Fn() -> bool,
@@ -380,7 +380,7 @@ fn on_site(field: &dyn PinnedField, request: &Object) -> bool {
 }
 
 /// Why this target cannot take the code.
-fn unfit(target: &Target, request: &Object) -> Result<Option<Value>, Fault> {
+fn unfit(target: &Target<'_>, request: &Object) -> Result<Option<Value>, Fault> {
     Ok(match target {
         Target::Window(_) if !is_https_url(request.get("target_url"))? => {
             Some(json::refused("autofill not started: window code fill needs --target-url"))
