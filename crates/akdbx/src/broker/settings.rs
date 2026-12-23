@@ -7,6 +7,7 @@ use crate::browser_password::endpoint::Profile;
 use crate::browser_slots::BrowserSlots;
 use crate::cards::{self, Cards};
 use crate::clock::Clock;
+use crate::desktop_lock::LockEvents;
 use crate::fill_approvals::FillApprovals;
 use crate::fill_log::FillLog;
 use crate::identities::{self, Identities};
@@ -24,7 +25,7 @@ use crate::writes::{self, Writes};
 use parking_lot::{Mutex, ReentrantMutex};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, OnceLock, Weak};
 
 pub struct Settings {
@@ -172,6 +173,8 @@ impl Broker {
             cards: Cards::default(),
             identities: Identities::default(),
             ssh: SshKeys::default(),
+            lock_events: LockEvents::default(),
+            restoring: AtomicBool::new(false),
             merges: MergeManager::new(Arc::new(owner.clone())),
             sms,
             link: OnceLock::new(),

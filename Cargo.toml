@@ -52,7 +52,7 @@ p384 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 p521 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 parking_lot = "0.12"
 pkcs8 = { version = "0.11", features = ["encryption", "3des", "sha1-insecure"] }
-rustix = { version = "1.1", features = ["termios", "fs", "net", "process", "system", "thread", "event", "time"] }
+rustix = { version = "1.1", features = ["termios", "fs", "net", "process", "system", "thread", "event", "pipe", "time"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 sha2 = "0.11"
 subtle = "2"

@@ -69,6 +69,8 @@ pub mod quick_unlock;
 pub mod random;
 pub mod reasons;
 pub mod relay;
+#[cfg(target_os = "linux")]
+pub mod restart_handoff;
 pub mod runtime;
 pub mod secrets_capture;
 pub mod selection;

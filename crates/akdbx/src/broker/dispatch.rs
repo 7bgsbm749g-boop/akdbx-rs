@@ -416,7 +416,16 @@ impl Broker {
                 answer.extend(more);
             }
         };
-        add(json!({"ok": true, "version": crate::VERSION, "lock_timeout_seconds": self.session.timeout}));
+        add(json!({"ok": true}));
+        // Read before `locked`: a restore opens the vault before it clears this, so no answer is locked and final
+        // while the vault can still open.
+        if self.is_restoring() {
+            add(json!({"restoring": true}));
+        }
+        let sources = self.lock_events.states().into_iter();
+        let sources: Object = sources.map(|(name, state)| (name.to_owned(), json!(state.as_str()))).collect();
+        add(json!({"version": crate::VERSION, "lock_timeout_seconds": self.session.timeout,
+                   "lock_event_sources": sources}));
         add(identities::capabilities());
         add(writes::page_lifetime_capabilities());
         add(writes::sso_capabilities());

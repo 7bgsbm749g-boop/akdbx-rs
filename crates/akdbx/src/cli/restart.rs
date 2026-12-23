@@ -8,13 +8,12 @@
 use super::request::{Call, RequestError, Requests, seconds_for};
 use crate::android_route::process;
 use crate::json::Object;
+use crate::restart_handoff::WINDOW;
 use crate::runtime::own_uid;
 use crate::{clock, users};
 use std::process::Command;
 use std::time::Duration;
 
-/// The time in which a new broker can take the vault of the old one, in seconds.
-const WINDOW: f64 = 10.0;
 /// The time for a new broker to start: its unit counts as active at once.
 const START: f64 = 5.0;
 const PAUSE: Duration = Duration::from_millis(200);

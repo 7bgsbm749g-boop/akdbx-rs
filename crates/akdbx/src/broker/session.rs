@@ -57,6 +57,7 @@ impl Broker {
         &self,
         vault: OpenVault,
         expected_locks: u64,
+        _approved: &[[u8; 32]],
         remaining: impl FnOnce() -> Option<Duration>,
     ) -> bool {
         let _unlocks = self.link().map(UnlockLink::lock_unlocks);
@@ -151,11 +152,11 @@ mod tests {
         assert!(!broker.unlock(open()));
         let (left, requests) = (broker.lock_and_capture(|_, left| left).unwrap(), broker.lock_requests());
         assert!(broker.locked() && left > Duration::from_secs(3590) && requests == 0);
-        assert!(!broker.restore(open(), requests, || Some(Duration::ZERO)));
-        assert!(broker.restore(open(), requests, || Some(left)));
+        assert!(!broker.restore(open(), requests, &[], || Some(Duration::ZERO)));
+        assert!(broker.restore(open(), requests, &[], || Some(left)));
         broker.lock();
         // The lock request came after the hand-over started.
-        assert!(!broker.restore(open(), requests, || Some(left)));
+        assert!(!broker.restore(open(), requests, &[], || Some(left)));
         assert!(broker.unlock(open()));
         broker.lock_if_due();
         assert!(!broker.locked());
