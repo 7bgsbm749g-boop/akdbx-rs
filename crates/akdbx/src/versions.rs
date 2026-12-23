@@ -8,8 +8,9 @@ use akdbx_kdbx::xml::{Kind, XML_SPACE};
 use akdbx_kdbx::{
     Document, Entry, Group, NewEntry, NodeId, Vault, decode64, decode64_lenient, encode64, gunzip, gzip, time,
 };
-use chrono::{DateTime, NaiveDate, NaiveDateTime};
+use chrono::DateTime;
 use indexmap::IndexMap;
+pub use iso::Stamp;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -17,6 +18,8 @@ use std::fmt;
 use std::io::Read;
 use std::sync::Arc;
 use uuid::{Uuid, uuid};
+
+mod iso;
 
 pub const POLICY: &str = "capsule-v1";
 pub const ARCHIVE_UUID: Uuid = uuid!("f889158f-848d-5932-9887-364d8b37cb83");
@@ -29,6 +32,13 @@ const SPACE_NAME: &str = "{http://www.w3.org/XML/1998/namespace}space";
 /// A refusal with a fixed message that has no content of the vault.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct PreservationError(pub Cow<'static, str>);
+
+impl PreservationError {
+    /// False for damage that this module did not expect. A caller answers it with its general error.
+    pub fn expected(&self) -> bool {
+        ![BROKEN_RECORD, BROKEN_TABLE].contains(&&*self.0)
+    }
+}
 
 impl fmt::Display for PreservationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -43,6 +53,7 @@ fn refuse(message: &'static str) -> PreservationError {
 }
 
 const BROKEN_RECORD: &str = "a record has an invalid form; merge refused";
+const BROKEN_TABLE: &str = "invalid binary table";
 
 /// Capsule data by content identity, in the order found.
 pub type Ledger = IndexMap<String, Arc<[u8]>>;
@@ -139,31 +150,19 @@ pub fn unpacked(value: &Value) -> Option<Document> {
     doc.is_element(node).then(|| doc.extract(node))
 }
 
-/// A time in ISO 8601 form, for a comparison between formats.
-pub fn time_text(text: &str, major: u16) -> Option<String> {
+/// A time of a vault. KDBX 4 also accepts the text form of older vaults.
+pub fn stamp(text: &str, major: u16) -> Option<Stamp> {
     if major >= 4
         && let Some(seconds) = decode64(text).and_then(|data| <[u8; 8]>::try_from(data).ok())
     {
-        return time::after_origin(u64::from_le_bytes(seconds)).map(time::isoformat);
+        return time::after_origin(u64::from_le_bytes(seconds)).map(|time| Stamp::utc(time.naive_utc()));
     }
-    let text = text.replace('Z', "+00:00");
-    let fraction = |micros: u32| if micros == 0 { "" } else { "%.6f" };
-    if let Ok(time) = DateTime::parse_from_str(&text, "%Y-%m-%dT%H:%M:%S%.f%:z")
-        .or_else(|_| DateTime::parse_from_str(&text, "%Y-%m-%d %H:%M:%S%.f%:z"))
-    {
-        return Some(
-            time.format(&format!("%Y-%m-%dT%H:%M:%S{}%:z", fraction(time.timestamp_subsec_micros())))
-                .to_string(),
-        );
-    }
-    let time = NaiveDateTime::parse_from_str(&text, "%Y-%m-%dT%H:%M:%S%.f")
-        .or_else(|_| NaiveDateTime::parse_from_str(&text, "%Y-%m-%d %H:%M:%S%.f"))
-        .ok()
-        .or_else(|| NaiveDate::parse_from_str(&text, "%Y-%m-%d").ok()?.and_hms_opt(0, 0, 0))?;
-    Some(
-        time.format(&format!("%Y-%m-%dT%H:%M:%S{}", fraction(time.and_utc().timestamp_subsec_micros())))
-            .to_string(),
-    )
+    iso::parse(&text.replace('Z', "+00:00"))
+}
+
+/// A time in ISO 8601 form, for a comparison between formats.
+pub fn time_text(text: &str, major: u16) -> Option<String> {
+    stamp(text, major).map(|stamp| stamp.text())
 }
 
 /// One spelling for each XML boolean; other text stays.
@@ -318,7 +317,7 @@ impl Canonical<'_> {
         }
         if tag == "Value" && parent == "Binary" && doc.child(doc.parent(node)?, "Value") == Some(node) {
             // The number of an attachment differs between vaults: name its content instead.
-            let number: usize = doc.attribute(node, "Ref")?.trim().parse().ok()?;
+            let number = crate::selection::reference(doc, node)?;
             let content = format!("sha256:{}", sha256_hex(self.pool.get(&number)?));
             attributes.iter_mut().find(|(name, _)| name == "Ref")?.1 = content;
         }
@@ -405,7 +404,7 @@ pub fn binary_pool(vault: &Vault) -> Result<Pool<'_>, PreservationError> {
     };
     legacy_binary_table(vault)
         .and_then(|table| table.into_iter().map(|(id, node)| Some((id, Cow::Owned(read(node)?)))).collect())
-        .ok_or(refuse("invalid binary table"))
+        .ok_or(refuse(BROKEN_TABLE))
 }
 
 /// The meaning of a record with its times, without the counters that a read changes.
@@ -435,7 +434,7 @@ pub fn entry_signature(
 }
 
 /// A copy of one record without its history.
-fn record(vault: &Vault, entry: Entry) -> Document {
+pub(crate) fn record(vault: &Vault, entry: Entry) -> Document {
     let doc = vault.doc();
     let mut copy = Document::new("Entry");
     let root = copy.root();
@@ -519,6 +518,15 @@ pub fn live_entries(vault: &Vault) -> Vec<Entry> {
 
 /// The destination's settings stay in force: a foreign recycle bin cannot become a live folder.
 pub fn verify_recycle_bins(candidate: &Vault, originals: &[&Vault]) -> Result<(), PreservationError> {
+    let readable = |vault: &&Vault| {
+        let doc = vault.doc();
+        vault
+            .meta("RecycleBinUUID")
+            .is_none_or(|node| doc.text(node).and_then(decode64_lenient).is_some_and(|uuid| uuid.len() == 16))
+    };
+    if !originals.iter().chain([&candidate]).all(readable) {
+        return Err(refuse(BROKEN_RECORD));
+    }
     let own = recycle_bin_uuid(candidate);
     let foreign: Vec<Uuid> = originals
         .iter()
@@ -538,7 +546,7 @@ fn capsule(vault: &Vault, entry: Entry, group: Group, pool: &Pool<'_>) -> Option
     let root = doc.root();
     let mut attachments = Vec::new();
     for node in doc.children_named(root, "Binary") {
-        let number: usize = doc.attribute(doc.child(node, "Value")?, "Ref")?.parse().ok()?;
+        let number = crate::selection::reference(&doc, doc.child(node, "Value")?)?;
         attachments.push(json!({"ref": number, "data": encode64(pool.get(&number)?)}));
     }
     let full = vault.doc();
@@ -628,6 +636,9 @@ fn read_capsule(
 /// Check the reserved group and every capsule before an input is used.
 pub fn archives(vault: &Vault, trusted: Option<&Ledger>) -> Result<Ledger, PreservationError> {
     let mut found = Ledger::new();
+    if vault.groups().into_iter().any(|group| group.uuid(vault).is_none()) {
+        return Err(refuse(BROKEN_RECORD));
+    }
     let groups: Vec<Group> =
         vault.groups().into_iter().filter(|group| is_archive_group(vault, *group)).collect();
     let Some(group) = groups.first().copied() else { return Ok(found) };
@@ -678,13 +689,13 @@ pub fn append_binary(vault: &mut Vault, data: &[u8]) -> Result<usize, Preservati
     if vault.version().0 >= 4 {
         return Ok(vault.push_inner_binary(data));
     }
-    let table = legacy_binary_table(vault).ok_or(refuse("invalid binary table"))?;
+    let table = legacy_binary_table(vault).ok_or(refuse(BROKEN_TABLE))?;
     let number = table.last_key_value().map_or(0, |(last, _)| last + 1);
     let container = match vault.meta("Binaries") {
         Some(node) => node,
         None => {
             let root = vault.doc().root();
-            let meta = vault.doc().child(root, "Meta").ok_or(refuse("invalid binary table"))?;
+            let meta = vault.doc().child(root, "Meta").ok_or(refuse(BROKEN_TABLE))?;
             vault.doc_mut().add(meta, "Binaries", None)
         }
     };
