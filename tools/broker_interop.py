@@ -167,11 +167,11 @@ def build(path, chance, seeded):
 class Targets:
     """Routes without a browser: a target is the JSON text of its pin, and a fill answers with what it got."""
 
-    def __init__(self, clock):
-        self.clock = clock
+    def __init__(self, clock, real):
+        self.clock, self.real = clock, real
 
     def capabilities(self):
-        return {}
+        return {key: value for targets in self.real for key, value in targets.capabilities().items()}
 
     def pin(self, request):
         selector = request.get('selector')
@@ -222,7 +222,8 @@ class Reference:
         self.broker = Broker(open_vault_with_password(database, PASSWORD), None, clock=lambda: self.times[0],
                              wall_clock=lambda: self.times[1])
         self.broker.writes.public_base = 'https://node.example:9443'
-        self.broker.card_targets = self.broker.identity_targets = Targets(lambda: self.times[0])
+        real = self.broker.card_targets, self.broker.identity_targets
+        self.broker.card_targets = self.broker.identity_targets = Targets(lambda: self.times[0], real)
 
     def __call__(self, call):
         writes, do = self.broker.writes, call['do']

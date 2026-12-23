@@ -100,7 +100,7 @@ pub struct Facts {
 }
 
 /// The place that a chain starts from, as the request names it.
-pub(super) struct Place<'a> {
+pub struct Place<'a> {
     pub tab_id: Option<&'a Value>,
     pub document_id: Option<&'a Value>,
     pub top_url: Option<&'a Value>,
@@ -137,7 +137,7 @@ fn hop(value: &Value, digest: bool) -> Option<Hop> {
 }
 
 /// Check the facts of a tab. With `discover` the last frame may give its origin and the digest of its address.
-pub(super) fn facts(place: &Place<'_>, discover: bool) -> Result<Facts> {
+pub fn facts(place: &Place<'_>, discover: bool) -> Result<Facts> {
     let read = || {
         let tab_id = place.tab_id?.as_i64().filter(|tab| (0..1 << 31).contains(tab))?;
         let document = document_id(place.document_id)?;

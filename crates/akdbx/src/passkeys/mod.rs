@@ -28,8 +28,8 @@ pub(crate) mod tests;
 
 pub use credential::{AAGUID, Assertion, ES256, NewCredential, Registration};
 pub use encoding::rp_id_valid;
-pub use manager::{PasskeyManager, on_origin};
-pub(crate) use manager::{change_entry, not_verified, page_options};
+pub use manager::{PasskeyManager, on_origin, page_options};
+pub(crate) use manager::{change_entry, not_verified};
 pub use options::{Attachment, CreateOptions, GetOptions};
 pub use reasons::describe;
 pub(crate) use record::{NewPasskey, has_parts};

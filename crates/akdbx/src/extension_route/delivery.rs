@@ -137,7 +137,7 @@ impl ExtensionHub {
 
     /// Ask whether the field takes a code of this length. Only the public number of digits leaves the broker.
     fn check_code_field(&self, pin: &ExtensionPin, digits: usize, deadline: f64) -> Result<()> {
-        let timeout = (deadline - self.clock.now()).max(0.001).min(3.0);
+        let timeout = (deadline - self.clock.now()).clamp(0.001, 3.0);
         let payload = json!({"tab_id": pin.tab_id(), "document_id": pin.document_id(), "pin_id": pin.pin_id(),
                              "chain": pin.chain().value, "digits": digits});
         let result = pin.channel().call("check-totp", timeout, payload)?;

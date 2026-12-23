@@ -247,6 +247,8 @@ fn a_choice_needs_a_listed_number_and_the_browser_of_the_window() {
     for value in [json!({"choice": "other"}), json!({"choice": "cancel", "extra": 1}), json!("cancel")] {
         assert_eq!(offered.decide(value)["ok"], false);
     }
+    let failed = json!({"ok": false, "error": "extension request failed"});
+    assert_eq!(offered.decide(json!({"choice": []})), failed);
     assert_eq!(offered.decide(json!({"choice": "cancel"})), json!({"ok": true}));
 }
 

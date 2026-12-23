@@ -553,7 +553,7 @@ fn top_origin(request: &Object) -> Result<Origin> {
 }
 
 /// The purpose that the agent named for the field, and whether it allows `autocomplete=off`.
-fn field_purpose<'a>(kind: CheckoutKind, request: &'a Object) -> Result<Option<(&'a str, bool)>> {
+fn field_purpose(kind: CheckoutKind, request: &Object) -> Result<Option<(&str, bool)>> {
     let (purpose, allow_off) = (request.get("field_purpose"), request.get("allow_autocomplete_off"));
     if purpose.is_none() && allow_off.is_none() {
         return Ok(None);

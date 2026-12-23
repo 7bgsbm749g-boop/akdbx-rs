@@ -224,8 +224,11 @@ impl PasskeyWindow {
         let tab_id = facts["tab_id"].as_i64().ok_or(ExtensionError::Refused)?;
         let document_id = facts["document_id"].as_str().ok_or(ExtensionError::Refused)?;
         require((1..=MAX_DOCUMENT_ID).contains(&document_id.chars().count()))?;
-        let kind = facts["kind"].as_str().filter(|kind| ["get", "create"].contains(kind));
-        let kind = kind.ok_or(ExtensionError::Refused)?;
+        let kind = match &facts["kind"] {
+            Value::String(kind) if ["get", "create"].contains(&kind.as_str()) => kind.as_str(),
+            Value::Array(_) | Value::Object(_) => return Err(ExtensionError::Failed),
+            _ => return Err(ExtensionError::Refused),
+        };
         let origin = facts["url"].as_str().and_then(|url| document_origin(url).ok());
         let (Some(origin), Some(options)) = (origin, page_options(text, kind)) else {
             return Ok(fallback());
@@ -319,9 +322,13 @@ impl PasskeyWindow {
         let value = payload.get("value").and_then(Value::as_object).ok_or(ExtensionError::Refused)?;
         let known = value.keys().all(|key| key == "choice" || key == "index");
         require(known && payload.get("facts") == Some(&json!({"request_id": id})))?;
-        let choice = value.get("choice").and_then(Value::as_str);
-        let choice = choice.filter(|choice| ["use", "cancel", "fallback"].contains(choice));
-        let choice = choice.ok_or(ExtensionError::Refused)?;
+        let choice = match value.get("choice") {
+            Some(Value::String(choice)) if ["use", "cancel", "fallback"].contains(&choice.as_str()) => {
+                choice.as_str()
+            }
+            Some(Value::Array(_) | Value::Object(_)) => return Err(ExtensionError::Failed),
+            _ => return Err(ExtensionError::Refused),
+        };
         let mut pending = self.pending.lock();
         prune(&mut pending, broker.clock.now());
         let request = pending.get(id).filter(|request| request.channel == channel.id).cloned();

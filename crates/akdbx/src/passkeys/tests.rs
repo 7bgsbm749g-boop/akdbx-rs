@@ -564,6 +564,8 @@ fn a_pin_needs_a_passkey_of_the_origin_and_a_top_document() {
         (json!({"top_url": "http://login.example.com/"}), invalid),
         (json!({"route": "cdp"}), invalid),
         (json!({"extra": 1}), invalid),
+        (json!({"mode": 1}), invalid),
+        (json!({"mode": []}), "passkey pin refused; nothing changed"),
         (json!({"frame_id": "CHILD"}), "passkey pin refused: the page changed; list frames and pin again"),
     ] {
         assert_eq!(error(TITLE, "create", more.clone()), expected, "{more}");

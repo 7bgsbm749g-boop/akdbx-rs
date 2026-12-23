@@ -42,8 +42,8 @@ enum Mode {
 }
 
 impl Mode {
-    fn parse(value: Option<&Value>) -> Option<Mode> {
-        match value?.as_str()? {
+    fn parse(name: &str) -> Option<Mode> {
+        match name {
             "create" => Some(Mode::Create),
             "get" => Some(Mode::Get),
             _ => None,
@@ -156,13 +156,15 @@ impl PasskeyManager {
             "handle",
             "metadata",
         ];
-        let mode = Mode::parse(request.get("mode")).ok_or(Failure::from(INVALID))?;
+        let known = has_keys(request, &required, &["rp_id"])
+            && request["route"] == "extension"
+            && is_protocol(request);
+        if !known {
+            return refuse(INVALID);
+        }
+        let mode = Mode::parse(word(&request["mode"])?).ok_or(Failure::from(INVALID))?;
         let rp_id = request.get("rp_id");
-        if !has_keys(request, &required, &["rp_id"])
-            || request["route"] != "extension"
-            || !is_protocol(request)
-            || rp_id.is_some_and(|rp_id| !rp_id.is_string())
-        {
+        if rp_id.is_some_and(|rp_id| !rp_id.is_string()) {
             return refuse(INVALID);
         }
         let top_url = request["top_url"].as_str().unwrap_or_default();
@@ -486,16 +488,16 @@ impl PasskeyManager {
 
     fn try_commit(&self, broker: &Broker, request: &Object) -> Outcome<Value> {
         let required = ["action", "passkey_protocol", "handle", "metadata", "decision"];
-        let accept = match request.get("decision").and_then(Value::as_str) {
-            Some("site-accepted") => true,
-            Some("discard") => false,
+        if !has_keys(request, &required, &["replace"]) || !is_protocol(request) {
+            return refuse(INVALID);
+        }
+        let accept = match word(&request["decision"])? {
+            "site-accepted" => true,
+            "discard" => false,
             _ => return refuse(INVALID),
         };
         let replace = request.get("replace");
-        if !has_keys(request, &required, &["replace"])
-            || !is_protocol(request)
-            || replace.is_some_and(|replace| !replace.is_boolean() || !accept)
-        {
+        if replace.is_some_and(|replace| !replace.is_boolean() || !accept) {
             return refuse(INVALID);
         }
         let (found, uuid, values) = self.selected(broker, request, true)?;
@@ -614,8 +616,16 @@ impl<'a> PageRequest<'a> {
     }
 }
 
+/// A name from a request, empty for a number. A list or an object is not an invalid name: the operation fails.
+fn word(value: &Value) -> Outcome<&str> {
+    match value {
+        Value::Array(_) | Value::Object(_) => Err(Failure::Other),
+        value => Ok(value.as_str().unwrap_or_default()),
+    }
+}
+
 /// The page's `publicKey` options from `{"kind": ..., "options": ...}`.
-pub(crate) fn page_options(text: &str, kind: &str) -> Option<Object> {
+pub fn page_options(text: &str, kind: &str) -> Option<Object> {
     let Ok(Value::Object(mut request)) = serde_json::from_str(text) else { return None };
     match request.remove("options") {
         Some(Value::Object(options)) if request.len() == 1 && request.get("kind")? == kind => Some(options),
