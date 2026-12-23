@@ -1,28 +1,44 @@
 //! The `akdbx` command line.
 
+mod android;
+mod android_setup;
 mod approvals;
 mod capture;
+mod card;
 pub mod codename;
 pub mod commands;
+mod device_code;
 mod files;
 mod fill_log;
 mod general;
+mod http;
+mod identity;
 mod lifetime;
 mod locate;
+mod namecheap;
 mod native;
 mod output;
 mod pairing;
 mod passkey;
+mod pins;
+mod processor;
+mod programs;
 mod receipt;
 pub mod relay;
 pub mod request;
 #[cfg(target_os = "linux")]
 mod restart;
+#[cfg(all(test, target_os = "linux"))]
+mod scripted;
 mod secret;
+mod site_access;
+mod sms;
+mod ssh;
 mod write;
 
 use crate::args::{Exit, Matches, Value};
 use crate::page_url::UrlOptions;
+use crate::{cards, identities, sms as messages};
 use output::{Step, Stop, finish, stop};
 use request::Client;
 use std::ffi::OsString;
@@ -58,6 +74,13 @@ fn run(mut args: Matches) -> Step<i32> {
             ));
         }
     }
+    if ["serve", "setup", "isolate", "extension"].contains(&command.as_str()) {
+        return stop(&format!("akdbx {command} is not available in this build"));
+    }
+    if command == "site-access" {
+        // The shared database needs no broker, vault or socket.
+        return site_access::run(&args);
+    }
     read_url_files(&mut args)?;
     locate::broker_uid(&mut args)?;
     let origin = locate::unlock_origin(&args);
@@ -81,8 +104,35 @@ fn run(mut args: Matches) -> Step<i32> {
         "save-secret" => secret::run(&args, &client),
         "pin-passkey" | "passkey-result" | "commit-passkey" => passkey::run(&args, &client),
         "capture-secret" | "deliver-secret" | "capture-totp" | "commit-totp" => capture::run(&args, &client),
+        "subscribe-card-save" | "card-save-subscription-status" | "unsubscribe-card-save" => {
+            card::run(&args, &client)
+        }
+        "ssh" => ssh::run(&args, &client),
+        "android" => android::run(&args, &client),
+        "processors" => processor::run(&args, &client),
+        "namecheap-page" | "namecheap-domains" => namecheap::run(&args, &client),
+        #[cfg(unix)]
+        "lock-watch" => lock_watch(&client),
+        command if cards::COMMANDS.contains(&command) => card::run(&args, &client),
+        command if identities::COMMANDS.contains(&command) => identity::run(&args, &client),
+        command if messages::COMMANDS.contains(&command) => sms::run(&args, &client),
         _ => general::run(&args, &client),
     }
+}
+
+/// Send the lock events of this login session to a broker in its own account.
+#[cfg(unix)]
+fn lock_watch(client: &Client) -> Step<i32> {
+    use crate::{desktop_lock, lock_watch, runtime};
+    const UNAVAILABLE: &str = "akdbx lock-watch is not available in this build: it has no session helper";
+    if cfg!(target_os = "macos") && client.broker_uid != runtime::own_uid() {
+        return stop(UNAVAILABLE);
+    }
+    // The checks of the system and the account end every other run before the watch starts.
+    let connect = || Err(UNAVAILABLE.to_owned());
+    let helper = || std::process::Command::new("");
+    let stop = desktop_lock::Stop::default();
+    Ok(lock_watch::run(&client.socket, client.broker_uid, &connect, &helper, &stop))
 }
 
 /// Put the address from each `--...-url-file` into its plain option.

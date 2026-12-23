@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 pub const CONFIG_ENV: &str = "AKDBX_ANDROID_DEVICES";
 const MAX_CONFIG: usize = 64 * 1024;
-const MAX_DEVICES: usize = 16;
+pub const MAX_DEVICES: usize = 16;
 const INVALID_ENTRY: &str = "invalid Android device entry";
 
 /// An emulator that this computer starts and stops itself.
@@ -140,7 +140,7 @@ pub fn default_config_path() -> PathBuf {
 
 /// The file's bytes through a checked handle; `None` when there is no file.
 #[cfg(unix)]
-fn read_private_file(path: &Path) -> Result<Option<Vec<u8>>> {
+pub(crate) fn read_private_file(path: &Path) -> Result<Option<Vec<u8>>> {
     use crate::runtime::own_uid;
     use rustix::fs::{FileType, Mode, OFlags, fstat, open, openat};
     use rustix::io::Errno;
@@ -190,7 +190,7 @@ fn read_private_file(path: &Path) -> Result<Option<Vec<u8>>> {
 
 /// The owner and access list of the file cannot be checked here, so no file passes.
 #[cfg(windows)]
-fn read_private_file(path: &Path) -> Result<Option<Vec<u8>>> {
+pub(crate) fn read_private_file(path: &Path) -> Result<Option<Vec<u8>>> {
     match path.symlink_metadata() {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         _ => refuse("Android device configuration is unsafe or unavailable"),

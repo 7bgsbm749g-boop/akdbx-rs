@@ -57,6 +57,8 @@ pub const REFUSED: &str = "fill budget reached: this entry was not filled in the
                            filled in the last 24 hours. Run akdbx approve --handle with the same handle, give the \
                            user the private link to approve it with their passkey, then fill again";
 pub const UNREADABLE: &str = "the fill budget state cannot be read; nothing was filled";
+/// Every refusal of a fill by the budget.
+pub const REFUSALS: [&str; 2] = [REFUSED, UNREADABLE];
 /// The answer to an approval page whose link was used or is over.
 pub const GONE: &str = "this approval link was used or has expired";
 

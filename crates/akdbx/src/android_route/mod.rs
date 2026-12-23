@@ -46,8 +46,11 @@ mod webview;
 
 pub use adb::{Adb, AdbStream, PeerCheck};
 pub use asset_links::{Fetch, asset_link_allows};
+#[cfg(unix)]
+pub(crate) use config::read_private_file;
 pub use config::{
-    CONFIG_ENV, Device, Managed, default_config_path, is_avd_name, is_device_name, is_serial, load_devices,
+    CONFIG_ENV, Device, MAX_DEVICES, Managed, default_config_path, is_avd_name, is_device_name, is_serial,
+    load_devices,
 };
 pub use delivery::Checks;
 pub use devtools::{Handshake, PageConnection, PageScripts};

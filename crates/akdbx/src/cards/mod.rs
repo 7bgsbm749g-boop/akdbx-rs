@@ -40,8 +40,8 @@ const MAX_QUERY: usize = 500;
 const MAX_MATCHES: usize = 20;
 const MAX_SEARCH_RESPONSE: usize = 45_000;
 
-const REFUSED: &str = "card operation refused; check selection and destination";
-const FAILED: &str = "card operation failed";
+pub const REFUSED: &str = "card operation refused; check selection and destination";
+pub const FAILED: &str = "card operation failed";
 const INVALID_RECORD: &str = "invalid or unsupported card record";
 
 const EDIT_REQUEST: &str =
