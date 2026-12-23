@@ -117,7 +117,7 @@ mod unix {
             result => result?,
         };
         let info = fstat(&fd)?;
-        let mode = u32::from(info.st_mode);
+        let mode = info.st_mode as u32;
         if mode != 0o100600 || info.st_uid != own_uid() || info.st_size > MAX_STATE_FILE as i64 {
             return Err(StateError::Invalid("invalid notification state"));
         }

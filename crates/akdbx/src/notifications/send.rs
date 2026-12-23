@@ -7,6 +7,7 @@ use super::{DELIVERY_TIMEOUT, valid_webhook_url};
 use crate::json::{self, Value, json};
 use crate::site_url::UrlParts;
 use crate::totp::query::unquote;
+use rustls::crypto::CryptoProvider;
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -129,10 +130,16 @@ fn target(url: &str) -> Option<Target> {
     Some(Target { name, port, host, path: Zeroizing::new(format!("{slash}{path}")) })
 }
 
+/// The cryptography of the connections. It is marked as deprecated because it has no post-quantum key exchange;
+/// callback servers do not need one.
+#[allow(deprecated)]
+fn provider() -> Arc<CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
 fn post(url: &str, body: &str, deadline: Instant, roots: Option<Arc<RootCertStore>>) -> Option<()> {
     let target = target(url)?;
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let mut config = ClientConfig::builder_with_provider(provider)
+    let mut config = ClientConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()
         .ok()?
         .with_root_certificates(roots.unwrap_or_else(system_roots))
@@ -207,7 +214,7 @@ mod tests {
         let leaf = CertificateParams::new(vec!["localhost".into()]).unwrap();
         let leaf = leaf.signed_by(&key, &Issuer::new(authority, authority_key)).unwrap();
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
-        let config = ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        let config = ServerConfig::builder_with_provider(provider())
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_no_client_auth()
