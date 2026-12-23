@@ -9,7 +9,7 @@ use regex::Regex;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 const CHROMIUM_CACHES: [&str; 6] =
@@ -426,8 +426,11 @@ impl<'a> Reset<'a> {
         }
         let index = folder.path.join("QuotaManager");
         for id in sqlite::matching_buckets(&index, &self.matcher).unwrap_or_default() {
-            let path = folder.path.join(id);
-            if path.exists() {
+            // The profile's data is not trusted: an id that is not one plain name could lead out of this folder.
+            let parts: Vec<Component> = Path::new(&id).components().collect();
+            let is_name = matches!(parts[..], [Component::Normal(name)] if name == id.as_str());
+            let path = folder.path.join(&id);
+            if is_name && path.exists() {
                 self.drop("bucket", &path)?;
             }
         }

@@ -21,7 +21,7 @@ pub use windows::{InstallOptions, capture, config_path, install_host, load_confi
 
 use crate::json::{self, Object, Value, json};
 use crate::site_url::UrlParts;
-use crate::totp::split::query_pairs;
+use crate::totp::query::query_pairs;
 use std::fmt;
 use std::fs;
 use std::io::{self, Read, Write};
