@@ -1,5 +1,8 @@
-"""Commands and good answers for `cli_run_interop.py`. In an answer `ORIGIN` stands for the unlock origin."""
-from akdbx import target
+"""Commands and good answers for `cli_run_interop.py`. In an answer `ORIGIN` stands for the unlock origin.
+
+A list of answers is for a command that sends several requests. A third part of a case is the standard input.
+"""
+from akdbx import android_route, extension_route, native_fields, passkeys, secrets_capture, target
 
 HANDLE = 'a' * 64
 WINDOW = target.DELIVERY
@@ -53,6 +56,11 @@ CAPABILITIES = {
     'admission_group_verifiers': ['group-semantic-v1', 'group-tag-sequence-v1', 'native-group-selection-v1'],
     'admission_group_tags': 'keepassium-2.5.171-sequence-v1', 'admission_group_selection': 'keepassxc-2.7.10-selection-v1',
     'admission_group_diagnostics': 'group-categories-v1',
+    'recovery_required': False, 'writes_available': True, 'secret_save_protocol': 1, 'secret_save_field': 'password',
+    'secret_sink_protocol': 1, 'secret_sinks': ['api', 'web-1'], 'passkey_protocol': 1, 'fill_budget_protocol': 1,
+    'fill_log_protocol': 1, 'native_field_delivery': native_fields.DELIVERY, 'native_field_modes': list(native_fields.MODES),
+    'write_notifications_supported': True, 'write_notifications_protocol': 1, 'write_notifications_until_result': True,
+    'pairing_notifications_supported': True, 'pairing_notifications_protocol': 1, 'pairing_notifications_until_paired': True,
 }
 
 SAVED_ENTRY = {'ok': True, 'state': 'saved', 'passwordless': True, 'metadata': META}
@@ -61,6 +69,40 @@ URLS = {'ok': True, 'state': 'saved', 'metadata': META, 'additional_urls': ['htt
         'url': 'https://b.site.test/'}
 EDITED = {'ok': True, 'state': 'saved', 'changed': 'edited', 'previous': META, 'metadata': {**META, 'title': 'New'}}
 ENTRY = {'handle': HANDLE, **META}
+SUBSCRIPTION = {'ok': True, 'subscription_id': OPERATION, 'state': 'subscribed', 'attempts': 0}
+WRITE_WAIT = {**SUBSCRIPTION, 'result': None}
+PAIRING_WAIT = {**SUBSCRIPTION, 'code': None, 'browser': None}
+SPACED_DEVICE = '0123 4567-89AB cdef-' + OPERATION[16:]
+PAIRED = {'ok': True, 'device': OPERATION, 'paired': True, 'pending': False, 'register': False, 'passwords': True}
+CONTROLS = [{'control': 0, 'password': False, 'readonly': False, 'focused': False},
+            {'control': 1, 'password': True, 'readonly': False, 'focused': True}]
+NATIVE_LIST = {'ok': True, 'pid': 12, 'windows': [{'window': HANDLE, 'controls': CONTROLS}], 'expires_in': 30}
+NATIVE_PIN = ['pin-native-target', '--window', HANDLE, '--control', '1', '--service-url', 'https://site.test']
+NATIVE_PINNED = {**PINNED, 'target_delivery': native_fields.DELIVERY}
+SESSION = 'fs-' + OPERATION[:16]
+LINES = [{'id': 1, 'session': SESSION, 'title': 'Site'}, {'id': 2, 'session': None}, {'id': 4, 'session': 'fs-other'}, {'id': 7}]
+LOG = {'ok': True, 'log_id': 'L', 'lines': LINES, 'more': False, 'label': 'x'}
+LOG_PAGES = [{**LOG, 'more': True}, {**LOG, 'more': True, 'lines': [{'id': 9, 'session': SESSION}]},
+             {'ok': True, 'log_id': 'L', 'label': 'last', 'lines': [{'id': 12, 'title': '\u00e9'}]}]
+BUDGET = {'ok': True, 'enrolled': True, 'approvers': 1, 'approvers_here': 1, 'recent_days': 30, 'new_per_day': 3,
+          'new_today': 0, 'approvals_total': 1, 'approvals': [{'label': 'x'}]}
+PASSKEY = {'ok': True, 'state': 'signed', 'mode': 'get', 'rp_id': 'site.test', 'origin': 'https://site.test',
+           'metadata': META, 'passkey_delivery': passkeys.DELIVERY}
+PASSKEY_PIN = ['pin-passkey', '--page-id', 'P', '--frame-id', 'F', '--top-url', 'https://site.test/login', '--handle', HANDLE, *NAMED]
+PASSKEY_PINNED = {'ok': True, 'target': 'T', 'mode': 'get', 'origin': 'https://site.test', 'expires_in': passkeys.PIN_TTL,
+                  'passkey_delivery': passkeys.DELIVERY}
+COMMITTED = {'ok': True, 'state': 'saved', 'replaced': False, 'metadata': META}
+DISCARDED = {'ok': True, 'state': 'discarded', 'metadata': META}
+CAPTURED = {'ok': True, 'state': 'saved', 'created': False, 'field': 'client_secret', 'length': 40, 'metadata': META,
+            'capture_delivery': secrets_capture.CAPTURE_DELIVERY}
+CAPTURE = ['capture-secret', '--target', HANDLE, '--field', 'client_secret', *NAMED]
+DELIVERED = {'ok': True, 'state': 'delivered', 'sink': 'api', 'field': 'client_secret', 'restarted': True}
+TOTP_CAPTURED = {'ok': True, 'state': 'pending', 'totp_configured': False, 'metadata': META,
+                 'capture_delivery': extension_route.CAPTURE_DELIVERY}
+STORED = {'ok': True, 'state': 'saved', 'saved': 'created', 'metadata': META}
+SHOWN = {'ok': True, 'shown': 'Laptop', 'codename': 'Laptop', 'computer_name': 'box', 'codename_protocol': 1, 'version': '0.102.6'}
+RELAY_STATE = {'ok': True, 'relay': {'connected': True, 'renewal_error': 'e' * 400, 'moved': ['a' * 300, 1, 'b', 'c', 'd']},
+               'active_origin': 'https://abc.akdbx.link:8443'}
 
 CASES = [
     (['status'], {'ok': True}),
@@ -147,4 +189,97 @@ CASES = [
       '--if-match', 'x', '--group-verification', 'native-group-selection-v1'],
      {**ADMITTED, 'check': True, 'state': 'checked', 'group_verification': 'native-group-selection-v1',
       'group_tag_verification': 'keepassium-2.5.171-sequence-v1', 'group_selection': 'keepassxc-2.7.10-selection-v1'}),
+    # ----- approvals -----
+    (['approver', 'enroll'], {'ok': True, 'private_url': 'ORIGIN/approver?token=x'}),
+    (['approver', 'remove'], {'ok': True, 'private_url': 'ORIGIN/approver?token=x'}),
+    (['approver', 'status'], BUDGET),
+    (['approve', '--handle', HANDLE, '--handle', 'b' * 64, '--minutes', '30', '--label', 'task'],
+     {'ok': True, 'private_url': 'ORIGIN/approve?token=x', 'entries': 2, 'minutes': 30}),
+    # ----- subscriptions -----
+    (['subscribe-write', HANDLE, '--webhook-url-file', 'WEBHOOK'], {**WRITE_WAIT, 'expires_in': None}),
+    (['subscribe-write', HANDLE, '--webhook-url-file', '/nonexistent'], {**WRITE_WAIT, 'expires_in': None}),
+    (['subscribe-write', HANDLE[1:], '--webhook-url-file', 'WEBHOOK'], {**WRITE_WAIT, 'expires_in': None}),
+    (['write-subscription-status', OPERATION], {**WRITE_WAIT, 'state': 'delivered', 'attempts': 3, 'result': 'saved'}),
+    (['unsubscribe-write', OPERATION], {**WRITE_WAIT, 'state': 'cancelled'}),
+    (['unsubscribe-write', OPERATION], {'ok': False, 'error': 'unknown or expired write subscription'}),
+    (['subscribe-pairing', '--webhook-url-file', 'WEBHOOK'], {**PAIRING_WAIT, 'expires_in': None}),
+    (['subscribe-pairing', '--webhook-url-file', 'WEBHOOK', '--code', 'ABCD-EFGH', '--ttl', '60'],
+     {**PAIRING_WAIT, 'expires_in': 60, 'code': 'ABCD-EFGH', 'browser': 'helium'}),
+    (['subscribe-pairing', '--webhook-url-file', 'WEBHOOK', '--code', SPACED_DEVICE],
+     [PAIRED, {**PAIRING_WAIT, 'expires_in': None, 'code': OPERATION}]),
+    (['subscribe-pairing', '--webhook-url-file', '/nonexistent', '--code', OPERATION], [PAIRED]),
+    (['subscribe-pairing', '--webhook-url-file', 'WEBHOOK', '--code', 'abcd-efgh'], PAIRING_WAIT),
+    (['pairing-subscription-status', OPERATION], {**PAIRING_WAIT, 'code': 'ABCD-EFGH', 'browser': 'firefox', 'state': 'delivered'}),
+    (['unsubscribe-pairing', OPERATION], {**PAIRING_WAIT, 'state': 'cancelled'}),
+    (['unsubscribe-pairing', OPERATION],
+     {'ok': False, 'error': 'subscription TTL must be 0 (until unlock/cancel) or 60\u20133600 seconds'}),
+    # ----- native controls -----
+    (['list-native-fields', '--pid', '12'], NATIVE_LIST),
+    (['list-native-fields', '--pid', '12'], {**target.failure(), 'unlock_blocked': False}),
+    ([*NATIVE_PIN, '--mode', 'password'], NATIVE_PINNED),
+    ([*NATIVE_PIN, '--mode', 'login', '--username-control', '0'], NATIVE_PINNED),
+    ([*NATIVE_PIN, '--mode', 'card', '--field', 'cc-number'], NATIVE_PINNED),
+    ([*NATIVE_PIN, '--mode', 'code'], NATIVE_PINNED),
+    ([*NATIVE_PIN, '--mode', 'login'], NATIVE_PINNED),
+    # ----- fill log -----
+    (['fill-session', 'start', '--label', 'task'], {'ok': True, 'fill_session': SESSION, 'log_id': 'L'}),
+    (['fill-session', 'end', SESSION], LOG),
+    (['fill-session', 'end', SESSION], LOG_PAGES),
+    (['fill-session', 'end', SESSION], [LOG_PAGES[0], {**LOG_PAGES[2], 'log_id': 'M'}]),
+    (['fill-session', 'end', SESSION[:-1]], LOG),
+    (['fill-log'], LOG),
+    (['fill-log', '--after', '5'], LOG_PAGES),
+    # ----- passkeys -----
+    ([*PASSKEY_PIN, '--mode', 'get'], PASSKEY_PINNED),
+    ([*PASSKEY_PIN, '--mode', 'create', '--rp-id', 'site.test'], {**PASSKEY_PINNED, 'mode': 'create'}),
+    ([*PASSKEY_PIN, '--mode', 'get'], {'ok': False, 'error': 'x' * 500}),
+    (['passkey-result', '--target', 'T'], PASSKEY),
+    (['passkey-result', '--target', 'T', '--timeout', '0'], {'ok': True, 'state': 'waiting', 'mode': 'get', 'expires_in': 9}),
+    (['passkey-result', '--target', 'T'], {**PASSKEY, 'state': 'pending', 'mode': 'create', 'passkey_configured': False}),
+    (['passkey-result', '--target', 'T'], {'ok': False, 'state': 'refused', 'mode': 'get', 'error': '\u00e9' * 600}),
+    (['passkey-result', '--target', 'T'], {'ok': False, 'error': 'x' * 300}),
+    (['passkey-result', '--target', 'T', '--timeout', '61'], PASSKEY),
+    (['commit-passkey', '--handle', HANDLE, *NAMED, '--site-accepted'], COMMITTED),
+    (['commit-passkey', '--handle', HANDLE, *NAMED, '--site-accepted', '--replace'], {**COMMITTED, 'replaced': True}),
+    (['commit-passkey', '--handle', HANDLE, *NAMED, '--discard'], DISCARDED),
+    (['commit-passkey', '--handle', HANDLE, *NAMED, '--discard', '--replace'], DISCARDED),
+    # ----- captures -----
+    ([*CAPTURE, '--handle', HANDLE], CAPTURED),
+    ([*CAPTURE, '--handle', HANDLE, '--replace'], {**CAPTURED, 'capture_delivery': native_fields.READ_DELIVERY}),
+    ([*CAPTURE, '--new'], {**CAPTURED, 'created': True, 'capture_delivery': android_route.READ_DELIVERY}),
+    ([*CAPTURE, '--new', '--replace'], CAPTURED),
+    (['deliver-secret', '--sink', 'api', '--field', 'client_secret', HANDLE], DELIVERED),
+    (['deliver-secret', '--sink', 'web-1', '--field', 'client_secret', HANDLE], {**DELIVERED, 'sink': 'web-1', 'restarted': None}),
+    (['deliver-secret', '--sink', 'other', '--field', 'client_secret', HANDLE], DELIVERED),
+    (['deliver-secret', '--sink', '-api', '--field', 'client_secret', HANDLE], DELIVERED),
+    (['deliver-secret', '--sink', 'api', '--field', 'Password', HANDLE], DELIVERED),
+    (['capture-totp', '--target', HANDLE, '--handle', HANDLE, *NAMED], TOTP_CAPTURED),
+    (['capture-totp', '--target', HANDLE, '--handle', HANDLE, *NAMED, '--qr'],
+     {**TOTP_CAPTURED, 'capture_delivery': secrets_capture.CAPTURE_DELIVERY}),
+    (['commit-totp', '--handle', HANDLE, *NAMED, '--site-accepted'], COMMITTED),
+    (['commit-totp', '--handle', HANDLE, *NAMED, '--site-accepted', '--replace'], {**COMMITTED, 'replaced': True}),
+    (['commit-totp', '--handle', HANDLE, *NAMED, '--discard'], DISCARDED),
+    # ----- a secret from a file or standard input -----
+    (['save-secret', *NAMED, '--stdin'], STORED, b'hunter2-hunter2\n'),
+    (['save-secret', *NAMED, '--stdin'], STORED, 'p\u00e4ss "\\ \U0001f600\r\n'.encode()),
+    (['save-secret', *NAMED, '--stdin', HANDLE], {**STORED, 'saved': 'updated'}, b'hunter2-hunter2'),
+    (['save-secret', *NAMED, '--stdin'], {'ok': False, 'error': 'refused hunter2-hunter2'}, b'hunter2-hunter2'),
+    (['save-secret', *NAMED, '--stdin'], {'ok': False, 'error': 'refused', 'unlock_blocked': False}, b'als'),
+    (['save-secret', *NAMED, '--stdin'], STORED, b'x' * 32768 + b'\r\n'),
+    (['save-secret', *NAMED, '--stdin'], STORED, b'\x7f"' * 9000),
+    (['save-secret', *NAMED, '--stdin'], STORED, '\u20ac'.encode() * 10900),
+    (['save-secret', *NAMED, '--file', 'SECRET'], STORED),
+    (['save-secret', *NAMED, '--file', 'LINK'], STORED),
+    (['save-secret', *NAMED, '--file', '/'], STORED),
+    (['save-secret', *NAMED, '--file', '/dev/null'], STORED),
+    # ----- codename and relay -----
+    (['codename', 'show'], SHOWN),
+    (['codename', 'set', 'Laptop'], SHOWN),
+    (['codename', 'set', 'two  spaces'], {'ok': False, 'invalid': True, 'error': 'refused', 'codename_protocol': 1}),
+    (['codename', 'clear'], {**SHOWN, 'codename': None}),
+    (['relay', 'status'], RELAY_STATE),
+    (['relay', 'status'], {'ok': True, 'relay': None, 'active_origin': 'https://a_b'}),
+    (['relay', 'enable', '--relay', 'https://relay.akdbx.invalid'], RELAY_STATE),
+    (['relay', 'rotate'], RELAY_STATE),
+    (['relay', 'disable', '--forget'], RELAY_STATE),
 ]
