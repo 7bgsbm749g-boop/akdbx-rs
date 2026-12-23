@@ -16,7 +16,11 @@ bcrypt = "0.19"
 chacha20poly1305 = "0.11"
 ed25519-dalek = { version = "3", features = ["pkcs8", "pem"] }
 hkdf = "0.13"
+icu_casemap = "2"
+icu_normalizer = "2"
+icu_properties = "2"
 idna = "1"
+idna_adapter = "1.2"
 libc = "0.2"
 p256 = { version = "0.14", features = ["ecdsa", "ecdh", "pkcs8", "pem"] }
 rcgen = "0.14"
