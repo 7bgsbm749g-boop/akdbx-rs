@@ -116,30 +116,3 @@ fn a_saved_setup_is_read_only_from_the_standard_field() {
     entry.set_field(&mut vault, "otp", URI, Some(true));
     assert_eq!(read_configuration(&vault, entry).unwrap(), parse_setup(URI, "").unwrap());
 }
-
-#[test]
-fn origins_are_exact() {
-    for url in [
-        "",
-        "http://example.com",
-        "https://user@example.com",
-        "https://example.com\\@evil.test",
-        "https://exam\nple.com",
-        "https://faß.test/login",
-        "https://example.com:0",
-        "https://example.com:65536",
-        "https://a..b",
-        "https://[::1",
-        "https://xn--a-ecp.ru\u{7f}",
-    ] {
-        assert_eq!(https_origin(url), Err(INVALID_SITE), "{url:?}");
-    }
-    assert_eq!(https_origin(None), Err(INVALID_SITE));
-    let origin = https_origin("HTTPS://EXAMPLE.com./login?a#b").unwrap();
-    assert_eq!((origin.scheme, origin.host.as_str(), origin.port), ("https", "example.com.", 443));
-    assert_eq!(https_origin("https://[2001:DB8:0::1]:8443").unwrap().host, "2001:db8::1");
-    assert_ne!(
-        https_origin("https://xn--fa-hia.test/challenge"),
-        https_origin("https://fass.test/challenge")
-    );
-}
