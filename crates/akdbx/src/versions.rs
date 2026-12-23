@@ -506,6 +506,25 @@ pub fn active_entries(vault: &Vault) -> Vec<Entry> {
     outside(vault, &[ARCHIVE_UUID])
 }
 
+/// The entries of `active_entries`, one by one. This refuses an entry whose place is not known, because a group
+/// around it has no identifier.
+pub(crate) fn placed_entries(vault: &Vault) -> impl Iterator<Item = Result<Entry, PreservationError>> {
+    let archived = |entry: Entry| {
+        let mut group = entry.parent(vault);
+        while let Some(current) = group {
+            if current.uuid(vault).ok_or(refuse(BROKEN_RECORD))? == ARCHIVE_UUID {
+                return Ok(true);
+            }
+            group = current.parent(vault);
+        }
+        Ok(false)
+    };
+    vault.entries().into_iter().filter_map(move |entry| match archived(entry) {
+        Ok(archived) => (!archived).then_some(Ok(entry)),
+        Err(error) => Some(Err(error)),
+    })
+}
+
 fn recycle_bin_uuid(vault: &Vault) -> Option<Uuid> {
     vault.recycle_bin().filter(|group| !group.is_root(vault)).and_then(|group| group.uuid(vault))
 }

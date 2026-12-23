@@ -481,7 +481,8 @@ fn expected(originals: &[&Vault], merged: bool) -> Result<IndexMap<Uuid, Expecte
     let root = root_uuid(first)?;
     for (input, vault) in originals.iter().enumerate() {
         let own_root = root_uuid(vault)?;
-        for entry in versions::active_entries(vault) {
+        for entry in versions::placed_entries(vault) {
+            let entry = entry?;
             let group = Some(group_uuid(vault, entry)?).filter(|group| *group != own_root).unwrap_or(root);
             let stamp = modification_time(vault, entry.0)?;
             let location = time_value(vault, entry.0, "LocationChanged")?;
@@ -599,7 +600,7 @@ fn compare(
 /// tells that this program made the merge; otherwise another program did.
 pub fn verify(candidate: &Vault, originals: &[&Vault], merged: bool) -> Result<()> {
     let expected = expected(originals, merged)?;
-    let entries = versions::active_entries(candidate);
+    let entries = versions::placed_entries(candidate).collect::<std::result::Result<Vec<_>, _>>()?;
     let mut actual = HashMap::new();
     for entry in &entries {
         actual.insert(entry.uuid(candidate).ok_or_else(Refusal::failed)?, *entry);
