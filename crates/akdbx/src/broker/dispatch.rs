@@ -1,10 +1,21 @@
 //! One request in, one answer out. No answer holds a secret, and no backend error text reaches a caller.
 
-use super::Broker;
+use super::{Broker, NOTE};
+use crate::android_route;
+use crate::broker_name::CodenameStore;
+use crate::browser_password::endpoint::endpoint;
+use crate::browser_slots::{self, PinError};
 use crate::failure::{Failure, Outcome};
-use crate::json::{Object, Value, json, refused};
-use crate::writes::{self, Writes};
-use crate::{reasons, totp};
+use crate::fill_approvals;
+use crate::fill_log::{self, Note};
+use crate::json::{Object, Value, has_only, json, refused};
+use crate::native_fields::{ACCESSIBILITY_ERROR, FieldError};
+use crate::notifications::{self, StateError};
+use crate::target_error::{self, TargetError};
+use crate::writes::{self, App, Kind, Writes};
+use crate::{browser_password, cards, identities, password_frames, reasons, totp, totp_capture};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::path::Path;
 
 /// The seconds that a fill may wait for its start.
 pub const FILL_START_TIMEOUT: f64 = 4.0;
@@ -63,28 +74,106 @@ fn write_action(action: &str) -> Option<(WriteAction, &'static str)> {
     })
 }
 
+/// A request of a subscription. The answer to a state folder that cannot be trusted is generic.
+fn subscription(answer: Result<Value, StateError>) -> Value {
+    answer.unwrap_or_else(|_| refused("request failed"))
+}
+
+fn text<'a>(request: &'a Object, key: &str) -> Option<&'a str> {
+    request.get(key).and_then(Value::as_str)
+}
+
+/// The answer of an Android request that reads no secret.
+fn android(answer: android_route::Result<Object>, other: impl FnOnce() -> Value) -> Value {
+    match answer {
+        Ok(answer) => Value::Object(answer),
+        Err(error) => error.message().map_or_else(other, refused),
+    }
+}
+
+/// The answer of a pin request. A check that ran before any secret can name its reason.
+fn pinned(answer: Result<Value, PinError>) -> Value {
+    match answer {
+        Ok(answer) => answer,
+        Err(PinError::Slot(error)) => refused(error.0),
+        Err(PinError::Target(error)) => {
+            error.reason().map_or_else(|| target_error::failure(false), target_error::refusal)
+        }
+    }
+}
+
 impl Broker {
     pub fn dispatch(&self, request: &Object, ready: Ready) -> Value {
-        let action = request.get("action").and_then(Value::as_str).unwrap_or("");
+        let action = text(request, "action").unwrap_or("");
+        if fill_log::COMMANDS.contains(&action) {
+            return self.fill_log.dispatch(request);
+        }
+        if !fill_log::logged(request) {
+            return self.dispatch_request(action, request, ready);
+        }
+        // A fill: the log gets one line if a secret was, or may have been, delivered.
+        let session = self.fill_log.begin(request);
+        let mut request = request.clone();
+        request.remove("fill_session");
+        let outer = NOTE.replace(Some(Note::default()));
+        // Above the fill budget the fill is refused before its handle or pin is used up.
+        let (hold, refusal) = match self.fill_approvals.hold(action, self.peek(request.get("handle"))) {
+            Ok(hold) => (hold, None),
+            Err(refusal) => (None, Some(refusal)),
+        };
+        let run = || refusal.unwrap_or_else(|| self.dispatch_request(action, &request, ready));
+        // The log and the budget must learn of the end of a fill whatever way it ends.
+        let answer = catch_unwind(AssertUnwindSafe(run));
+        self.fill_approvals.settle(hold, answer.as_ref().is_ok_and(fill_log::delivered));
+        let note = NOTE.replace(outer).unwrap_or_default();
+        self.fill_log.record(action, &request, answer.as_ref().ok(), &note, session.as_deref());
+        answer.unwrap_or_else(|panic| resume_unwind(panic))
+    }
+
+    /// The requests that need no open vault, then the ones that do.
+    fn dispatch_request(&self, action: &str, request: &Object, ready: Ready) -> Value {
+        let id = text(request, "subscription_id");
         match action {
+            "ping" => self.ping(),
             "lock" => {
                 if request.len() != 1 {
                     return refused("invalid lock request");
                 }
                 self.lock();
-                return json!({"ok": true, "locked": true});
+                json!({"ok": true, "locked": true})
             }
-            "ping" => return self.ping(),
-            _ => {}
+            "new-unlock-link" => self.new_unlock_link(request),
+            "subscribe-unlock" => self.subscribe_unlock(request),
+            "unlock-subscription-status" => subscription(self.unlock_notifications.status(id, false)),
+            "unsubscribe-unlock" => subscription(self.unlock_notifications.status(id, true)),
+            "subscribe-card-save" => self.subscribe_save(request, true),
+            "card-save-subscription-status" => subscription(self.card_save_notifications.status(id, false)),
+            "unsubscribe-card-save" => subscription(self.card_save_notifications.status(id, true)),
+            "subscribe-write" => self.subscribe_save(request, false),
+            "write-subscription-status" => subscription(self.write_notifications.status(id, false)),
+            "unsubscribe-write" => subscription(self.write_notifications.status(id, true)),
+            "pairing-subscription-status" => subscription(self.pairing_notifications.status(id, false)),
+            "unsubscribe-pairing" => subscription(self.pairing_notifications.status(id, true)),
+            "codename" => codename(request),
+            "list-password-frames" => self.list_password_frames(request),
+            "capture-page-shape" => self.capture_page_shape(request),
+            "android-devices" => {
+                android(self.android.list_devices(request), || refused("Android device unavailable"))
+            }
+            "android-inspect" => {
+                android(self.android.inspect(request), || refused("Android device unavailable"))
+            }
+            _ if fill_approvals::CONTROL.contains(&action) => self.fill_approvals.control(self, request),
+            _ => self.session.run(
+                !PASSIVE.contains(&action),
+                |answer: &Value| answer["ok"] == true,
+                || self.operate(action, request, ready),
+                || self.locked_answer(),
+            ),
         }
-        self.session.run(
-            !PASSIVE.contains(&action),
-            |answer: &Value| answer["ok"] == true,
-            || self.operate(action, request, ready),
-            || self.locked_answer(),
-        )
     }
 
+    /// The requests that use the open vault.
     fn operate(&self, action: &str, request: &Object, ready: Ready) -> Value {
         let mut request = request.clone();
         if ready.is_none() && starts_fill(&request, action) && !request.contains_key("start_deadline") {
@@ -106,10 +195,43 @@ impl Broker {
                 let _vault = self.lock_vault();
                 self.search(&request)
             }
+            "fill" | "fill-totp" => {
+                let _vault = self.lock_vault();
+                self.fill_entry(&request, &connected)
+            }
             "fill-generated" => {
                 let _vault = self.lock_vault();
                 let filled = self.writes.fill(self, &request, &connected);
                 filled.unwrap_or_else(|error: Failure| error.answer("password operation failed"))
+            }
+            "pin-password-target" => self.pin_password(&request),
+            "pin-target" => {
+                let _vault = self.lock_vault();
+                self.pin_window(&request)
+            }
+            "list-native-fields" => native_answer(self.native.discover(&request)),
+            "pin-native-target" => native_answer(self.native.pin(&request)),
+            "android-pin" => android(self.android.pin(&request), || target_error::failure(false)),
+            "android-google-sign-in" => self.android_google_sign_in(&request, &connected),
+            "android-request-app-approval" => {
+                let _vault = self.lock_vault();
+                self.request_app_approval(&request)
+            }
+            "capture-totp" => {
+                let _vault = self.lock_vault();
+                totp_capture::capture(self, &request, &connected)
+            }
+            "commit-totp" => {
+                let _vault = self.lock_vault();
+                totp_capture::commit(self, &request)
+            }
+            _ if cards::COMMANDS.contains(&action) => {
+                let _vault = self.lock_vault();
+                self.cards.dispatch(self, &request, &connected)
+            }
+            _ if identities::COMMANDS.contains(&action) => {
+                let _vault = self.lock_vault();
+                self.identities.dispatch(self, &request, &connected)
             }
             _ => refused("unknown action"),
         }
@@ -119,7 +241,135 @@ impl Broker {
         if !self.locked() {
             return refused("vault busy at lock boundary; retry after the current operation");
         }
-        refused("vault locked")
+        let mut answer = refused("vault locked");
+        self.add_unlock_fields(&mut answer);
+        answer
+    }
+
+    /// What an answer of a locked broker may say about unlocking: never the address of a blocked link.
+    pub fn add_unlock_fields(&self, answer: &mut Value) {
+        if self.unlock_blocked() {
+            answer["unlock_blocked"] = json!(true);
+        } else if let Some(url) = self.unlock_url().filter(|url| !url.is_empty()) {
+            answer["unlock_url"] = json!(url);
+        }
+    }
+
+    // ----- the unlock link and the subscriptions -----
+
+    /// The broker cannot verify the user. The agent must ask first whether the failed attempts were the user's
+    /// own, and whether they want a new link.
+    fn new_unlock_link(&self, request: &Object) -> Value {
+        if request.len() != 2 || request.get("user_confirmed") != Some(&Value::Bool(true)) {
+            return refused(
+                "new unlock link needs user_confirmed: true after the user confirms; no link created",
+            );
+        }
+        let Some(link) = self.link() else {
+            return refused("this broker has no private unlock page; no link created");
+        };
+        match link.new_link(self) {
+            Ok(Some(url)) => json!({"ok": true, "unlock_url": url, "locked": self.locked()}),
+            Ok(None) => refused("the current unlock link is not blocked; no link created"),
+            // The link stays blocked until the change is saved.
+            Err(_) => {
+                let mut answer = refused(
+                    "the unlock block could not be cleared in its private saved state; the link stays blocked; \
+                     no link created; check the broker's state folder, then ask again",
+                );
+                answer["unlock_blocked"] = json!(true);
+                answer
+            }
+        }
+    }
+
+    fn subscribe_unlock(&self, request: &Object) -> Value {
+        // Under the state lock, as an unlock and a block: the subscription gets the event, or this receipt tells
+        // of it.
+        let state = self.state.lock();
+        let open = state.vault.is_some();
+        let mut receipt = subscription(self.unlock_notifications.subscribe(request, open, None, None));
+        if receipt["ok"] == true && !open && self.unlock_blocked() {
+            receipt["unlock_blocked"] = json!(true);
+        }
+        receipt
+    }
+
+    /// Wait for the result of one private save page.
+    fn subscribe_save(&self, request: &Object, card: bool) -> Value {
+        let _vault = self.lock_vault();
+        let handle = request.get("write_handle");
+        let write = self.writes.get(self, handle);
+        // A generated password has no page to wait for.
+        let write = write.filter(|write| if card { write.kind == Kind::Card } else { write.private_page });
+        let status = write.as_ref().map(|_| self.writes.status(self, handle, false));
+        let (Some(write), Some(state)) = (write, status.as_ref().and_then(|status| status["state"].as_str()))
+        else {
+            return refused(if card {
+                "unknown or expired card write"
+            } else {
+                "unknown or expired private write"
+            });
+        };
+        subscription(if card {
+            self.card_save_notifications.subscribe_save(request, state, write.expires)
+        } else {
+            self.write_notifications.subscribe_save(request, state, write.expires)
+        })
+    }
+
+    // ----- pins -----
+
+    fn pin_password(&self, request: &Object) -> Value {
+        let mut request = request.clone();
+        match request.remove("route") {
+            None => {}
+            Some(route) if route == "cdp" => {}
+            Some(_) => return target_error::failure(false),
+        }
+        pinned(self.passwords.pin(&request, None))
+    }
+
+    fn pin_window(&self, request: &Object) -> Value {
+        match self.windows.pin(request) {
+            Err(PinError::Target(TargetError::WaylandWindow)) => json!({
+                "ok": false, "delivery": "not-started",
+                "error": "autofill not started: no verified active XWayland window on the broker display; window \
+                          pins need X-Resource 1.2 and _NET_ACTIVE_WINDOW. Native Wayland has no window-directed \
+                          keyboard input; use list-native-fields for supported native apps",
+            }),
+            Err(PinError::Target(_)) => target_error::failure(false),
+            answer => pinned(answer),
+        }
+    }
+
+    /// Find the frames of a page. This reads no vault, credential or pin.
+    fn list_password_frames(&self, request: &Object) -> Value {
+        const UNAVAILABLE: &str = "frame list unavailable: page missing, ambiguous, changed or unsupported";
+        let mut request = request.clone();
+        if request.remove("route").is_some_and(|route| route != "cdp") {
+            return refused(UNAVAILABLE);
+        }
+        match self.passwords.frames(&request, None) {
+            Ok(answer) => answer,
+            Err(PinError::Slot(error)) => refused(error.0),
+            Err(PinError::Target(_)) => refused(UNAVAILABLE),
+        }
+    }
+
+    /// The structure of one field for a test. This reads no vault, value or pin.
+    fn capture_page_shape(&self, _request: &Object) -> Value {
+        refused("page shape not captured: target unavailable, changed or unsupported")
+    }
+
+    fn request_app_approval(&self, request: &Object) -> Value {
+        const FAILED: &str = "app approval request failed; nothing was staged";
+        let app = match self.android.focused_app(request) {
+            Ok(app) => app,
+            Err(error) => return refused(error.message().unwrap_or(FAILED)),
+        };
+        let app = App { package: app.package, signer: app.signer, label: app.label };
+        self.writes.stage_app(self, request, app).unwrap_or_else(|error| error.answer(FAILED))
     }
 
     fn ping(&self) -> Value {
@@ -130,6 +380,7 @@ impl Broker {
             }
         };
         add(json!({"ok": true, "version": crate::VERSION, "lock_timeout_seconds": self.session.timeout}));
+        add(identities::capabilities());
         add(writes::page_lifetime_capabilities());
         add(writes::sso_capabilities());
         add(writes::passwordless_capabilities());
@@ -139,8 +390,34 @@ impl Broker {
         add(writes::app_approval_capabilities());
         add(writes::entry_organize_capabilities());
         add(writes::entry_edit_capabilities());
+        add(cards::edit_capabilities());
         add(writes::secret_save_capabilities());
+        add(target_error::capabilities());
+        add(self.native.capabilities());
         add(totp::capabilities());
+        add(notifications::capabilities());
+        add(notifications::card::capabilities());
+        add(notifications::write::capabilities());
+        add(notifications::pairing::capabilities());
+        add(notifications::sms::capabilities());
+        add(Value::Object(self.android.capabilities()));
+        add(totp_capture::capabilities());
+        add(json!({
+            "browser_totp_protocol": 1,
+            "password_fill_protocol": browser_password::PROTOCOL,
+            "pin_focus_refusal_protocol": target_error::FOCUS_REFUSAL_PROTOCOL,
+            "password_purpose_protocol": 1,
+            "password_autocomplete_off_protocol": 1,
+            "password_frame_protocol": password_frames::PROTOCOL,
+            "password_frame_policy": password_frames::POLICY,
+            "password_fill_delivery": browser_password::DELIVERY,
+            "password_browser_configured": self.passwords.configured(),
+            "browser_slot_protocol": browser_slots::PROTOCOL,
+        }));
+        add(fill_log::capabilities());
+        add(fill_approvals::capabilities());
+        let live = |profile: &Path| endpoint(profile, &[]);
+        add(Value::Object(browser_slots::status(self.passwords.slots.as_ref(), live)));
         add(writes::generated_capabilities());
         add(json!({
             "blank_entry_protocol": writes::BLANK_ENTRY_PROTOCOL,
@@ -150,6 +427,53 @@ impl Broker {
             "unlock_link_max_failures": UNLOCK_LINK_MAX_FAILURES,
             "locked": self.locked(),
         }));
+        if self.writes.public_base().is_some() {
+            // A broker that serves private pages names itself on them.
+            add(json!({"broker_name": CodenameStore::of_account().status()}));
+        }
+        let mut link = json!({});
+        if self.unlock_blocked() {
+            // No address, but the origin, which holds no secret: a caller checks it against its own settings
+            // before it asks for a new link.
+            link["unlock_blocked"] = json!(true);
+            if let Some(origin) = self.link().and_then(|link| link.origin()) {
+                link["unlock_origin"] = json!(origin);
+            }
+            if self.link().is_some_and(|link| !link.is_block_saved()) {
+                // The block holds only until this broker stops.
+                link["unlock_block_saved"] = json!(false);
+            }
+        } else if self.locked() {
+            self.add_unlock_fields(&mut link);
+        }
+        add(link);
         Value::Object(answer)
+    }
+}
+
+/// Show, set or clear the broker's name on its private pages. The broker's own account holds the file, also when it
+/// is not the account of the caller. The name is only a text for a page and never a check.
+fn codename(request: &Object) -> Value {
+    let operation = text(request, "op");
+    let known = operation.is_some_and(|operation| ["show", "set", "clear"].contains(&operation));
+    let mut answer = if !has_only(request, &["action", "op", "name"])
+        || !known
+        || request.contains_key("name") != (operation == Some("set"))
+    {
+        refused("invalid codename request")
+    } else {
+        Value::Object(CodenameStore::of_account().apply(operation.unwrap_or_default(), text(request, "name")))
+    };
+    answer["codename_protocol"] = json!(1);
+    answer
+}
+
+fn native_answer(answer: Result<Value, FieldError>) -> Value {
+    match answer {
+        Ok(answer) => answer,
+        Err(FieldError::AccessibilityRequired) => {
+            json!({"ok": false, "error": ACCESSIBILITY_ERROR, "delivery": "not-started"})
+        }
+        Err(_) => target_error::failure(false),
     }
 }

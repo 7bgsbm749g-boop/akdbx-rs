@@ -2,7 +2,6 @@
 //!
 //! Every call has a deadline. A call that fails says nothing about why, because the reason can come from a page.
 
-use super::endpoint::Endpoint;
 use crate::cdp_peer;
 use crate::json::{self, Object, Value, json};
 use crate::target_error::TargetError;
@@ -54,25 +53,39 @@ pub struct Limits {
 pub const PASSWORD_LIMITS: Limits =
     Limits { messages: 256, message: 256 * 1024, timeout: Duration::from_secs(3) };
 
+/// A byte stream whose reads and writes can end after a time.
+pub trait Stream: Read + Write + Send {
+    fn set_timeout(&self, timeout: Duration) -> io::Result<()>;
+    /// End the stream in both directions.
+    fn shut_down(&self);
+}
+
+impl Stream for TcpStream {
+    fn set_timeout(&self, timeout: Duration) -> io::Result<()> {
+        self.set_read_timeout(Some(timeout))?;
+        self.set_write_timeout(Some(timeout))
+    }
+
+    fn shut_down(&self) {
+        let _ = self.shutdown(Shutdown::Both);
+    }
+}
+
 /// A socket whose reads and writes stop at a deadline. They then give `WouldBlock`, which leaves the WebSocket
 /// usable.
-struct Timed {
-    socket: TcpStream,
+struct Timed<S> {
+    socket: S,
     until: Instant,
 }
 
-impl Timed {
-    fn run<T>(
-        &mut self,
-        limit: fn(&TcpStream, Option<Duration>) -> io::Result<()>,
-        mut work: impl FnMut(&mut TcpStream) -> io::Result<T>,
-    ) -> io::Result<T> {
+impl<S: Stream> Timed<S> {
+    fn run<T>(&mut self, mut work: impl FnMut(&mut S) -> io::Result<T>) -> io::Result<T> {
         loop {
             let left = self.until.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return Err(ErrorKind::WouldBlock.into());
             }
-            limit(&self.socket, Some(left))?;
+            self.socket.set_timeout(left)?;
             match work(&mut self.socket) {
                 Err(error) if error.kind() == ErrorKind::Interrupted => {}
                 Err(error) if error.kind() == ErrorKind::TimedOut => return Err(ErrorKind::WouldBlock.into()),
@@ -82,15 +95,15 @@ impl Timed {
     }
 }
 
-impl Read for Timed {
+impl<S: Stream> Read for Timed<S> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.run(TcpStream::set_read_timeout, |socket| socket.read(buffer))
+        self.run(|socket| socket.read(buffer))
     }
 }
 
-impl Write for Timed {
+impl<S: Stream> Write for Timed<S> {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        self.run(TcpStream::set_write_timeout, |socket| socket.write(buffer))
+        self.run(|socket| socket.write(buffer))
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -107,21 +120,21 @@ pub fn connect(port: u16) -> Result<TcpStream> {
     Ok(socket)
 }
 
-pub struct Connection {
-    socket: WebSocket<Timed>,
+pub struct Connection<S: Stream = TcpStream> {
+    socket: WebSocket<Timed<S>>,
     counter: u64,
     limits: Limits,
 }
 
-impl Connection {
+impl<S: Stream> Connection<S> {
     /// The WebSocket handshake on a checked socket. It sends no `Origin` and follows no redirect.
-    pub fn open(socket: TcpStream, endpoint: &Endpoint, limits: Limits) -> Result<Connection> {
+    pub fn open(socket: S, url: &str, limits: Limits) -> Result<Self> {
         let config = WebSocketConfig::default()
             .max_message_size(Some(MAX_BYTES))
             .max_frame_size(Some(MAX_BYTES))
             .write_buffer_size(0);
         let stream = Timed { socket, until: Instant::now() + CONNECT_TIMEOUT };
-        match tungstenite::client::client_with_config(endpoint.to_string(), stream, Some(config)) {
+        match tungstenite::client::client_with_config(url, stream, Some(config)) {
             Ok((socket, _)) => Ok(Connection { socket, counter: 0, limits }),
             Err(_) => Err(TargetError::Unavailable),
         }
@@ -142,16 +155,9 @@ impl Connection {
             return Ok(text);
         }
     }
-}
 
-impl Cdp for Connection {
-    fn call_within(
-        &mut self,
-        method: &str,
-        params: Value,
-        session: Option<&str>,
-        timeout: Duration,
-    ) -> Result<Object> {
+    /// Send one command and return its ID. Every text of the parameters is overwritten.
+    fn send(&mut self, method: &str, params: Value, session: Option<&str>, timeout: Duration) -> Result<u64> {
         self.counter += 1;
         let mut request = json!({"id": self.counter, "method": method});
         request["params"] = params;
@@ -162,6 +168,30 @@ impl Cdp for Connection {
         let text = json::spaced(&request);
         wipe(&mut request);
         self.socket.send(Message::text(text)).map_err(|_| TargetError::Unavailable)?;
+        Ok(self.counter)
+    }
+
+    /// Send one command and do not wait for its reply.
+    pub fn post(&mut self, method: &str, params: Value, session: &str) -> Result<u64> {
+        self.send(method, params, Some(session), self.limits.timeout)
+    }
+
+    /// The next message, a reply or an event, that arrives before `until`.
+    pub fn next(&mut self, until: Instant) -> Result<Object> {
+        self.socket.get_mut().until = until;
+        serde_json::from_str(&self.receive()?).map_err(|_| TargetError::Unavailable)
+    }
+}
+
+impl<S: Stream> Cdp for Connection<S> {
+    fn call_within(
+        &mut self,
+        method: &str,
+        params: Value,
+        session: Option<&str>,
+        timeout: Duration,
+    ) -> Result<Object> {
+        self.send(method, params, session, timeout)?;
         for _ in 0..self.limits.messages {
             let text = self.receive()?;
             let Ok(Value::Object(mut response)) = serde_json::from_str(&text) else {
@@ -183,7 +213,7 @@ impl Cdp for Connection {
     }
 }
 
-impl Drop for Connection {
+impl<S: Stream> Drop for Connection<S> {
     fn drop(&mut self) {
         self.socket.get_mut().until = Instant::now() + CLOSE_TIMEOUT;
         if self.socket.close(None).is_ok() {
@@ -193,7 +223,7 @@ impl Drop for Connection {
             ) && Instant::now() < self.socket.get_ref().until
             {}
         }
-        let _ = self.socket.get_ref().socket.shutdown(Shutdown::Both);
+        self.socket.get_ref().socket.shut_down();
     }
 }
 

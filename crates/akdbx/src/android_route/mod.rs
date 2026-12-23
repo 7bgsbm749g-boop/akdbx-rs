@@ -40,6 +40,7 @@ mod delivery;
 pub mod devtools;
 mod pins;
 pub(crate) mod process;
+mod services;
 mod sign_in;
 mod webview;
 
@@ -51,6 +52,7 @@ pub use config::{
 pub use delivery::Checks;
 pub use devtools::{Handshake, PageConnection, PageScripts};
 pub use pins::{AndroidPin, AndroidTargets, FocusedApp, Services};
+pub use services::services;
 pub use sign_in::{CodeSource, SignIn, SignInError};
 pub use webview::WEBVIEW_NOT_LINKED;
 

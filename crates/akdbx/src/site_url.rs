@@ -218,7 +218,7 @@ impl fmt::Display for Origin {
 const LONGEST_NAME: usize = 1024;
 
 /// The joiners may stand only where they change how the letters around them look.
-fn joiner_allowed(adapter: &Adapter, label: &[char], place: usize) -> bool {
+pub(crate) fn joiner_allowed(adapter: &Adapter, label: &[char], place: usize) -> bool {
     if place > 0 && adapter.is_virama(label[place - 1]) {
         return true;
     }

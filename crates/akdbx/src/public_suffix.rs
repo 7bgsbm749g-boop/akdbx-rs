@@ -7,7 +7,7 @@ use idna::uts46::{AsciiDenyList, DnsLength, Hyphens, Uts46};
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
-const LIST: &str = include_str!("../assets/public_suffix_assets/public_suffix_list.dat");
+pub(crate) const LIST: &str = include_str!("../assets/public_suffix_assets/public_suffix_list.dat");
 
 pub struct Rules {
     /// Suffixes, also with `*` as a label.
