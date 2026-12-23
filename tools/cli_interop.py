@@ -30,11 +30,14 @@ def shown(value):
     return [shown(item) for item in value] if isinstance(value, (list, tuple)) else value
 
 
+PARSER = cli.parser()
+
+
 def reference(words):
     output, error = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(output), contextlib.redirect_stderr(error):
         try:
-            values = vars(cli.parser().parse_args(words))
+            values = vars(PARSER.parse_args(words))
         except SystemExit as stop:
             return {'status': stop.code or 0, 'output': output.getvalue(), 'error': error.getvalue()}
     return {'values': {key: shown(value) for key, value in values.items()}}
@@ -96,7 +99,7 @@ def main():
     cargo = shutil.which('cargo') or str(Path.home() / '.cargo/bin/cargo')
     subprocess.run([cargo, 'build', '-q', '-p', 'akdbx', '--example', 'cli_args'], cwd=ROOT, check=True)
     chance = random.Random(options.seed)
-    found = list(commands(cli.parser()))
+    found = list(commands(PARSER))
     helps = [[*path, '--help'] for path, _ in found]
     lines = [line(chance, *chance.choice(found)) for _ in range(options.count)]
     failures = 0

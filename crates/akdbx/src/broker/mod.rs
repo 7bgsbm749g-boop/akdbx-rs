@@ -5,6 +5,8 @@
 
 mod dispatch;
 mod search;
+#[cfg(unix)]
+pub mod serve;
 mod session;
 
 use crate::clock::Clock;
