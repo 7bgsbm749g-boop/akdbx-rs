@@ -1,0 +1,20 @@
+"""Rebuild the akdbx Firefox add-on {version} from this archive: python rebuild.py OUT"""
+import hashlib
+import json
+import pathlib
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # This archive's akdbx, not an installed one.
+import akdbx
+from akdbx import extension_host
+
+if extension_host.built_version() != {version!r}:
+    raise SystemExit('this archive builds another version than ' + {version!r})
+files = extension_host.build_files('firefox')
+out = pathlib.Path(sys.argv[1])
+out.mkdir(parents=True)
+for name, data in sorted(files.items()):
+    (out / name).write_bytes(data)
+archive = extension_host.archive_bytes(files)
+out.with_name(out.name + '.xpi').write_bytes(archive)
+print(json.dumps({{'akdbx': akdbx.__file__, 'files': len(files), 'sha256': hashlib.sha256(archive).hexdigest()}}))
