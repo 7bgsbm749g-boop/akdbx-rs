@@ -1,21 +1,23 @@
 //! One request in, one answer out. No answer holds a secret, and no backend error text reaches a caller.
 
+use super::link::UnlockLink;
 use super::{Broker, NOTE};
 use crate::android_route;
 use crate::broker_name::CodenameStore;
 use crate::browser_password::endpoint::endpoint;
 use crate::browser_slots::{self, PinError};
+use crate::devtools_handoff::offered;
 use crate::failure::{Failure, Outcome};
 use crate::fill_approvals;
 use crate::fill_log::{self, Note};
-use crate::json::{Object, Value, has_only, json, refused};
+use crate::json::{Object, Value, json, refused};
 use crate::native_fields::{ACCESSIBILITY_ERROR, FieldError};
 use crate::notifications::{self, StateError};
 use crate::target_error::{self, TargetError};
 use crate::writes::{self, App, Kind, Writes};
 use crate::{
-    browser_password, cards, identities, password_frames, processor_list, reasons, selection, sms, ssh_keys,
-    totp, totp_capture,
+    browser_password, cards, devtools_handoff, identities, password_frames, processor_list, reasons,
+    selection, sms, ssh_keys, totp, totp_capture,
 };
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
@@ -120,6 +122,12 @@ fn pinned(answer: Result<Value, PinError>) -> Value {
 impl Broker {
     pub fn dispatch(&self, request: &Object, ready: Ready) -> Value {
         let action = text(request, "action").unwrap_or("");
+        if request.contains_key(devtools_handoff::FIELD)
+            || request.contains_key(devtools_handoff::HANDLE_FIELD)
+        {
+            // Only the socket takes these fields, with a passed connection, and removes them.
+            return refused("request failed");
+        }
         if fill_log::COMMANDS.contains(&action) {
             return self.fill_log.dispatch(request);
         }
@@ -147,9 +155,13 @@ impl Broker {
 
     /// The requests that need no open vault, then the ones that do.
     fn dispatch_request(&self, action: &str, request: &Object, ready: Ready) -> Value {
+        if let Some(refusal) = devtools_handoff::refusal(action) {
+            return refusal;
+        }
         let id = text(request, "subscription_id");
         match action {
             "ping" => self.ping(),
+            "relay-status" => self.relay_status(),
             "lock" => {
                 if request.len() != 1 {
                     return refused("invalid lock request");
@@ -250,6 +262,7 @@ impl Broker {
                 let _vault = self.lock_vault();
                 totp_capture::capture(self, &request, &connected)
             }
+            "capture-secret" | "deliver-secret" => self.secrets.dispatch(self, &request, &connected),
             "commit-totp" => {
                 let _vault = self.lock_vault();
                 totp_capture::commit(self, &request)
@@ -364,7 +377,7 @@ impl Broker {
             Some(route) if route == "cdp" => {}
             Some(_) => return target_error::failure(false),
         }
-        pinned(self.passwords.pin(&request, None))
+        pinned(self.passwords.pin(&request, offered()))
     }
 
     fn pin_window(&self, request: &Object) -> Value {
@@ -387,7 +400,7 @@ impl Broker {
         if request.remove("route").is_some_and(|route| route != "cdp") {
             return refused(UNAVAILABLE);
         }
-        match self.passwords.frames(&request, None) {
+        match self.passwords.frames(&request, offered()) {
             Ok(answer) => answer,
             Err(PinError::Slot(error)) => refused(error.0),
             Err(PinError::Target(_)) => refused(UNAVAILABLE),
@@ -407,6 +420,24 @@ impl Broker {
         };
         let app = App { package: app.package, signer: app.signer, label: app.label };
         self.writes.stage_app(self, request, app).unwrap_or_else(|error| error.answer(FAILED))
+    }
+
+    fn relay_fields(&self) -> Value {
+        self.relay.get().map_or_else(|| json!({}), |relay| json!({"relay": relay.status()}))
+    }
+
+    /// The state of the relay, and the origin of the running private pages. This never has a private address.
+    fn relay_status(&self) -> Value {
+        let mut answer = json!({"ok": true, "version": crate::VERSION});
+        if let Value::Object(relay) = self.relay_fields() {
+            for (name, value) in relay {
+                answer[name] = value;
+            }
+        }
+        if let Some(origin) = self.link().and_then(UnlockLink::origin) {
+            answer["active_origin"] = json!(origin);
+        }
+        answer
     }
 
     fn ping(&self) -> Value {
@@ -447,6 +478,7 @@ impl Broker {
         add(notifications::write::capabilities());
         add(notifications::pairing::capabilities());
         add(notifications::sms::capabilities());
+        add(self.secrets.capabilities());
         add(Value::Object(self.android.capabilities()));
         add(totp_capture::capabilities());
         add(json!({
@@ -478,6 +510,7 @@ impl Broker {
             "unlock_link_max_failures": UNLOCK_LINK_MAX_FAILURES,
             "locked": self.locked(),
         }));
+        add(self.relay_fields());
         if self.writes.public_base().is_some() {
             // A broker that serves private pages names itself on them.
             add(json!({"broker_name": CodenameStore::of_account().status()}));
@@ -498,7 +531,7 @@ impl Broker {
             self.add_unlock_fields(&mut link);
         }
         add(link);
-        Value::Object(answer)
+        Value::Object(devtools_handoff::restrict(answer))
     }
 }
 
@@ -507,7 +540,7 @@ impl Broker {
 fn codename(request: &Object) -> Value {
     let operation = text(request, "op");
     let known = operation.is_some_and(|operation| ["show", "set", "clear"].contains(&operation));
-    let mut answer = if !has_only(request, &["action", "op", "name"])
+    let mut answer = if !writes::has_keys(request, &["action"], &["op", "name"])
         || !known
         || request.contains_key("name") != (operation == Some("set"))
     {

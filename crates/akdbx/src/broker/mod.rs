@@ -16,6 +16,7 @@ pub mod settings;
 mod sms;
 
 use crate::android_route::AndroidTargets;
+use crate::broker_identity::Identity;
 use crate::browser_password::BrowserPasswords;
 use crate::cards::Cards;
 use crate::clock::Clock;
@@ -33,6 +34,8 @@ use crate::notifications::{
 };
 use crate::persistence::{OpenError, VaultStore};
 use crate::random;
+use crate::relay::RelayClient;
+use crate::secrets_capture::SecretCaptures;
 use crate::site_url::Origin;
 use crate::sms::SmsInbox;
 use crate::ssh_keys::SshKeys;
@@ -142,6 +145,9 @@ pub struct Broker {
     pub identities: Identities,
     pub ssh: SshKeys,
     pub merges: MergeManager,
+    pub secrets: SecretCaptures,
+    /// The client that brings the relay's connections to the private pages.
+    relay: OnceLock<Arc<RelayClient>>,
     /// The sources of lock events, and whether this broker hears them.
     pub lock_events: LockEvents,
     /// The session of an earlier broker is opened in the background: a locked status is not final.
@@ -185,6 +191,14 @@ impl Broker {
 
     pub fn set_restoring(&self, restoring: bool) {
         self.restoring.store(restoring, Ordering::SeqCst);
+    }
+
+    /// The signed origin that the paired browser extensions follow.
+    pub fn set_identity(&self, _identity: Identity) {}
+
+    /// The route of the pins that name none.
+    pub fn default_route(&self) -> &str {
+        "cdp"
     }
 
     /// The digests of the keys of the paired browser extensions.
@@ -306,8 +320,14 @@ impl Broker {
             self.fill_approvals.set_vault(link.quick.vault());
             self.state.lock().unlock_url = Some(link.url());
             self.writes.set_public_base(Some(base));
+            self.merges.set_database(Some(link.database.clone()));
             link
         })
+    }
+
+    /// Report the state of this relay client in the broker's status.
+    pub fn set_relay(&self, client: Arc<RelayClient>) {
+        let _ = self.relay.set(client);
     }
 
     pub fn link(&self) -> Option<&UnlockLink> {

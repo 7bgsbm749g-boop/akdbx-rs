@@ -204,6 +204,14 @@ fn an_approval_names_its_entries_and_needs_the_passkey() {
     *lab.now.lock() += 5.0 * 60.0 + 1.0;
     assert!(lab.fill(3, true).is_err());
 
+    // The minutes and the label can be left out. Other keys cannot be added.
+    let handle = lab.broker.new_handle(lab.entry(4));
+    let token = lab.token(json!({"action": "approve", "handles": [handle]}));
+    let page = approvals.page(&token, "localhost").unwrap();
+    assert_eq!((page.minutes, page.label.as_str()), (DEFAULT_MINUTES, ""));
+    let more = lab.ask(json!({"action": "approve", "handles": [handle], "more": 1}));
+    assert!(more["error"].as_str().unwrap().starts_with("name 1 to "));
+
     // A sign count that goes back approves nothing, and three bad answers end the link.
     let token = ask(4, 60);
     let challenge = |token: &str| approvals.page(token, "localhost").unwrap().challenge;

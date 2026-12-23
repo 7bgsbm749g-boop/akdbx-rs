@@ -68,8 +68,14 @@ pub fn verify_peer(connection: &TcpStream, uid: Option<u32>) -> Result<(), PeerE
 
 #[cfg(target_os = "linux")]
 fn linux(local: u16, remote: u16, uid: u32, deadline: Instant) -> Result<(), PeerError> {
-    let table = std::fs::File::open("/proc/self/net/tcp").map_err(|_| PeerError)?;
-    linux_table(std::io::BufReader::new(table), local, remote, uid, deadline, MAX_TCP_TABLE_BYTES)
+    // The kernel gives the table in parts. When connections open or close between two parts, a row can be missing
+    // or appear twice, so a table without a proof is read again. Each table must hold the whole proof.
+    const READS: usize = 3;
+    let read = |_| {
+        let table = std::fs::File::open("/proc/self/net/tcp").map_err(|_| PeerError)?;
+        linux_table(std::io::BufReader::new(table), local, remote, uid, deadline, MAX_TCP_TABLE_BYTES)
+    };
+    (0..READS).map(read).find(Result::is_ok).unwrap_or(Err(PeerError))
 }
 
 /// Exactly one established row whose own end is the server side, and this user owns it.

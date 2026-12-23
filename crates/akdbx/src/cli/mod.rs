@@ -14,12 +14,15 @@ mod native;
 mod output;
 mod pairing;
 mod passkey;
+pub mod programs;
 mod receipt;
 pub mod relay;
 pub mod request;
 #[cfg(target_os = "linux")]
 mod restart;
 mod secret;
+#[cfg(unix)]
+mod serve;
 mod write;
 
 use crate::args::{Exit, Matches, Value};
@@ -32,9 +35,8 @@ use std::io::Write;
 /// Run one command and give the status of the process.
 pub fn main(words: impl IntoIterator<Item = OsString>) -> i32 {
     let words: Vec<OsString> = words.into_iter().collect();
-    #[cfg(target_os = "macos")]
-    if matches!(words.as_slice(), [word] if word == crate::macos_lock_helper::COMMAND) {
-        return crate::macos_lock_helper::run();
+    if let Some(status) = programs::run(&words) {
+        return status;
     }
     match commands::parser().parse(words) {
         Ok(args) => finish(run(args)),
@@ -68,6 +70,10 @@ fn run(mut args: Matches) -> Step<i32> {
     locate::broker_uid(&mut args)?;
     let origin = locate::unlock_origin(&args);
     let socket = locate::socket(&mut args)?;
+    #[cfg(unix)]
+    if command == "serve" {
+        return serve::run(&args, &origin, &socket);
+    }
     let client = Client {
         socket,
         // A UID outside the system's range matches no account.

@@ -17,6 +17,8 @@ use crate::notifications::{
     CardSaveNotifications, Options, PairingNotifications, SmsNotifications, StateError, StatePaths,
     UnlockNotifications, WriteNotifications,
 };
+use crate::secrets_capture::SecretCaptures;
+use crate::sink_helper;
 use crate::sms::SmsInbox;
 use crate::ssh_keys::SshKeys;
 use crate::target::{self, WindowRoute};
@@ -44,6 +46,8 @@ pub struct Settings {
     pub state_paths: StatePaths,
     pub sms_sources: Option<PathBuf>,
     pub android_devices: Option<PathBuf>,
+    /// Where a saved secret may be delivered.
+    pub sinks: sink_helper::Config,
     /// How windows get their keys. `None` takes the way of this system.
     pub windows: Option<Box<dyn WindowRoute>>,
 }
@@ -62,6 +66,7 @@ impl Default for Settings {
             state_paths: StatePaths::default(),
             sms_sources: None,
             android_devices: None,
+            sinks: sink_helper::Config::default(),
             windows: None,
         }
     }
@@ -176,6 +181,8 @@ impl Broker {
             lock_events: LockEvents::default(),
             restoring: AtomicBool::new(false),
             merges: MergeManager::new(Arc::new(owner.clone())),
+            secrets: SecretCaptures::new(settings.sinks),
+            relay: OnceLock::new(),
             sms,
             link: OnceLock::new(),
             locks: AtomicU64::new(0),
@@ -210,6 +217,15 @@ impl Broker {
         let _vault = self.lock_vault();
         let state = self.writes.state_of(handle).filter(|state| *state != writes::State::Pending);
         publish(state.map_or("expired", |state| state.name()));
+    }
+
+    /// Save the waiting subscriptions and stop their deliveries, each as far as it can.
+    pub fn close_notifications(&self) {
+        let _ = self.unlock_notifications.close();
+        let _ = self.card_save_notifications.close();
+        let _ = self.write_notifications.close();
+        let _ = self.pairing_notifications.close();
+        let _ = self.sms_notifications.close();
     }
 
     /// Send the notices that a restart held back. Call this only when the broker's socket listens. A notice about
