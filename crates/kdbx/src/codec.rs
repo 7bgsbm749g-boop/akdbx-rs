@@ -12,6 +12,7 @@ use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256, Sha512};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{Read, Write};
 use subtle::ConstantTimeEq;
@@ -354,6 +355,49 @@ impl Header {
         };
         Ok((kdf, salt))
     }
+}
+
+/// How a vault is encrypted, without the values that each save replaces. Two vaults with an equal policy have
+/// the same protection, whatever the order or number type of the header items.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct EncryptionPolicy {
+    cipher: Vec<u8>,
+    kdf: BTreeMap<String, Parameter>,
+    stream: Vec<u8>,
+    others: BTreeMap<u8, Vec<u8>>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum Parameter {
+    Number(i128),
+    Bytes(u8, Vec<u8>),
+}
+
+impl Parameter {
+    fn new(kind: u8, data: Vec<u8>) -> Parameter {
+        let number = match (kind, data.as_slice()) {
+            (0x04, &[a, b, c, d, ..]) => Some(u32::from_le_bytes([a, b, c, d]).into()),
+            (0x0C, &[a, b, c, d, ..]) => Some(i32::from_le_bytes([a, b, c, d]).into()),
+            (0x05, value) => value.first_chunk().map(|value| u64::from_le_bytes(*value).into()),
+            (0x0D, value) => value.first_chunk().map(|value| i64::from_le_bytes(*value).into()),
+            (0x08, &[flag, ..]) => Some(i128::from(flag != 0)),
+            _ => None,
+        };
+        number.map_or(Parameter::Bytes(kind, data), Parameter::Number)
+    }
+}
+
+pub(crate) fn policy(content: &Content) -> Result<EncryptionPolicy, Error> {
+    let header = &content.header;
+    let kdf = header.kdf_parameters()?.into_iter().filter(|item| item.1 != "S");
+    let varying = [0, field::CIPHER, field::COMPRESSION, field::MASTER_SEED, field::IV, field::KDF];
+    let stream = content.inner.items.iter().find(|item| item.0 == 1).ok_or(Error::Malformed)?;
+    Ok(EncryptionPolicy {
+        cipher: header.get(field::CIPHER)?.to_vec(),
+        kdf: kdf.map(|(kind, name, data)| (name, Parameter::new(kind, data))).collect(),
+        stream: stream.1.clone(),
+        others: header.items.iter().filter(|item| !varying.contains(&item.0)).cloned().collect(),
+    })
 }
 
 fn variant_dictionary(kdf: Kdf, salt: &[u8]) -> Vec<u8> {
