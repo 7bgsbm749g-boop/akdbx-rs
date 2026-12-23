@@ -59,7 +59,11 @@ impl From<rustix::io::Errno> for SaveError {
 
 impl From<PreservationError> for SaveError {
     fn from(error: PreservationError) -> Self {
-        SaveError::Refused(error.0)
+        if error.expected() {
+            SaveError::Refused(error.0)
+        } else {
+            SaveError::Format(akdbx_kdbx::Error::Malformed)
+        }
     }
 }
 

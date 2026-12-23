@@ -9,7 +9,7 @@ pub mod time;
 mod vault;
 pub mod xml;
 
-pub use codec::{Cipher, Error, Kdf, gunzip, gzip, header_challenge};
+pub use codec::{Cipher, EncryptionPolicy, Error, Kdf, gunzip, gzip, header_challenge};
 pub use vault::{Entry, Group, NewEntry, RESERVED, Vault};
 pub use xml::{Document, NodeId};
 
