@@ -1,12 +1,11 @@
 name: Release
 
-# One release per version for every platform. akdbx is pure Python: the same
-# wheel installs on Linux and Windows, and environment markers select
-# python-xlib or pywin32. A tag publishes only after the same suites that gate
-# pull requests pass on the tagged code. A suite that CI already passed on exactly
-# this code (the pull request head or the push to main) is not run again
-# (tools/release_ci.py). The release also attaches the
-# generic browser extension (one build for every user, fill extension 0.19.0+):
+# One release per version for every platform: one wheel with the built programs
+# for each of them, the source archive, and an npm package with the same wheels.
+# A tag publishes only after the suite that gates pull requests passes on the
+# tagged code. When CI already passed it on exactly this code (the pull request
+# head or the push to main), it is not run again (tools/release_ci.py). The
+# release also attaches the generic browser extension (one build for every user):
 # a Chrome ZIP, an unsigned Firefox ZIP and, when the AMO_JWT_ISSUER and
 # AMO_JWT_SECRET secrets are set, the same Firefox build signed by Mozilla.
 # Mozilla's review can take hours: when it is still running after 20 minutes,
@@ -37,9 +36,6 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       tests: ${{ steps.reuse.outputs.tests }}
-      card-safety: ${{ steps.reuse.outputs.card-safety }}
-      password-fields: ${{ steps.reuse.outputs.password-fields }}
-      private-import: ${{ steps.reuse.outputs.private-import }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -47,9 +43,9 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.12'
       - id: version
-        name: Tag, package and module versions match
+        name: The tag matches the version of the workspace
         env:
           TAG: ${{ github.ref_name }}
         run: |
@@ -58,13 +54,12 @@ jobs:
           tag = os.environ['TAG']
           if not re.fullmatch(r'v\d+\.\d+\.\d+', tag):
               raise SystemExit(f'release tags must look like v1.2.3, not {tag!r}')
-          with open('pyproject.toml', 'rb') as stream:
-              package = tomllib.load(stream)['project']['version']
-          module = re.search(r'^__version__ = "([^"]+)"', open('src/akdbx/__init__.py', encoding='utf-8').read(), re.M)
-          if not module or {package, module.group(1)} != {tag[1:]}:
-              raise SystemExit(f'tag {tag} does not match pyproject {package} and __version__ {module and module.group(1)}')
+          with open('Cargo.toml', 'rb') as stream:
+              version = tomllib.load(stream)['workspace']['package']['version']
+          if version != tag[1:]:
+              raise SystemExit(f'tag {tag} does not match version {version} of Cargo.toml')
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
-              output.write(f'version={package}\n')
+              output.write(f'version={version}\n')
           EOF
       - name: Tagged commit is on main
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
@@ -78,25 +73,20 @@ jobs:
     needs: verify
     if: needs.verify.outputs.tests != 'true'
     uses: ./.github/workflows/tests.yml
-  card-safety:
-    needs: verify
-    if: needs.verify.outputs.card-safety != 'true'
-    uses: ./.github/workflows/card-safety.yml
-  password-fields:
-    needs: verify
-    if: needs.verify.outputs.password-fields != 'true'
-    uses: ./.github/workflows/password-fields.yml
-  private-import:
-    needs: verify
-    if: needs.verify.outputs.private-import != 'true'
-    uses: ./.github/workflows/private-import.yml
-
-  build:
-    name: Build sdist and wheel
-    needs: [verify, tests, card-safety, password-fields, private-import]
+  programs:
+    needs: [verify, tests]
     # Runs after a suite that was skipped because it already passed; never after a failed, cancelled
     # or timed-out one (cancelled() is true only when the whole run is cancelled).
     if: ${{ !cancelled() && needs.verify.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+    uses: ./.github/workflows/programs.yml
+    with:
+      platforms: '["manylinux_2_17_x86_64", "manylinux_2_17_aarch64", "macosx_11_0_arm64", "macosx_11_0_x86_64", "win_amd64"]'
+      artifact: wheel
+
+  build:
+    name: Collect the wheels, the source and the npm package
+    needs: [verify, programs]
+    if: ${{ !cancelled() && needs.programs.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -104,17 +94,21 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
-      - run: python -m pip install build==1.2.2
-      - run: python -m build
-      - name: Exactly one universal wheel and one sdist
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheel-*
+          path: dist
+          merge-multiple: true
+      - name: Source archive
         env:
           VERSION: ${{ needs.verify.outputs.version }}
+        run: git archive --format=tar.gz --prefix="akdbx-$VERSION/" --output "dist/akdbx-$VERSION-source.tar.gz" "$GITHUB_SHA"
+      - name: Exactly five wheels and one source archive
         run: |
-          ls dist
-          test "$(ls dist | wc -l)" -eq 2
-          test -f "dist/akdbx-${VERSION}-py3-none-any.whl"
-          test -f "dist/akdbx-${VERSION}.tar.gz"
+          ls -l dist
+          test "$(find dist -type f | wc -l)" -eq 6
+          test "$(find dist -name '*.whl' | wc -l)" -eq 5
       - name: Checksums
         working-directory: dist
         run: sha256sum akdbx-* > SHA256SUMS && cat SHA256SUMS
@@ -123,7 +117,7 @@ jobs:
           name: dist
           path: dist/
           if-no-files-found: error
-      # The npm package wraps this exact wheel; its launcher installs it with pip at the first run.
+      # The npm package holds these exact wheels; its builder fails when one is missing.
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -131,7 +125,7 @@ jobs:
         env:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
-          python tools/build_npm_package.py "dist/akdbx-${VERSION}-py3-none-any.whl" build/npm
+          python tools/build_npm_package.py dist build/npm
           mkdir npm-dist
           npm pack ./build/npm --pack-destination npm-dist
           test -f "npm-dist/akdbx-${VERSION}.tgz"
@@ -141,8 +135,7 @@ jobs:
           path: npm-dist/
           if-no-files-found: error
 
-      # Keep the unsigned package separate from the Python distribution. The build
-      # process gets no signing key. Only the publication job signs the artifact.
+      # The build process gets no signing key. Only the publication job signs the artifact.
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -161,12 +154,17 @@ jobs:
           if-no-files-found: error
 
   install:
-    name: Install wheel (${{ matrix.os }})
+    name: Install (${{ matrix.platform }})
     needs: [verify, build]
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     strategy:
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-15]
+        include:
+          - {os: ubuntu-24.04, platform: manylinux_2_17_x86_64}
+          - {os: ubuntu-24.04-arm, platform: manylinux_2_17_aarch64}
+          - {os: macos-15, platform: macosx_11_0_arm64}
+          - {os: macos-15-intel, platform: macosx_11_0_x86_64}
+          - {os: windows-latest, platform: win_amd64}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -178,7 +176,7 @@ jobs:
           path: dist
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.12'
       - uses: actions/download-artifact@v4
         with:
           name: npm
@@ -190,7 +188,8 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ needs.verify.outputs.version }}
-        run: tools/check_install.sh "$VERSION" "dist/akdbx-${VERSION}-py3-none-any.whl" "npm-dist/akdbx-${VERSION}.tgz"
+          PLATFORM: ${{ matrix.platform }}
+        run: tools/check_install.sh "$VERSION" "dist/akdbx-${VERSION}-py3-none-${PLATFORM}.whl" "npm-dist/akdbx-${VERSION}.tgz"
 
   extension:
     name: Generic extension archives and Mozilla's signature
@@ -210,17 +209,19 @@ jobs:
           path: dist
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.12'
       - name: Build the extension from the released wheel
         env:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
           python -m venv clean
-          clean/bin/python -m pip install "dist/akdbx-${VERSION}-py3-none-any.whl"
+          clean/bin/python -m pip install --no-index "dist/akdbx-${VERSION}-py3-none-manylinux_2_17_x86_64.whl"
           mkdir ext
           for browser in chrome firefox; do
-            name=$(clean/bin/python -c 'import sys; from akdbx.extension_host import archive_name; print(archive_name(sys.argv[1]))' "$browser")
-            clean/bin/python -m akdbx.cli extension pack --browser "$browser" --output "ext/$name"
+            # The version of the build is in the archive's name, and only the build knows it.
+            clean/bin/akdbx extension pack --browser "$browser" --output packed.zip > packed.json
+            version=$(python -c 'import json; print(json.load(open("packed.json"))["extension_version"])')
+            mv packed.zip "ext/akdbx-extension-$browser-$version.zip"
           done
           ls -l ext
       # The upload is the unsigned Firefox ZIP above, byte for byte, at the build's own version. A re-run
@@ -233,7 +234,7 @@ jobs:
           AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
         run: |
           set +e
-          clean/bin/python -m akdbx.firefox_signing --output ext --timeout 1200 > "$RUNNER_TEMP/sign.json"
+          clean/bin/akdbx firefox-signing-program --output ext --timeout 1200 > "$RUNNER_TEMP/sign.json"
           status=$?
           set -e
           cat "$RUNNER_TEMP/sign.json"
@@ -334,7 +335,8 @@ jobs:
             set -- dist/akdbx-extension-firefox-*.zip; test "$#" -eq 1
             extension=$(basename "$1" .zip); extension=${extension#akdbx-extension-firefox-}
             # The firefox-signature job replaces the paragraph between the markers when Mozilla signs the add-on.
-            printf '\n<!-- akdbx-firefox-signature -->\n**The Mozilla-signed Firefox add-on of this release is not available yet.** Mozilla is still reviewing fill extension %s; `akdbx-extension-firefox-%s.xpi` is added to this release when Mozilla signs it. Until then, keep the signed add-on you have (`akdbx status` shows it as outdated), or load the unsigned Firefox ZIP as a temporary add-on (docs/firefox.md). The wheel, the sdist and the Chrome ZIP are complete, and the npm package follows.\n<!-- /akdbx-firefox-signature -->\n' "$extension" "$extension" >> notes.md
+            # shellcheck disable=SC2016
+            printf '\n<!-- akdbx-firefox-signature -->\n**The Mozilla-signed Firefox add-on of this release is not available yet.** Mozilla is still reviewing fill extension %s; `akdbx-extension-firefox-%s.xpi` is added to this release when Mozilla signs it. Until then, keep the signed add-on you have (`akdbx status` shows it as outdated), or load the unsigned Firefox ZIP as a temporary add-on (docs/firefox.md). The wheels, the source archive and the Chrome ZIP are complete, and the npm package follows.\n<!-- /akdbx-firefox-signature -->\n' "$extension" "$extension" >> notes.md
           elif [ "$SIGNED" != true ]; then
             printf '\n**This release has no Mozilla-signed Firefox add-on** (the AMO API key was not set). Load the unsigned Firefox ZIP as a temporary add-on (docs/firefox.md), or use the signed XPI of an earlier release with the same extension version.\n' >> notes.md
           fi
@@ -359,7 +361,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.12'
       # The wheel comes from this run's build artifact, never from the release: release assets can be replaced
       # by any contents-write token, and this step's code runs with the AMO key.
       - uses: actions/download-artifact@v4
@@ -372,7 +374,7 @@ jobs:
         run: |
           (cd dist && sha256sum --check SHA256SUMS)
           python -m venv clean
-          clean/bin/python -m pip install "dist/akdbx-${VERSION}-py3-none-any.whl"
+          clean/bin/python -m pip install --no-index "dist/akdbx-${VERSION}-py3-none-manylinux_2_17_x86_64.whl"
       - name: Mozilla signs the Firefox build (AMO, unlisted)
         id: late
         env:
@@ -380,7 +382,7 @@ jobs:
           AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
         run: |
           set +e
-          clean/bin/python -m akdbx.firefox_signing --output ext --timeout 19800 > "$RUNNER_TEMP/sign.json"
+          clean/bin/akdbx firefox-signing-program --output ext --timeout 19800 > "$RUNNER_TEMP/sign.json"
           status=$?
           set -e
           cat "$RUNNER_TEMP/sign.json"

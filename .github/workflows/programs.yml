@@ -1,0 +1,90 @@
+name: Programs
+
+# Build the three akdbx programs of each platform and pack them into its wheel.
+# The Tests workflow tests such wheels, and the Release workflow publishes them.
+on:
+  workflow_call:
+    inputs:
+      platforms:
+        description: The wheel platforms, as a JSON list
+        type: string
+        required: true
+      artifact:
+        description: The first part of the artifact names; the platform follows
+        type: string
+        required: true
+      quick:
+        description: Less optimisation, for a wheel that is only tested
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(inputs.platforms) }}
+    runs-on: ${{ startsWith(matrix.platform, 'win') && 'windows-latest' || startsWith(matrix.platform, 'macosx') && 'macos-15' || 'ubuntu-24.04' }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      PLATFORM: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: The Rust target of the platform
+        run: |
+          case "$PLATFORM" in
+            manylinux_2_17_x86_64)  target=x86_64-unknown-linux-gnu ;;
+            manylinux_2_17_aarch64) target=aarch64-unknown-linux-gnu ;;
+            macosx_11_0_arm64)      target=aarch64-apple-darwin ;;
+            macosx_11_0_x86_64)     target=x86_64-apple-darwin ;;
+            win_amd64)              target=x86_64-pc-windows-msvc ;;
+            *) echo "::error::unknown platform $PLATFORM"; exit 1 ;;
+          esac
+          echo "TARGET=$target" >> "$GITHUB_ENV"
+          rustup toolchain install stable --profile minimal --target "$target"
+          rustup default stable
+      # Only test wheels use a cache: a release builds from nothing but its source and the locked crates.
+      - if: inputs.quick
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: programs-${{ matrix.platform }}-${{ hashFiles('Cargo.lock') }}
+      - if: inputs.quick
+        run: |
+          echo CARGO_PROFILE_RELEASE_LTO=off >> "$GITHUB_ENV"
+          echo CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 >> "$GITHUB_ENV"
+      - name: Build against glibc 2.17
+        if: runner.os == 'Linux'
+        run: |
+          python -m pip install cargo-zigbuild==0.25.1 ziglang==0.17.1
+          cargo zigbuild --release --locked --workspace --target "$TARGET.2.17"
+      - name: Build
+        if: runner.os != 'Linux'
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '11.0'
+          # The programs need no Visual C++ runtime on the user's computer.
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release --locked --workspace --target "$TARGET"
+      - name: Pack the wheel
+        run: |
+          python tools/third_party_notices.py "$TARGET" > notices.txt
+          python tools/build_wheel.py "target/$TARGET/release" "$PLATFORM" wheel --notices notices.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}-${{ matrix.platform }}
+          path: wheel/
+          if-no-files-found: error
