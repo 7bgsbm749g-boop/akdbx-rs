@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::protocol::MAX_MESSAGE;
-use crate::sms::{Message, SmsInbox, Wait};
 
 const REFUSED: &str = "extension request refused; page, frame or field not supported";
 const TEXT: &str = "G-482913 is your Google verification code.";
@@ -109,10 +108,7 @@ fn a_vault_with_an_uncertain_save_gives_only_the_state() {
     let lab = Lab::new();
     let (browser, place) = (lab.attach(&[]), login_page());
     let handle = &rows(&lab, &browser, "login", &place).unwrap()[0]["handle"];
-    // The bench changes only the open vault, so the store comes back for this test.
-    let store = Arc::new(crate::persistence::VaultStore::new(&lab.bench.path).unwrap());
-    store.require_recovery();
-    lab.bench.use_store(store);
+    lab.bench.broker.vault().unwrap().store.as_ref().unwrap().require_recovery();
     assert_eq!(rows(&lab, &browser, "login", &place).unwrap_err()["ok"], false);
     let answer = release(&lab, &browser, handle, &place, json!({"roles": ["password"]}));
     assert_eq!(answer["ok"], false);
@@ -190,23 +186,14 @@ fn a_card_is_not_listed_outside_the_rule() {
     }
 }
 
-struct Approving(Mutex<Vec<String>>);
-
-impl Services for Approving {
-    fn approved_processors(&self, _vault: &Vault) -> Vec<String> {
-        self.0.lock().clone()
-    }
-}
-
 #[test]
 fn a_release_checks_the_frame_of_a_card_again() {
     let lab = Lab::cards();
     let browser = lab.attach(&[]);
-    let approved = Arc::new(Approving(Mutex::new(vec!["https://hosted.example.net".to_owned()])));
-    lab.hub().set_services(approved.clone());
+    approve(&lab, "https://hosted.example.net");
     let place = place(3, &[link("TOP", TOP), link("C", "https://hosted.example.net/pay")]);
     let handle = &rows(&lab, &browser, "card", &place).unwrap()[0]["handle"];
-    approved.0.lock().clear();
+    withdraw(&lab);
     assert_eq!(release(&lab, &browser, handle, &place, json!({"roles": ["cc-number"]})), refused());
 }
 
@@ -288,50 +275,27 @@ fn a_request_of_a_wrong_shape_is_refused() {
 
 // ----- texted codes -----
 
-struct Texts(SmsInbox);
-
-impl Services for Texts {
-    fn texts(&self) -> Vec<Value> {
-        let receipt = self.0.wait_receipt(&Wait::default(), &|| true).unwrap();
-        receipt["messages"].as_array().unwrap().clone()
-    }
-
-    fn take_text(&self, id: &str) -> Option<HeldText> {
-        let message = self.0.take(id).ok()?;
-        Some(HeldText { code: message.code.clone(), message: Box::new(message) })
-    }
-
-    fn restore_text(&self, text: HeldText) {
-        if let Ok(message) = text.message.downcast::<Message>() {
-            self.0.restore(*message);
-        }
-    }
-}
-
 struct Phone {
     lab: Lab,
-    texts: Arc<Texts>,
     token: String,
 }
 
 impl Phone {
     fn new() -> Phone {
         let lab = Lab::new();
-        let broker = &lab.bench.broker;
-        let inbox = SmsInbox::open(None, broker.clock.clone(), broker.wall_clock.clone()).unwrap();
-        let token = inbox.add_source("iphone", "shortcut", false).unwrap().to_string();
-        let texts = Arc::new(Texts(inbox));
-        lab.hub().set_services(texts.clone());
-        Phone { lab, texts, token }
+        let token = lab.bench.broker.sms.add_source("iphone", "shortcut", false).unwrap().to_string();
+        Phone { lab, token }
     }
 
     fn receive(&self) -> Vec<String> {
-        self.texts.0.receive(&self.token, "Google", TEXT);
+        self.lab.bench.broker.sms.receive(&self.token, "Google", TEXT);
         self.inbox()
     }
 
     fn inbox(&self) -> Vec<String> {
-        self.texts.texts().iter().map(|text| text["id"].as_str().unwrap().to_owned()).collect()
+        let answer = self.lab.bench.ask(json!({"action": "sms-wait", "sms_protocol": 1}));
+        let texts = answer["messages"].as_array().unwrap();
+        texts.iter().map(|text| text["id"].as_str().unwrap().to_owned()).collect()
     }
 
     fn rows(&self, browser: &Browser) -> Vec<Value> {
@@ -410,7 +374,7 @@ fn a_text_that_is_gone_is_not_released_and_a_lock_ends_every_restore() {
     let browser = phone.lab.attach(&[]);
     let kept = phone.receive();
     let handle = &phone.rows(&browser)[0]["handle"];
-    assert!(phone.texts.0.take(&kept[0]).is_ok());
+    assert!(phone.lab.bench.broker.sms.take(&kept[0]).is_ok());
     let gone = json!({"ok": false, "error": "text expired or already used; open akdbx again"});
     assert_eq!(phone.release(&browser, handle), gone);
     // The same text again counts as a repeat for a short time.

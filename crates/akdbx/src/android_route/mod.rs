@@ -266,6 +266,16 @@ pub enum Site {
     App { package: String, signer: String },
 }
 
+impl Site {
+    /// The web origin, unless the pin is for an app.
+    pub fn origin(&self) -> Option<&Origin> {
+        match self {
+            Site::Web(origin) => Some(origin),
+            Site::App { .. } => None,
+        }
+    }
+}
+
 impl fmt::Display for Site {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

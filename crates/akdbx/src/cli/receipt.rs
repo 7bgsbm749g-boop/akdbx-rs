@@ -69,6 +69,34 @@ pub fn link_path(response: &Object, name: &str) -> Option<String> {
     Some(crate::site_url::UrlParts::parse(response.string(name)?).ok()?.path)
 }
 
+/// The parts that every answer about a one-shot subscription has: its identifier, state and attempts.
+pub fn is_subscription(response: &Object) -> bool {
+    const STATES: [&str; 7] =
+        ["subscribed", "pending", "sending", "delivered", "failed", "cancelled", "expired"];
+    response.string("subscription_id").is_some_and(|id| is_hex(id, 32))
+        && response.string("state").is_some_and(|state| STATES.contains(&state))
+        && response.number("attempts").is_some_and(|attempts| (0..=3).contains(&attempts))
+}
+
+/// A refusal with only one of these texts.
+pub fn is_known_refusal(response: &Object, errors: &[&str]) -> bool {
+    response.is_false("ok")
+        && json::has_only(response, &["ok", "error"])
+        && response.string("error").is_some_and(|error| errors.contains(&error))
+}
+
+/// A refusal with a text of at most `limit` characters. Only a locked vault adds its private link.
+pub fn is_short_refusal(response: &Object, limit: usize) -> bool {
+    let error = response.string("error");
+    let allowed: &[&str] = match error {
+        Some("vault locked") => &["ok", "error", "unlock_url", "unlock_blocked"],
+        _ => &["ok", "error"],
+    };
+    response.is_false("ok")
+        && error.is_some_and(|error| error.chars().count() <= limit)
+        && has_at_most(response, allowed)
+}
+
 /// Only these fields.
 pub fn has_at_most(response: &Object, names: &[&str]) -> bool {
     response.keys().all(|name| names.contains(&name.as_str()))

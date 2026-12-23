@@ -85,7 +85,7 @@ impl Broker {
 
     /// Run one use of a credential that does not come as a request on the socket. The operation has the vault lock.
     /// Without `activity` it does not restart the idle timer.
-    pub fn use_vault<E>(
+    pub fn answer_with_vault<E>(
         &self,
         activity: bool,
         operation: impl FnOnce() -> Result<Value, E>,
@@ -102,6 +102,16 @@ impl Broker {
             },
             || Ok(self.locked_answer()),
         )
+    }
+
+    /// Run an operation that needs the usable vault, for a client that does not send requests. `None` when the
+    /// vault is locked or a save has an unknown result. Without `activity` it does not restart the idle timer.
+    pub fn use_vault<T>(&self, activity: bool, operation: impl FnOnce() -> Option<T>) -> Option<T> {
+        let run = || {
+            let _vault = self.lock_vault();
+            if self.recovery_required() { None } else { operation() }
+        };
+        self.session.run(activity, Option::is_some, run, || None)
     }
 
     /// Let the admitted work end, then drop the vault and everything that it authorized.
@@ -151,6 +161,8 @@ impl Broker {
             (captured, std::mem::take(&mut state.handles))
         };
         drop(handles);
+        self.ssh.clear();
+        self.sms.clear();
         if let Some(link) = link {
             // A security key setup belongs to the unlock that made its page.
             link.quick.end_setups();
@@ -177,7 +189,7 @@ mod tests {
 
     fn open() -> OpenVault {
         let vault = Vault::create(Some("p"), None, Cipher::Aes256, Kdf::Aes { rounds: 1 }, 4).unwrap();
-        OpenVault { vault, store: None }
+        OpenVault { vault: vault.into(), store: None }
     }
 
     #[test]

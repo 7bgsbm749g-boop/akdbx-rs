@@ -22,34 +22,44 @@ pub fn private_folder() -> (TempDir, PathBuf) {
     (folder, path)
 }
 
+/// The master password of a synthetic vault.
+pub const MASTER: &str = "master";
+
 /// A broker on a synthetic vault file with the group `Web`, whose clocks move only on request.
 pub struct Bench {
     pub broker: Arc<Broker>,
     pub path: PathBuf,
-    times: Arc<Mutex<(f64, f64)>>,
+    pub times: Arc<Mutex<(f64, f64)>>,
     _folder: TempDir,
 }
 
 impl Bench {
     pub fn new() -> Bench {
+        Bench::with(|vault| {
+            let root = vault.root_group().expect("a root group");
+            let web = vault.add_group(root, "Web");
+            let site = NewEntry { title: "Site", username: "ann", password: "old", ..Default::default() };
+            vault.add_entry(web, site);
+        })
+    }
+
+    /// A broker on a vault that `fill` completes.
+    pub fn with(fill: impl FnOnce(&mut Vault)) -> Bench {
         const KDF: Kdf = Kdf::Aes { rounds: 1 };
         let (folder, path) = private_folder();
         let path = path.join("vault.kdbx");
-        let mut vault = Vault::create(Some("master"), None, Cipher::Aes256, KDF, 4).expect("a vault");
-        let root = vault.root_group().expect("a root group");
-        let web = vault.add_group(root, "Web");
-        let site = NewEntry { title: "Site", username: "ann", password: "old", ..Default::default() };
-        vault.add_entry(web, site);
+        let mut vault = Vault::create(Some(MASTER), None, Cipher::Aes256, KDF, 4).expect("a vault");
+        fill(&mut vault);
         std::fs::write(&path, vault.save(false).expect("its bytes")).expect("a file");
         #[cfg(unix)]
         std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))
             .expect("private");
         let store = VaultStore::new(&path).expect("a store");
-        let vault = store.open(Some("master"), None, None).expect("the vault");
+        let vault = store.open(Some(MASTER), None, None).expect("the vault");
         let times = Arc::new(Mutex::new((1000.0, crate::clock::wall().floor() + 100.0)));
         let (first, second) = (times.clone(), times.clone());
         let broker = Broker::new(
-            Some(OpenVault { vault, store: Some(Arc::new(store)) }),
+            Some(OpenVault { vault: vault.into(), store: Some(Arc::new(store)) }),
             3600,
             Clock::new(move || first.lock().0),
             Clock::new(move || second.lock().1),
@@ -75,7 +85,7 @@ impl Bench {
 
     /// The vault as the file has it now.
     pub fn saved(&self) -> Vault {
-        Vault::open(&self.bytes(), Some("master"), None).expect("the saved vault")
+        Vault::open(&self.bytes(), Some(MASTER), None).expect("the saved vault")
     }
 
     pub fn bytes(&self) -> Vec<u8> {
@@ -93,7 +103,7 @@ impl Bench {
 
     /// Change only the open vault.
     pub fn change_open(&self, change: impl FnOnce(&mut Vault)) {
-        let mut vault = self.broker.vault().expect("an open vault").vault.clone();
+        let mut vault = self.broker.vault().expect("an open vault").vault.as_ref().clone();
         change(&mut vault);
         self.broker.replace_vault(vault);
     }

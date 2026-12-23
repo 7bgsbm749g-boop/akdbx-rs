@@ -157,7 +157,7 @@ pub struct Routes<C: FieldTargets>(pub Arc<RoutedTargets<C>>);
 
 impl<C: FieldTargets + 'static> cards::Targets for Routes<C> {
     fn pin(&self, broker: &Broker, request: &Object) -> Result<Value, cards::PinRefusal> {
-        let approved = || self.0.hub.approved_processors(broker);
+        let approved = || broker.approved_processors();
         let context = PinContext { approved: &approved, passed: None };
         self.0.pin(request, context).map_err(|error| match error {
             PinError::Slot(error) => cards::PinRefusal::Slot(error.0),
@@ -188,7 +188,7 @@ impl<C: FieldTargets> cards::Pin for Taken<C> {
         let Some(pin) = self.pin.take() else {
             return cards::failure(self.targets.kind().name(), false);
         };
-        let approved = || self.targets.hub.approved_processors(broker);
+        let approved = || broker.approved_processors();
         let fill = Fill {
             value: delivery.value,
             field: delivery.field,

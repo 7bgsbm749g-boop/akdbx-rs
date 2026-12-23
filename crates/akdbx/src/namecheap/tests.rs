@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::io::{self, Cursor, Read, Write};
+use std::sync::Arc;
 
 use akdbx_kdbx::{Cipher, Kdf, NewEntry, Vault};
 
@@ -35,7 +36,7 @@ fn object(value: Value) -> Object {
 }
 
 /// A broker with one login, and the request for its number of domains.
-fn login(url: &str, change: impl FnOnce(&mut Vault, akdbx_kdbx::Entry)) -> (Broker, Object) {
+fn login(url: &str, change: impl FnOnce(&mut Vault, akdbx_kdbx::Entry)) -> (Arc<Broker>, Object) {
     let mut vault =
         Vault::create(Some("master"), None, Cipher::Aes256, Kdf::Aes { rounds: 1 }, 4).expect("a vault");
     let root = vault.root_group().expect("a root group");
@@ -52,7 +53,12 @@ fn login(url: &str, change: impl FnOnce(&mut Vault, akdbx_kdbx::Entry)) -> (Brok
     entry.set_field(&mut vault, OWNER, USER, Some(true));
     entry.set_field(&mut vault, CAPTURED_FIELDS, FIELD, Some(false));
     change(&mut vault, entry);
-    let broker = Broker::new(Some(OpenVault { vault, store: None }), 0, Clock::monotonic(), Clock::wall());
+    let broker = Broker::new(
+        Some(OpenVault { vault: vault.into(), store: None }),
+        0,
+        Clock::monotonic(),
+        Clock::wall(),
+    );
     let open = broker.vault().expect("the open vault");
     let handle = broker.new_handle(EntryRef { open, entry });
     let request = json!({"action": "namecheap-domains", "handle": handle, "client_ip": IP});
@@ -103,7 +109,7 @@ fn a_login_gets_its_number_of_domains_once() {
 fn a_wrong_login_or_request_sends_nothing() {
     let nothing = |_: &mut Vault, _: akdbx_kdbx::Entry| {};
     let same = |_: &mut Object| {};
-    let check = |(broker, mut request): (Broker, Object), change: &dyn Fn(&mut Object), ready: bool| {
+    let check = |(broker, mut request): (Arc<Broker>, Object), change: &dyn Fn(&mut Object), ready: bool| {
         change(&mut request);
         let called = Cell::new(false);
         let call = |_: ClientConfig, _: &str| {

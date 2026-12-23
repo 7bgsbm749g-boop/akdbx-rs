@@ -198,7 +198,7 @@ impl VaultStore {
     }
 
     /// A store for a path as given: a symbolic link in it refuses later.
-    fn exact(path: PathBuf) -> VaultStore {
+    pub fn exact(path: PathBuf) -> VaultStore {
         VaultStore { path, state: Mutex::default() }
     }
 
@@ -215,7 +215,10 @@ impl VaultStore {
     }
 
     fn file_name(&self) -> &std::ffi::OsStr {
-        self.path.file_name().unwrap_or_default()
+        match self.path.components().next_back() {
+            Some(part @ (Component::Normal(_) | Component::ParentDir)) => part.as_os_str(),
+            _ => std::ffi::OsStr::new(""),
+        }
     }
 
     /// `.NAME` and a suffix: every file that akdbx keeps beside the vault.
@@ -226,7 +229,8 @@ impl VaultStore {
         name
     }
 
-    fn write_name(&self, kind: &str, token: &str) -> OsString {
+    /// The name of a file that belongs to one save or merge.
+    pub fn write_name(&self, kind: &str, token: &str) -> OsString {
         self.beside(&format!(".akdbx-{kind}-{token}"))
     }
 
@@ -263,8 +267,10 @@ impl VaultStore {
     pub fn directory(&self, writing: bool) -> Result<OwnedFd> {
         let mut fd = open("/", FOLDER_FLAGS, Mode::empty())?;
         for part in self.path.parent().into_iter().flat_map(Path::components) {
-            let Component::Normal(part) = part else { continue };
-            fd = openat(&fd, part, FOLDER_FLAGS, Mode::empty())?;
+            if !matches!(part, Component::Normal(_) | Component::ParentDir) {
+                continue;
+            }
+            fd = openat(&fd, part.as_os_str(), FOLDER_FLAGS, Mode::empty())?;
             let info = fstat(&fd)?;
             check_acl(fd.as_fd())?;
             let sticky = info.st_uid == 0 && info.st_mode as u32 & 0o1000 != 0;

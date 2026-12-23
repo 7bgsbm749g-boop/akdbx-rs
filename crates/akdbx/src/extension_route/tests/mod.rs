@@ -16,6 +16,7 @@ use crate::entries::{CARD, IDENTITY};
 use crate::field_targets::{FieldPin, FieldTargets, Fill, PinContext};
 use crate::identities::property_key;
 use crate::json::{Object, Value, json};
+use crate::processor_list;
 use crate::protocol::ProtocolError;
 use crate::quick_unlock::{b64u, unb64u};
 use crate::random;
@@ -493,6 +494,21 @@ fn identity(vault: &mut Vault, title: &str, values: &[(&str, &str)]) {
     for (field, value) in values {
         entry.set_field(vault, &property_key(field), value, Some(true));
     }
+}
+
+/// Put a processor on the user's own list in the vault.
+fn approve(lab: &Lab, origin: &str) {
+    lab.add(|vault| {
+        processor_list::append_origin(vault, origin, "shop.example.com", "2026-01-01T00:00:00Z").unwrap();
+    });
+}
+
+fn withdraw(lab: &Lab) {
+    lab.add(|vault| {
+        let entry = processor_list::list_entry(vault).unwrap();
+        entry.set_field(vault, "Notes", "", None);
+    });
+    assert!(lab.bench.broker.approved_processors().is_empty());
 }
 
 /// The version before the fourth part, with another build.

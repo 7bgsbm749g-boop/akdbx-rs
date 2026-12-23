@@ -1,9 +1,10 @@
 //! An open vault: its groups, entries, fields, history and attachments.
 
-use crate::codec::{self, Cipher, Content, Error, Header, Inner, Kdf};
+use crate::codec::{self, Cipher, Content, EncryptionPolicy, Error, Header, Inner, Kdf};
 use crate::xml::{Document, NodeId};
 use crate::{decode64_lenient, encode64, time};
 use chrono::{DateTime, Utc};
+use sha2::{Digest, Sha256};
 use std::fmt;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -143,6 +144,16 @@ impl Vault {
         codec::challenge(&self.content.header)
     }
 
+    /// The protection of a KDBX 4 vault, for a comparison with another one.
+    pub fn encryption_policy(&self) -> Result<EncryptionPolicy, Error> {
+        codec::policy(&self.content)
+    }
+
+    /// The hash of the outer header, which the XML of a KDBX 3 vault repeats.
+    pub fn header_hash(&self) -> [u8; 32] {
+        Sha256::digest(self.content.header.build()).into()
+    }
+
     pub fn doc(&self) -> &Document {
         &self.content.document
     }
@@ -279,9 +290,24 @@ impl Vault {
         self.content.inner.binaries.iter().map(|data| &data[1..])
     }
 
+    /// True for an attachment of a KDBX 4 vault that a program keeps protected in its memory.
+    pub fn is_protected_binary(&self, number: usize) -> bool {
+        self.content
+            .inner
+            .binaries
+            .get(number)
+            .and_then(|data| data.first())
+            .is_some_and(|flag| flag & 1 == 1)
+    }
+
     /// Add a protected attachment to a KDBX 4 vault and return its number.
     pub fn push_inner_binary(&mut self, data: &[u8]) -> usize {
-        self.content.inner.binaries.push([&[1], data].concat());
+        self.push_inner_binary_with(data, true)
+    }
+
+    /// Add an attachment to a KDBX 4 vault, with or without the flag that asks to protect it in memory.
+    pub fn push_inner_binary_with(&mut self, data: &[u8], protected: bool) -> usize {
+        self.content.inner.binaries.push([&[u8::from(protected)], data].concat());
         self.content.inner.binaries.len() - 1
     }
 

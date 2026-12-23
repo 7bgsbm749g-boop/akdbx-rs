@@ -412,14 +412,6 @@ fn a_box_of_a_phone_number_gets_only_the_last_digits() {
     assert_eq!(browser.model().filled, [json!({"value": "0128"})]);
 }
 
-struct Approving(Arc<Mutex<Vec<String>>>);
-
-impl Services for Approving {
-    fn approved_processors(&self, _vault: &Vault) -> Vec<String> {
-        self.0.lock().clone()
-    }
-}
-
 #[test]
 fn an_address_goes_to_a_processor_only_when_the_request_says_so() {
     let lab = with_identity(&[("given-name", "Synthetic"), ("tel", "+1 (555) 010-0128")]);
@@ -455,11 +447,10 @@ fn an_address_goes_to_a_processor_only_when_the_request_says_so() {
     browser.model().owner_origin = None;
 
     // The user can take an approval back between the pin and the fill.
-    let approved = Arc::new(Mutex::new(vec![APPROVED.to_owned()]));
-    lab.hub().set_services(Arc::new(Approving(approved.clone())));
+    approve(&lab, APPROVED);
     let target = pin(&lab, &browser, Identity, "CUSTOM", address(&custom));
     assert_eq!(target["ok"], true);
-    approved.lock().clear();
+    withdraw(&lab);
     assert!(!fills(&target));
     assert_eq!(browser.model().filled, vec![json!({"value": "Synthetic"}); 2]);
 }
@@ -604,4 +595,81 @@ fn a_refusal_names_only_a_known_check() {
         assert_eq!(pin(&lab, &browser, Card, "TOP", json!({})), refused(Card), "{other}");
     }
     assert!(!browser.holds(&lab));
+}
+
+const TEXT: &str = "G-482913 is your Google verification code.";
+
+fn code_target(lab: &Lab, browser: &Browser, field: &str) -> Value {
+    lab.bench.ask(json!({"action": "pin-code-target", "sms_protocol": 1, "page_id": browser.page(5),
+                         "frame_id": "TOP", "top_url": TOP, "frame_url": TOP, "selector": "#otp",
+                         "field": field, "route": "extension"}))
+}
+
+#[test]
+fn a_text_stays_in_the_inbox_until_a_fill_has_started() {
+    let lab = with_identity(&[("given-name", "Synthetic")]);
+    let browser = lab.attach(&checkout(&[]));
+    let sms = &lab.bench.broker.sms;
+    let token = sms.add_source("iphone", "shortcut", false).unwrap();
+    let inbox = || {
+        let answer = lab.bench.ask(json!({"action": "sms-wait", "sms_protocol": 1}));
+        answer["messages"].as_array().unwrap().iter().map(|text| text["id"].clone()).collect::<Vec<_>>()
+    };
+    let send = |target: &Value, message: &Value| {
+        lab.bench.ask(json!({"action": "fill-sms-code", "sms_protocol": 1, "message": message,
+                             "target": target["target"], "target_protocol": 1}))
+    };
+    sms.receive(&token, "Google", TEXT);
+    let kept = inbox();
+    let identity = pin(&lab, &browser, Identity, "TOP", json!({}));
+    let webhook = code_target(&lab, &browser, "webhook-url");
+    for target in [identity, webhook] {
+        assert_eq!(send(&target, &kept[0]), refused(Code));
+        assert!(!browser.holds(&lab) && inbox() == kept);
+    }
+    let late = code_target(&lab, &browser, "one-time-code");
+    lab.bench.wait(TTL);
+    assert_eq!(send(&late, &kept[0]), refused(Code));
+    for (state, started) in [("refused", false), ("uncertain", true)] {
+        browser.model().fill_state = Some(state);
+        let target = code_target(&lab, &browser, "one-time-code");
+        assert_eq!(send(&target, &kept[0]), cards::failure("code", started));
+        assert_eq!(inbox().is_empty(), started);
+    }
+    browser.model().fill_state = None;
+    lab.bench.wait(crate::sms::DUPLICATE_WINDOW);
+    sms.receive(&token, "Google", TEXT);
+    let (message, target) = (inbox().remove(0), code_target(&lab, &browser, "one-time-code"));
+    assert_eq!(target, field_pinned(Code, "one-time-code", &target));
+    assert_eq!(send(&target, &message), receipt(Code, "one-time-code"));
+    assert_eq!(browser.model().filled, [json!({"value": "482913"})]);
+    let again = json!({"ok": false, "error": "unknown or expired SMS message"});
+    assert_eq!(send(&target, &message), again);
+}
+
+#[test]
+fn the_address_of_a_webhook_goes_only_into_its_own_field() {
+    let lab = Lab::empty();
+    let browser = lab.attach(&checkout(&[]));
+    let add = |name: &str, target: &Value| {
+        lab.bench.ask(json!({"action": "sms-add-source", "sms_protocol": 1, "name": name, "kind": "twilio",
+                             "target": target["target"], "target_protocol": 1}))
+    };
+    let target = code_target(&lab, &browser, "webhook-url");
+    let mut expected = json!({"ok": true, "name": "twilio-us", "kind": "twilio"});
+    expected = with(expected, receipt(Code, "webhook-url"));
+    assert_eq!(add("twilio-us", &target), expected);
+    let filled = browser.model().filled.pop().unwrap();
+    let token = filled["value"].as_str().unwrap().strip_prefix("https://node.example:9443/sms/in/").unwrap();
+    assert_eq!(lab.bench.broker.sms.source_for(token).unwrap().name, "twilio-us");
+    let log = lab.bench.ask(json!({"action": "fill-log"}));
+    let line = &log["lines"][0];
+    assert_eq!(
+        [&line["action"], &line["outcome"], &line["mode"], &line["route"]],
+        ["sms-add-source", "filled", "webhook-url", DELIVERY]
+    );
+    assert!(!log.to_string().contains(token));
+    let target = code_target(&lab, &browser, "one-time-code");
+    assert_eq!(add("other", &target)["ok"], false);
+    assert!(browser.model().filled.is_empty() && !browser.holds(&lab));
 }

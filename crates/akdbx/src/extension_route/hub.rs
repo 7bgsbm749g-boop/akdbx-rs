@@ -12,7 +12,7 @@ use crate::clock::Clock;
 use crate::json::{Object, Value, has_only, json, refused};
 use crate::quick_unlock::b64u;
 use indexmap::IndexMap;
-use parking_lot::{Mutex, RwLock};
+use parking_lot::Mutex;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::Duration;
@@ -66,31 +66,11 @@ pub struct ExtensionHub {
     pub(super) state: Mutex<State>,
     /// Orders an approval or a paired connection against a subscription to pairings, so neither misses the other.
     pub(super) paired: Mutex<()>,
-    services: RwLock<Arc<dyn Services>>,
 }
 
 impl ExtensionHub {
     pub fn new(clock: Clock, default_route: FillRoute) -> Self {
-        ExtensionHub {
-            default_route,
-            clock,
-            state: Mutex::default(),
-            paired: Mutex::new(()),
-            services: RwLock::new(Arc::new(NoServices)),
-        }
-    }
-
-    pub fn set_services(&self, services: Arc<dyn Services>) {
-        *self.services.write() = services;
-    }
-
-    pub(super) fn services(&self) -> Arc<dyn Services> {
-        self.services.read().clone()
-    }
-
-    /// The user's own processor origins. None while the vault is locked.
-    pub fn approved_processors(&self, broker: &Broker) -> Vec<String> {
-        broker.vault().map_or_else(Vec::new, |open| self.services().approved_processors(&open.vault))
+        ExtensionHub { default_route, clock, state: Mutex::default(), paired: Mutex::new(()) }
     }
 
     /// Use a new signed origin statement, and send it to every attached extension.

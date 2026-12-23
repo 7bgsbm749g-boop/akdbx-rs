@@ -1,12 +1,14 @@
 //! The commands that send one request about the vault, a pin or a fill.
 
+use super::capture;
 use super::files::read_webhook_url;
 use super::lifetime;
 use super::output::{Step, answer, refuse, stop, warn};
 use super::receipt::{Fields, has_at_most, is_hex, is_metadata, link_path};
-use super::request::{Call, RequestError, Requests};
+use super::request::{Call, Failed, RequestError, Requests};
 use crate::args::Matches;
 use crate::browser_password::DELIVERY as PASSWORD_DELIVERY;
+use crate::field_pin::READ_DELIVERY;
 use crate::json::{Object, Value, has_only, json};
 use crate::native_fields::DELIVERY as NATIVE_DELIVERY;
 use crate::target_error::DELIVERY as WINDOW_DELIVERY;
@@ -40,25 +42,6 @@ struct Command<'a> {
     sent: Cell<bool>,
 }
 
-/// Why a command did not get an answer.
-enum Failed {
-    /// The message is printed.
-    Stop(super::output::Stop),
-    Request(RequestError),
-}
-
-impl From<super::output::Stop> for Failed {
-    fn from(stop: super::output::Stop) -> Self {
-        Failed::Stop(stop)
-    }
-}
-
-impl From<RequestError> for Failed {
-    fn from(error: RequestError) -> Self {
-        Failed::Request(error)
-    }
-}
-
 pub fn run(args: &Matches, broker: &dyn Requests) -> Step<i32> {
     let name = args.word("command");
     let command = Command { name, args, broker, capabilities: OnceCell::new(), sent: Cell::new(false) };
@@ -77,6 +60,11 @@ pub fn run(args: &Matches, broker: &dyn Requests) -> Step<i32> {
 
 fn text(value: Option<&str>) -> Value {
     value.map_or(Value::Null, Value::from)
+}
+
+/// The data that names an entry, from the options of a command.
+pub fn metadata(args: &Matches) -> Value {
+    METADATA.iter().map(|name| ((*name).to_owned(), text(args.text(name)))).collect::<Object>().into()
 }
 
 fn object(value: Value) -> Object {
@@ -365,9 +353,7 @@ impl Command<'_> {
         let args = self.args;
         let mut save = Object::new();
         if !self.blank_entry() {
-            let metadata: Object =
-                METADATA.iter().map(|name| ((*name).to_owned(), text(args.text(name)))).collect();
-            save.insert("metadata".into(), metadata.into());
+            save.insert("metadata".into(), metadata(args));
         }
         if self.is(&["update-password", "generate-password", "setup-totp"]) {
             save.insert("handle".into(), args.word("handle").into());
@@ -667,7 +653,7 @@ impl Command<'_> {
         }
         if args.word("mode") == "read" {
             if lacks("secret_capture_protocol")
-                || broker.string("secret_capture_delivery") != Some("chromium-dom-read-v1")
+                || broker.string("secret_capture_delivery") != Some(READ_DELIVERY)
             {
                 refuse(
                     "broker lacks secret capture protocol 1; require broker 0.20.0 or newer; target request not \
@@ -1224,18 +1210,18 @@ fn add_all(payload: &mut Object, fields: Value) {
     payload.extend(object(fields));
 }
 
-fn is_integer(broker: &Object, name: &str) -> bool {
+pub fn is_integer(broker: &Object, name: &str) -> bool {
     broker.get(name).is_some_and(|value| value.is_i64() || value.is_u64())
 }
 
 /// The broker runs in its own account. Only such a broker names one of these.
-fn own_account(broker: &Object) -> bool {
+pub fn own_account(broker: &Object) -> bool {
     is_integer(broker, "cdp_handoff_protocol") || broker.is_true("broker_own_account")
 }
 
 fn reads_in_extension(broker: &Object) -> bool {
     broker.number("extension_capture_protocol") == Some(1)
-        && broker.string("extension_capture_delivery") == Some("extension-dom-read-v1")
+        && broker.string("extension_capture_delivery") == Some(capture::EXTENSION_DELIVERY)
 }
 
 fn fills_native_fields(broker: &Object) -> bool {

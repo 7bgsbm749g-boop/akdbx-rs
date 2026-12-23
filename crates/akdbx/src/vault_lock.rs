@@ -71,6 +71,11 @@ impl VaultSession {
         self.session.lock()
     }
 
+    /// Whether a lock waits for the running operations to end.
+    pub fn is_closing(&self) -> bool {
+        self.session.lock().closing
+    }
+
     pub fn notify(&self) {
         self.changed.notify_all();
     }

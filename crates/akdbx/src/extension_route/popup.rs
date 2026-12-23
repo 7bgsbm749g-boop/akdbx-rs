@@ -17,6 +17,7 @@ use crate::identities;
 use crate::json::{self, Object, SecretObject, Value, has_only, json, refused};
 use crate::passkey_window;
 use crate::random;
+use crate::sms;
 use crate::text::is_control;
 use crate::totp;
 use crate::versions::live_entries;
@@ -63,7 +64,7 @@ pub(super) struct Selection {
 
 /// A texted code that a release took from the inbox.
 pub(super) struct Restore {
-    text: HeldText,
+    text: sms::Message,
     channel: String,
     expires: f64,
 }
@@ -106,15 +107,15 @@ impl ExtensionHub {
         };
         match op {
             // The page's call for a pin that an agent armed.
-            "passkey" => broker.use_vault(true, || broker.passkeys.answer(broker, channel, message)),
+            "passkey" => broker.answer_with_vault(true, || broker.passkeys.answer(broker, channel, message)),
             // The browser used up such a pin and failed before the broker could answer.
             "passkey-note" => broker.passkeys.note(broker, channel, message),
             "passkey-offer" | "passkey-window-details" | "passkey-window-wait" | "passkey-decide" => {
                 passkey_window_request(broker, channel, op, message)
             }
-            "match" => broker.use_vault(true, || self.list(broker, channel, message)),
-            "release" => broker.use_vault(true, || self.release(broker, channel, message)),
-            "restore" => broker.use_vault(true, || self.restore(channel, message)),
+            "match" => broker.answer_with_vault(true, || self.list(broker, channel, message)),
+            "release" => broker.answer_with_vault(true, || self.release(broker, channel, message)),
+            "restore" => broker.answer_with_vault(true, || self.restore(broker, channel, message)),
             _ => Err(REFUSED),
         }
     }
@@ -141,7 +142,7 @@ impl ExtensionHub {
                     require(facts.chain.depth() == 1 && channel.supports(POPUP_TOTP))?;
                     let mut rows = login_rows(&open, &facts, true)?;
                     if channel.supports(POPUP_SMS) {
-                        rows.extend(self.text_rows());
+                        rows.extend(text_rows(broker));
                     }
                     rows
                 }
@@ -189,8 +190,8 @@ impl ExtensionHub {
         open: &Arc<OpenVault>,
         facts: &Facts,
     ) -> Result<Vec<(Object, Choice)>> {
-        let (vault, services) = (&open.vault, self.services());
-        card_route(&facts.chain, &services.approved_processors(vault))?;
+        let vault = &open.vault;
+        card_route(&facts.chain, &broker.approved_processors())?;
         let now = broker.wall_clock.now();
         let cards = live_entries(vault).into_iter().filter(|entry| is_card(vault, *entry));
         let row = |entry| {
@@ -204,22 +205,6 @@ impl ExtensionHub {
             Some((item, Choice::Card(reference(open, entry))))
         };
         Ok(cards.filter_map(row).collect())
-    }
-
-    /// The unexpired texts, newest first and without their codes.
-    ///
-    /// A text names no site that the broker could check. The popup shows its sender and masked preview, and the user
-    /// picks the one that this site sent.
-    fn text_rows(&self) -> Vec<(Object, Choice)> {
-        let row = |mut text: Value| {
-            let id = text["id"].as_str()?.to_owned();
-            let mut item = Object::from_iter([("kind".to_owned(), json!("sms"))]);
-            for key in ["source", "sender", "preview", "code_length", "age_seconds"] {
-                item.insert(key.to_owned(), text[key].take());
-            }
-            Some((item, Choice::Sms(id)))
-        };
-        self.services().texts().into_iter().take(MAX_POPUP_TEXTS).filter_map(row).collect()
     }
 
     // ----- the values of one row -----
@@ -245,7 +230,7 @@ impl ExtensionHub {
             },
             Choice::Sms(id) => {
                 require(roles.is_code() && chain.depth() == 1 && channel.supports(POPUP_SMS))?;
-                match self.take_text(channel, id) {
+                match self.take_text(broker, channel, id) {
                     Some(values) => values,
                     None => return Ok(refused("text expired or already used; open akdbx again")),
                 }
@@ -275,8 +260,8 @@ impl ExtensionHub {
 
     /// Take a texted code from the inbox. This is its only use, and only the token that goes out sealed with it puts
     /// it back.
-    fn take_text(&self, channel: &Channel, id: &str) -> Option<Values> {
-        let text = self.services().take_text(id)?;
+    fn take_text(&self, broker: &Broker, channel: &Channel, id: &str) -> Option<Values> {
+        let text = broker.sms.take(id).ok()?;
         let token = random::hex(32);
         let values = vec![
             ("code".to_owned(), text.code.clone()),
@@ -292,9 +277,8 @@ impl ExtensionHub {
     }
 
     fn card_values(&self, broker: &Broker, entry: &EntryRef, facts: &Facts, roles: &Roles) -> Result<Values> {
-        let (vault, services) = (entry.vault(), self.services());
-        let present = broker.vault().ok_or(ExtensionError::Failed)?;
-        card_route(&facts.chain, &services.approved_processors(&present.vault))?;
+        let vault = entry.vault();
+        card_route(&facts.chain, &broker.approved_processors())?;
         let mut values = Values::new();
         for role in &roles.names {
             require(CARD_FIELDS.contains(role))?;
@@ -322,7 +306,7 @@ impl ExtensionHub {
     }
 
     /// Give a texted code that never reached its field back to the inbox, once.
-    fn restore(&self, channel: &Channel, message: &Object) -> Result<Value> {
+    fn restore(&self, broker: &Broker, channel: &Channel, message: &Object) -> Result<Value> {
         require(has_only(message, &["type", "id", "op", "token"]))?;
         let token = message["token"].as_str().ok_or(REFUSED)?;
         let restore = {
@@ -332,7 +316,7 @@ impl ExtensionHub {
             state.restores.shift_remove(token).ok_or(REFUSED)?
         };
         require(restore.expires > self.clock.now())?;
-        self.services().restore_text(restore.text);
+        broker.sms.restore(restore.text);
         Ok(json!({"ok": true}))
     }
 }
@@ -356,7 +340,7 @@ fn passkey_window_request(broker: &Broker, channel: &Channel, op: &str, message:
             || Ok(broker.locked_answer()),
         ),
         "passkey-window-details" => {
-            broker.use_vault(false, || window.details(broker, channel, &message["request_id"]))
+            broker.answer_with_vault(false, || window.details(broker, channel, &message["request_id"]))
         }
         "passkey-window-wait" => window.wait(broker, channel, &message["request_id"]),
         _ => window.decide(broker, channel, &message["request_id"], &message["sealed"]),
@@ -393,6 +377,27 @@ fn login_rows(open: &Arc<OpenVault>, facts: &Facts, totp: bool) -> Result<Vec<(O
         rows.push((item, if totp { Choice::Totp(entry) } else { Choice::Login(entry) }));
     }
     Ok(rows)
+}
+
+/// The unexpired texts, newest first and without their codes.
+///
+/// A text names no site that the broker could check. The popup shows its sender and masked preview, and the user
+/// picks the one that this site sent.
+fn text_rows(broker: &Broker) -> Vec<(Object, Choice)> {
+    let received = broker.sms.wait_receipt(&sms::Wait::default(), &|| true).ok();
+    let Some(Value::Array(texts)) = received.and_then(|mut received| received.shift_remove("messages"))
+    else {
+        return Vec::new();
+    };
+    let row = |mut text: Value| {
+        let id = text["id"].as_str()?.to_owned();
+        let mut item = Object::from_iter([("kind".to_owned(), json!("sms"))]);
+        for key in ["source", "sender", "preview", "code_length", "age_seconds"] {
+            item.insert(key.to_owned(), text[key].take());
+        }
+        Some((item, Choice::Sms(id)))
+    };
+    texts.into_iter().take(MAX_POPUP_TEXTS).filter_map(row).collect()
 }
 
 fn identity_rows(open: &Arc<OpenVault>, facts: &Facts) -> Result<Vec<(Object, Choice)>> {

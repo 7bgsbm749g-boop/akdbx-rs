@@ -14,7 +14,10 @@ use crate::native_fields::{ACCESSIBILITY_ERROR, FieldError};
 use crate::notifications::{self, StateError};
 use crate::target_error::{self, TargetError};
 use crate::writes::{self, App, Kind, Writes};
-use crate::{browser_password, cards, identities, password_frames, reasons, totp, totp_capture};
+use crate::{
+    browser_password, cards, identities, password_frames, processor_list, reasons, selection, sms, ssh_keys,
+    totp, totp_capture,
+};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
 
@@ -56,6 +59,14 @@ fn write_action(action: &str) -> Option<(WriteAction, &'static str)> {
         "request-cross-site-url" => {
             (Writes::stage_cross_site_url, "cross-site URL request failed; nothing was staged")
         }
+        "request-processor-approval" => {
+            (Writes::stage_processor, "card processor request failed; nothing was staged")
+        }
+        "request-processor-submission" => {
+            (Writes::stage_processor_submission, "card processor request failed; nothing was staged")
+        }
+        "processor-list" => (Writes::processor_list, "card processor list unavailable"),
+        "processor-key" => (Writes::processor_key, "card processor list unavailable"),
         "save-secret" => (Writes::save_secret, "secret save failed; vault update not confirmed"),
         "create-sso-entry" => (Writes::create_sso, "passwordless save failed; vault update not confirmed"),
         "create-passwordless-entry" => {
@@ -78,6 +89,10 @@ fn write_action(action: &str) -> Option<(WriteAction, &'static str)> {
 /// A request of a subscription. The answer to a state folder that cannot be trusted is generic.
 fn subscription(answer: Result<Value, StateError>) -> Value {
     answer.unwrap_or_else(|_| refused("request failed"))
+}
+
+fn as_object(answer: Value) -> selection::Result<Object> {
+    answer.as_object().cloned().ok_or_else(selection::Refusal::failed)
 }
 
 fn text<'a>(request: &'a Object, key: &str) -> Option<&'a str> {
@@ -159,6 +174,9 @@ impl Broker {
             "pairing-subscription-status" => subscription(self.pairing_notifications.status(id, false)),
             "unsubscribe-pairing" => subscription(self.pairing_notifications.status(id, true)),
             "codename" => codename(request),
+            "merge-status" => {
+                Value::Object(self.merges.exclusive(|| self.merges.status(request.get("operation_id"))))
+            }
             "list-password-frames" => self.list_password_frames(request),
             "capture-page-shape" => self.capture_page_shape(request),
             "android-devices" => {
@@ -177,18 +195,29 @@ impl Broker {
         }
     }
 
+    /// The answer when the vault cannot be used now.
+    fn unusable(&self) -> Option<Value> {
+        if self.locked() {
+            return Some(self.locked_answer());
+        }
+        self.recovery_required().then(|| refused("save outcome uncertain; restart and unlock"))
+    }
+
     /// The requests that use the open vault.
     fn operate(&self, action: &str, request: &Object, ready: Ready) -> Value {
         let mut request = request.clone();
         if ready.is_none() && starts_fill(&request, action) && !request.contains_key("start_deadline") {
             request.insert("start_deadline".into(), json!(self.clock.now() + FILL_START_TIMEOUT));
         }
-        let connected = || ready.is_none_or(|ready| ready());
-        if self.locked() {
-            return self.locked_answer();
+        // A lock ends the waits for something that is still to come.
+        let waits = matches!(action, "sms-wait" | "passkey-result");
+        if matches!(action, "merge" | "admit") {
+            let run = || self.unusable().map_or_else(|| self.merges.begin(&request), as_object);
+            return Value::Object(self.merges.exclusive(run));
         }
-        if self.recovery_required() {
-            return refused("save outcome uncertain; restart and unlock");
+        let connected = || !(waits && self.session.is_closing()) && ready.is_none_or(|ready| ready());
+        if let Some(answer) = self.unusable() {
+            return answer;
         }
         if let Some((run, other)) = write_action(action) {
             let _vault = self.lock_vault();
@@ -252,6 +281,14 @@ impl Broker {
             _ if identities::COMMANDS.contains(&action) => {
                 let _vault = self.lock_vault();
                 self.identities.dispatch(self, &request, &connected)
+            }
+            "ssh-list" => self.ssh.list(self, &request),
+            "ssh-generate" => {
+                let _vault = self.lock_vault();
+                self.ssh.generate(self, &request)
+            }
+            _ if sms::COMMANDS.contains(&action) => {
+                sms::dispatch(self, &request, &connected).unwrap_or_else(|_| refused("request failed"))
             }
             _ => refused("unknown action"),
         }
@@ -435,6 +472,7 @@ impl Broker {
         add(writes::passwordless_capabilities());
         add(writes::additional_urls_capabilities());
         add(writes::cross_site_url_capabilities());
+        add(processor_list::capabilities());
         add(reasons::capabilities());
         add(writes::app_approval_capabilities());
         add(writes::entry_organize_capabilities());
@@ -469,6 +507,10 @@ impl Broker {
         add(fill_approvals::capabilities());
         let live = |profile: &Path| endpoint(profile, &[]);
         add(Value::Object(browser_slots::status(self.passwords.slots.as_ref(), live)));
+        add(Value::Object(self.sms.capabilities()));
+        add(Value::Object(self.merges.capabilities()));
+        add(ssh_keys::capabilities());
+        add(self.ssh.agent_capabilities());
         add(writes::generated_capabilities());
         add(json!({
             "blank_entry_protocol": writes::BLANK_ENTRY_PROTOCOL,

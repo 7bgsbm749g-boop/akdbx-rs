@@ -3,17 +3,19 @@
 //! The broker's identity is checked before the request goes out: its socket, its folder and its peer account.
 //! An answer is refused when a private link in it leads to another place than the configured unlock origin.
 
+use super::output::{Step, Stop, stop};
 use crate::fill_log;
 use crate::json::{Object, Value, json};
 use crate::percent::decode_query;
 use crate::protocol::ProtocolError;
-use crate::relay::os_error_text;
+use crate::relay::{os_error_name, os_error_text};
 use crate::site_url::UrlParts;
 use std::fmt;
 use std::io;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use zeroize::{Zeroize, Zeroizing};
 
 /// The unlock origin without a configuration: a broker with its own HTTPS page on this computer.
 pub const DEFAULT_UNLOCK_ORIGIN: &str = "https://localhost:9443";
@@ -46,6 +48,19 @@ impl RequestError {
             self,
             RequestError::NotRunning | RequestError::Closed(_) | RequestError::TimedOut | RequestError::Io(_)
         )
+    }
+
+    /// The stable name that an answer of the command line shows for this failure.
+    pub fn name(&self) -> &'static str {
+        match self {
+            RequestError::NotRunning => "ConnectionRefusedError",
+            RequestError::Closed(error) | RequestError::Io(error) => os_error_name(error),
+            RequestError::Permission(_) => "PermissionError",
+            RequestError::Protocol(_) => "ProtocolError",
+            RequestError::Value(_) => "ValueError",
+            RequestError::Unavailable(_) => "RuntimeError",
+            RequestError::TimedOut => "TimeoutError",
+        }
     }
 }
 
@@ -89,6 +104,49 @@ impl From<ProtocolError> for RequestError {
 }
 
 type Result<T> = std::result::Result<T, RequestError>;
+
+/// Why a command did not get an answer.
+#[derive(Debug)]
+pub enum Failed {
+    /// The message is printed.
+    Stop(Stop),
+    Request(RequestError),
+}
+
+impl Failed {
+    /// An answer that does not have the form of the command's receipt.
+    pub fn unexpected<T>() -> std::result::Result<T, Failed> {
+        Err(Failed::Request(RequestError::Protocol("unexpected broker response".to_owned())))
+    }
+
+    /// End the command. `unconfirmed` stands for every failure of the request, without its details.
+    pub fn end<T>(self, unconfirmed: &str) -> Step<T> {
+        match self {
+            Failed::Stop(stop) => Err(stop),
+            Failed::Request(_) => stop(unconfirmed),
+        }
+    }
+
+    /// The same, but a broker that does not run is named: it did not get the request.
+    pub fn end_or_not_running<T>(self, unconfirmed: &str) -> Step<T> {
+        match self {
+            Failed::Request(RequestError::NotRunning) => stop("broker is not running"),
+            failed => failed.end(unconfirmed),
+        }
+    }
+}
+
+impl From<Stop> for Failed {
+    fn from(stop: Stop) -> Self {
+        Failed::Stop(stop)
+    }
+}
+
+impl From<RequestError> for Failed {
+    fn from(error: RequestError) -> Self {
+        Failed::Request(error)
+    }
+}
 
 /// What a request needs beside its payload.
 #[derive(Default)]
@@ -200,6 +258,17 @@ fn has_true(payload: &Object, name: &str) -> bool {
     payload.get(name) == Some(&Value::Bool(true))
 }
 
+/// A request. Its secret, if it has one, is wiped at the end.
+struct Wiped(Value);
+
+impl Drop for Wiped {
+    fn drop(&mut self) {
+        if let Some(Value::String(secret)) = self.0.get_mut("secret") {
+            secret.zeroize();
+        }
+    }
+}
+
 #[cfg(unix)]
 mod unix {
     use super::*;
@@ -261,15 +330,15 @@ mod unix {
                 let message = "a browser connection goes only to a Linux or macOS broker in its own account";
                 return Err(RequestError::Value(message.to_owned()));
             }
+            let payload = Wiped(Value::Object(payload));
             let mut stream = connect(&self.socket, self.broker_uid, Some(timeout))?;
-            let payload = Value::Object(payload);
-            crate::protocol::frame(&payload)?;
+            drop(Zeroizing::new(crate::protocol::frame(&payload.0)?));
             if let Some(before_send) = call.before_send {
                 before_send();
             }
             match call.handoff {
-                Some(browser) => send_message_with_fds(&mut stream, &payload, &[browser.as_fd()])?,
-                None => send_message(&mut stream, &payload)?,
+                Some(browser) => send_message_with_fds(&mut stream, &payload.0, &[browser.as_fd()])?,
+                None => send_message(&mut stream, &payload.0)?,
             }
             Ok(receive_message(&mut stream, None)?)
         }

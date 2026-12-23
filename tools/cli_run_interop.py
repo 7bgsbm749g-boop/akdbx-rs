@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Run the same commands with this implementation and another one, against one scripted broker.
 
-The broker answers `ping` with a set of capabilities and every other request with one scripted answer: a good
-receipt, or one with a random change. Output, error text, exit status and the request that the broker got must
+The broker answers `ping` with a set of capabilities and every other request with one scripted answer (or the next
+one of a list): a good receipt, or one with a random change. Output, error text, exit status and the request that the broker got must
 be equal. PYTHONPATH names the other implementation.
 """
 import argparse
 import contextlib
 import copy
+import functools
 import io
 import json
 import os
@@ -30,18 +31,24 @@ ORIGIN = 'https://unlock.test:9443'
 sys.path.insert(0, str(Path(__file__).parent))
 from cli_run_cases import CAPABILITIES, CASES  # noqa: E402
 
+# The parser is the same for each command, and it takes most of the time to build.
+cli.parser = functools.cache(cli.parser)
+
 
 class Broker:
     """One request, one answer; it keeps the requests."""
 
     def __init__(self, folder):
         self.path = folder / 'akdbx.sock'
-        self.capabilities, self.answer, self.requests = {}, {}, []
+        self.capabilities, self.answer, self.requests, self.sent = {}, {}, [], 0
         self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.listener.bind(str(self.path))
         os.chmod(self.path, 0o600)
         self.listener.listen(8)
         threading.Thread(target=self.serve, daemon=True).start()
+
+    def start(self):
+        self.requests, self.sent = [], 0
 
     def serve(self):
         while True:
@@ -54,6 +61,9 @@ class Broker:
                     else:
                         self.requests.append(request)
                         answer = self.answer
+                        if isinstance(answer, list):
+                            answer = answer[self.sent] if self.sent < len(answer) else None
+                            self.sent += 1
                     if answer is None:
                         continue  # The connection closes without an answer.
                     if callable(answer):
@@ -95,8 +105,16 @@ def changed(chance, value):
     return value
 
 
-def run_reference(words):
+def changed_input(chance, data):
+    """The input with one random change."""
+    place = chance.randrange(len(data) + 1)
+    piece = chance.choice([b'', b'\n', b'\r\n', b'\x00', b'\xff', b'\xef\xbb\xbf', b'\xc2\x85', b'\xe2\x80\xa8', b'\t', b'\x7f', b'x' * 32768])
+    return chance.choice([piece, piece + data, data + piece, data[:place] + piece + data[place:], data + data])
+
+
+def run_reference(words, data):
     out, err = io.StringIO(), io.StringIO()
+    sys.stdin = io.TextIOWrapper(io.BytesIO(data))
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         try:
             status = cli.main(words)
@@ -107,9 +125,9 @@ def run_reference(words):
     return status, out.getvalue(), err.getvalue()
 
 
-def run_other(words):
-    result = subprocess.run([ROOT / 'target/debug/akdbx', *words], capture_output=True, text=True, stdin=subprocess.DEVNULL)
-    return result.returncode, result.stdout, result.stderr
+def run_other(words, data):
+    result = subprocess.run([ROOT / 'target/debug/akdbx', *words], capture_output=True, input=data)
+    return result.returncode, result.stdout.decode(), result.stderr.decode()
 
 
 def comparable(requests):
@@ -128,10 +146,15 @@ def main():
     parser.add_argument('--count', type=int, default=2000)
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--only', help='only commands that match this expression')
+    parser.add_argument('--jobs', type=int, default=1, help='split the commands over this many processes')
     parser.add_argument('--show-refused', action='store_true', help='print the unchanged cases that do not succeed')
     options = parser.parse_args()
     cargo = shutil.which('cargo') or str(Path.home() / '.cargo/bin/cargo')
     subprocess.run([cargo, 'build', '-q', '-p', 'akdbx', '--bin', 'akdbx'], cwd=ROOT, check=True)
+    if options.jobs > 1:
+        words = [sys.executable, __file__, '--count', str(-(-options.count // options.jobs)), *(['--only', options.only] if options.only else [])]
+        parts = [subprocess.Popen([*words, '--seed', str(options.seed * 1000 + part)]) for part in range(options.jobs)]
+        return any([part.wait() for part in parts])
     for name in list(os.environ):
         if name.startswith('AKDBX_') or name in ('AGENT_DESKTOP_SLOT', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME'):
             del os.environ[name]
@@ -145,16 +168,27 @@ def main():
         webhook = folder / 'webhook'
         webhook.write_text('https://hooks.test/abc\n')
         webhook.chmod(0o600)
+        secret, link = folder / 'secret', folder / 'link'
+        secret.write_text('from-a-file\n')
+        link.symlink_to(secret)
+        places = {'WEBHOOK': str(webhook), 'SECRET': str(secret), 'LINK': str(link)}
         broker = Broker(folder)
         cases = [case for case in CASES if options.only is None or re.search(options.only, case[0][0])]
         for index in range(options.count):
-            words, answer = cases[index] if index < len(cases) else chance.choice(cases)
-            words = [str(webhook) if word == 'WEBHOOK' else word for word in words]
+            words, answer, *data = cases[index] if index < len(cases) else chance.choice(cases)
+            words = [places.get(word, word) for word in words]
+            data = data[0] if data else b''
+            path = broker.path
             answer = json.loads(json.dumps(answer).replace('ORIGIN', ORIGIN))
             capabilities = {**CAPABILITIES, 'unlock_origin': ORIGIN}
             if index >= len(cases):
                 kind = chance.random()
-                if kind < .45:
+                if data and chance.random() < .3:
+                    data = changed_input(chance, data)
+                if kind < .45 and isinstance(answer, list):
+                    place = chance.randrange(len(answer))
+                    answer = [*answer[:place], changed(chance, answer[place]), *answer[place + 1:]]
+                elif kind < .45:
                     answer = changed(chance, answer)
                 elif kind < .75:
                     capabilities = changed(chance, capabilities)
@@ -164,16 +198,18 @@ def main():
                     answer = None
                 elif kind < .85:
                     capabilities = None
+                elif kind < .87:
+                    path = folder / 'none.sock'
                 if chance.random() < .2 and len(words) > 1:
                     del words[chance.randrange(1, len(words))]
             broker.capabilities, broker.answer = capabilities, answer
             # The account comes first: an administrator's file on this computer can name another one.
-            line = ['--broker-uid', str(os.getuid()), '--socket', str(broker.path), '--unlock-origin', ORIGIN, *words]
-            broker.requests = []
-            expected = run_reference(line)
+            line = ['--broker-uid', str(os.getuid()), '--socket', str(path), '--unlock-origin', ORIGIN, *words]
+            broker.start()
+            expected = run_reference(line, data)
             wanted = comparable(broker.requests)
-            broker.requests = []
-            found = run_other(line)
+            broker.start()
+            found = run_other(line, data)
             got = comparable(broker.requests)
             seen[expected[0]] = seen.get(expected[0], 0) + 1
             if index < len(cases) and expected[0] != 0 and options.show_refused:

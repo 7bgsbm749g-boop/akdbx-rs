@@ -11,6 +11,7 @@ use crate::extension_route::{ExtensionHub, FillRoute};
 use crate::fill_approvals::FillApprovals;
 use crate::fill_log::FillLog;
 use crate::identities::{self, Identities};
+use crate::merge::MergeManager;
 use crate::native_fields::{FillFields, NativeFields};
 use crate::notifications::{
     CardSaveNotifications, Options, PairingNotifications, SmsNotifications, StateError, StatePaths,
@@ -18,6 +19,8 @@ use crate::notifications::{
 };
 use crate::passkey_window::PasskeyWindow;
 use crate::passkeys::PasskeyManager;
+use crate::sms::SmsInbox;
+use crate::ssh_keys::SshKeys;
 use crate::target::{self, WindowRoute};
 use crate::vault_lock::VaultSession;
 use crate::writes::{self, Writes};
@@ -41,6 +44,7 @@ pub struct Settings {
     /// The waiting subscriptions of the broker. The other private state lies beside this file.
     pub notification_state: Option<PathBuf>,
     pub state_paths: StatePaths,
+    pub sms_sources: Option<PathBuf>,
     pub android_devices: Option<PathBuf>,
     /// How windows get their keys. `None` takes the way of this system.
     pub windows: Option<Box<dyn WindowRoute>>,
@@ -60,6 +64,7 @@ impl Default for Settings {
             browser_profile_root: None,
             notification_state: None,
             state_paths: StatePaths::default(),
+            sms_sources: None,
             android_devices: None,
             windows: None,
             fill_route: FillRoute::default(),
@@ -73,6 +78,8 @@ pub enum StartError {
     Settings(&'static str),
     /// Saved state that cannot be read or trusted.
     State(StateError),
+    /// Other state that cannot be read or trusted.
+    Text(String),
     Io(std::io::Error),
 }
 
@@ -81,6 +88,7 @@ impl std::fmt::Display for StartError {
         match self {
             StartError::Settings(message) => f.write_str(message),
             StartError::State(error) => error.fmt(f),
+            StartError::Text(message) => f.write_str(message),
             StartError::Io(error) => error.fmt(f),
         }
     }
@@ -102,13 +110,20 @@ fn beside(path: &Path, suffix: &str) -> PathBuf {
 }
 
 /// The broker as its own parts reach it: they are made before it.
-type Owner = Arc<OnceLock<Weak<Broker>>>;
+#[derive(Clone, Default)]
+pub(super) struct Owner(Arc<OnceLock<Weak<Broker>>>);
+
+impl Owner {
+    pub fn broker(&self) -> Option<Arc<Broker>> {
+        self.0.get().and_then(Weak::upgrade)
+    }
+}
 
 /// Ends the subscriptions of a page at its deadline.
 fn expiry(owner: &Owner, end: fn(&Broker, &str)) -> Arc<dyn Fn(&str) + Send + Sync> {
     let owner = owner.clone();
     Arc::new(move |handle| {
-        if let Some(broker) = owner.get().and_then(Weak::upgrade) {
+        if let Some(broker) = owner.broker() {
             end(&broker, handle);
         }
     })
@@ -145,6 +160,13 @@ impl Broker {
         let write_expiry = expiry(&owner, |broker, handle| {
             broker.end_page(handle, |state| broker.write_notifications.publish_save(handle, state));
         });
+        let sms = SmsInbox::open(settings.sms_sources.as_deref(), clock.clone(), wall_clock.clone())
+            .map_err(|error| StartError::Text(error.to_string()))?;
+        let sms_notifications = Arc::new(SmsNotifications::new(state(".sms"))?);
+        let events = sms_notifications.clone();
+        sms.on_text(move |source, message| events.publish_text(source, message));
+        let events = sms_notifications.clone();
+        sms.on_any_text(move |source, message, result| events.publish_any(source, message, result));
         let fields = FillFields { card: &cards::FILL_FIELDS, identity: identities::FILL_FIELDS };
         let broker = Arc::new(Broker {
             session: VaultSession::new(settings.lock_timeout, settings.vault.is_some()),
@@ -158,6 +180,9 @@ impl Broker {
             extension: Arc::new(ExtensionHub::new(clock.clone(), settings.fill_route)),
             passkeys: PasskeyManager::default(),
             passkey_window: PasskeyWindow::default(),
+            ssh: SshKeys::default(),
+            merges: MergeManager::new(Arc::new(owner.clone())),
+            sms,
             link: OnceLock::new(),
             locks: AtomicU64::new(0),
             windows: settings.windows.unwrap_or_else(|| target::platform(clock.clone(), slots.clone())),
@@ -177,12 +202,12 @@ impl Broker {
             card_save_notifications: CardSaveNotifications::new(state(".card-saves"), card_expiry)?,
             write_notifications: WriteNotifications::new(state(".writes"), write_expiry)?,
             pairing_notifications: PairingNotifications::new(state(".pairings"))?,
-            sms_notifications: SmsNotifications::new(state(".sms"))?,
+            sms_notifications,
             unlock_notifications,
             clock,
             wall_clock,
         });
-        let _ = owner.set(Arc::downgrade(&broker));
+        let _ = owner.0.set(Arc::downgrade(&broker));
         Ok(broker)
     }
 

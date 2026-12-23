@@ -382,7 +382,7 @@ impl PasskeyWindow {
         };
         // A locked or closing broker answers instead of the operation, with no credential.
         let credential = Cell::new(None);
-        let done = broker.use_vault(true, || {
+        let done = broker.answer_with_vault(true, || {
             Ok::<_, ExtensionError>(match self.complete(broker, &request, index) {
                 Ok(response) => {
                     credential.set(Some(response));

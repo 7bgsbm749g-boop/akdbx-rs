@@ -707,7 +707,7 @@ mod tests {
         let wall = Arc::new(Mutex::new(60.0));
         let clock = wall.clone();
         let broker = Broker::start(Settings {
-            vault: Some(OpenVault { vault, store: None }),
+            vault: Some(OpenVault { vault: vault.into(), store: None }),
             wall_clock: Clock::new(move || *clock.lock()),
             windows: Some(Box::new(Desk(typed.clone()))),
             ..Settings::default()
