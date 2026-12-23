@@ -130,7 +130,7 @@ pub fn string(value: &str, ascii: bool, output: &mut String) {
             '\t' => output.push_str("\\t"),
             '\u{8}' => output.push_str("\\b"),
             '\u{c}' => output.push_str("\\f"),
-            c if (c as u32) < 0x20 || ascii && !c.is_ascii() => {
+            c if (c as u32) < 0x20 || ascii && !matches!(c, ' '..='~') => {
                 for unit in c.encode_utf16(&mut [0; 2]) {
                     write!(output, "\\u{unit:04x}").expect("writing to a string");
                 }
@@ -161,10 +161,9 @@ mod tests {
         assert_eq!(
             compact(&value),
             r#"{"b":[1,2.5,1e+22,1.5e-07,100.0],"a":"\u00e9\ud83d\ude00\"\\\n\u0001"#.to_owned()
-                + "\u{7f}"
-                + r#"","c":{},"d":[null,true]}"#
+                + r#"\u007f","c":{},"d":[null,true]}"#
         );
-        assert_eq!(canonical(&json!({"b": 1, "a": "é"})), r#"{"a":"é","b":1}"#);
+        assert_eq!(canonical(&json!({"b": 1, "a": "é\u{7f}"})), "{\"a\":\"é\u{7f}\",\"b\":1}");
         assert_eq!(spaced(&json!({"b": 1, "a": [1, 2]})), r#"{"b": 1, "a": [1, 2]}"#);
         assert_eq!(
             indented(&json!({"b": 1, "a": [1, {}]}), 2),

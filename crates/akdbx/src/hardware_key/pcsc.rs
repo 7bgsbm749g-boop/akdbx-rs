@@ -124,6 +124,8 @@ impl Api {
         Some(API.get_or_init(|| api))
     }
 
+    // The fields give the types.
+    #[allow(clippy::missing_transmute_annotations)]
     fn load() -> Option<Api> {
         let library = Some(loader::load(platform::LIBRARY)).filter(|library| !library.is_null())?;
         let symbol = |name: &CStr| Some(loader::symbol(library, name)).filter(|found| !found.is_null());

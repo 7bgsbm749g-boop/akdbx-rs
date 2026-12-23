@@ -81,7 +81,7 @@ fn exchange(
     frame[CHALLENGE_BYTES + 1..CHALLENGE_BYTES + 3].copy_from_slice(&crc16(payload).to_le_bytes());
     key.get()?;
     let last = FRAME_BYTES / DATA_BYTES - 1;
-    for (index, data) in frame.chunks_exact(DATA_BYTES).enumerate() {
+    for (index, data) in frame.as_chunks::<DATA_BYTES>().0.iter().enumerate() {
         // Empty packets are skipped, except the first and the last.
         if index == 0 || index == last || data.iter().any(|byte| *byte != 0) {
             wait_ready(key)?;

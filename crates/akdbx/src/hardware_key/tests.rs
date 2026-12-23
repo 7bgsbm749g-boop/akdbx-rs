@@ -51,7 +51,7 @@ impl Key {
             data[0] ^= 1;
         }
         data.resize(data.len().next_multiple_of(7), 0);
-        for (index, part) in data.chunks_exact(7).enumerate() {
+        for (index, part) in data.as_chunks::<7>().0.iter().enumerate() {
             let mut report = [0x40 | index as u8; REPORT_BYTES];
             report[..7].copy_from_slice(part);
             self.pending.push_back(report);
