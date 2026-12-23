@@ -1,0 +1,172 @@
+{
+ "note": "A focused national phone input. A whole-number pin must still refuse even with an explicit purpose. Other form controls omitted.",
+ "reasons": [
+  "token-conflict"
+ ],
+ "request": {
+  "field": "tel",
+  "field_purpose": "tel",
+  "kind": "identity",
+  "selector": "#s2"
+ },
+ "shape": {
+  "ancestors": [
+   {
+    "attributes": {},
+    "rect": [
+     720,
+     451,
+     480,
+     44
+    ],
+    "shadow": null,
+    "style": {
+     "display": "flex"
+    },
+    "tag": "div"
+   },
+   {
+    "attributes": {},
+    "rect": [
+     720,
+     425,
+     480,
+     92
+    ],
+    "shadow": null,
+    "style": {
+     "display": "flex"
+    },
+    "tag": "div"
+   },
+   {
+    "attributes": {},
+    "rect": [
+     720,
+     425,
+     480,
+     156
+    ],
+    "shadow": null,
+    "style": {
+     "display": "flex"
+    },
+    "tag": "form"
+   },
+   {
+    "attributes": {},
+    "rect": [
+     720,
+     285,
+     480,
+     296
+    ],
+    "shadow": null,
+    "style": {
+     "display": "flex"
+    },
+    "tag": "div"
+   },
+   {
+    "attributes": {},
+    "rect": [
+     696,
+     53,
+     528,
+     876
+    ],
+    "shadow": null,
+    "style": {
+     "display": "flex"
+    },
+    "tag": "main"
+   },
+   {
+    "attributes": {},
+    "rect": [
+     0,
+     0,
+     1920,
+     929
+    ],
+    "shadow": null,
+    "style": {
+     "display": "flex"
+    },
+    "tag": "div"
+   },
+   {
+    "attributes": {},
+    "rect": [
+     0,
+     0,
+     1920,
+     929
+    ],
+    "shadow": null,
+    "style": {
+     "display": "block"
+    },
+    "tag": "div"
+   },
+   {
+    "attributes": {},
+    "rect": [
+     0,
+     0,
+     1920,
+     929
+    ],
+    "shadow": null,
+    "style": {
+     "display": "block"
+    },
+    "tag": "body"
+   },
+   {
+    "attributes": {},
+    "rect": [
+     0,
+     0,
+     1920,
+     929
+    ],
+    "shadow": null,
+    "style": {
+     "display": "block"
+    },
+    "tag": "html"
+   }
+  ],
+  "focused": true,
+  "form": [],
+  "hit": "target",
+  "matches": 1,
+  "target": {
+   "attributes": {
+    "aria-describedby": "s2-description",
+    "autocomplete": "tel-national",
+    "id": "s2",
+    "inputmode": "tel",
+    "type": "tel"
+   },
+   "rect": [
+    832,
+    452,
+    367,
+    42
+   ],
+   "shadow": null,
+   "style": {
+    "display": "block",
+    "overflow": "clip"
+   },
+   "tag": "input"
+  },
+  "top": true,
+  "viewport": [
+   1920,
+   929
+  ]
+ }
+}

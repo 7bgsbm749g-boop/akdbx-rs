@@ -1,0 +1,110 @@
+{
+ "note": "Synthetic: a card number input with no autocomplete token, the shape that needs a named purpose or the popup picker.",
+ "reasons": [
+  "token-missing"
+ ],
+ "request": {
+  "field": "cc-number",
+  "kind": "card",
+  "selector": "#number"
+ },
+ "shape": {
+  "ancestors": [
+   {
+    "attributes": {},
+    "rect": [
+     8,
+     8,
+     984,
+     343
+    ],
+    "shadow": null,
+    "style": {
+     "clip-path": "none",
+     "content-visibility": "visible",
+     "display": "block",
+     "filter": "none",
+     "height": "343px",
+     "mask-image": "none",
+     "opacity": "1",
+     "overflow": "visible",
+     "pointer-events": "auto",
+     "position": "static",
+     "transform": "none",
+     "visibility": "visible",
+     "width": "984px",
+     "z-index": "auto"
+    },
+    "tag": "body"
+   },
+   {
+    "attributes": {},
+    "rect": [
+     0,
+     0,
+     1000,
+     359
+    ],
+    "shadow": null,
+    "style": {
+     "clip-path": "none",
+     "content-visibility": "visible",
+     "display": "block",
+     "filter": "none",
+     "height": "359px",
+     "mask-image": "none",
+     "opacity": "1",
+     "overflow": "visible",
+     "pointer-events": "auto",
+     "position": "static",
+     "transform": "none",
+     "visibility": "visible",
+     "width": "1000px",
+     "z-index": "auto"
+    },
+    "tag": "html"
+   }
+  ],
+  "focused": false,
+  "form": [],
+  "hit": "target",
+  "matches": 1,
+  "target": {
+   "attributes": {
+    "aria-label": "Card number",
+    "id": "number",
+    "inputmode": "numeric",
+    "maxlength": "19"
+   },
+   "rect": [
+    13,
+    44,
+    238,
+    31
+   ],
+   "shadow": null,
+   "style": {
+    "clip-path": "none",
+    "content-visibility": "visible",
+    "display": "block",
+    "filter": "none",
+    "height": "25px",
+    "mask-image": "none",
+    "opacity": "1",
+    "overflow": "clip",
+    "pointer-events": "auto",
+    "position": "static",
+    "transform": "none",
+    "visibility": "visible",
+    "width": "230px",
+    "z-index": "auto"
+   },
+   "tag": "input"
+  },
+  "top": true,
+  "viewport": [
+   1000,
+   857
+  ]
+ }
+}
