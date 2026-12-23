@@ -13,6 +13,7 @@ mod native;
 mod output;
 mod pairing;
 mod passkey;
+pub mod programs;
 mod receipt;
 pub mod relay;
 pub mod request;
@@ -32,6 +33,10 @@ use std::io::Write;
 
 /// Run one command and give the status of the process.
 pub fn main(words: impl IntoIterator<Item = OsString>) -> i32 {
+    let words: Vec<OsString> = words.into_iter().collect();
+    if let Some(status) = programs::run(&words) {
+        return status;
+    }
     match commands::parser().parse(words) {
         Ok(args) => finish(run(args)),
         Err(exit) => end(&exit).0,
