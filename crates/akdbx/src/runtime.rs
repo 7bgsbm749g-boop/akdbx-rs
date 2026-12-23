@@ -82,6 +82,8 @@ mod unix {
         /// A folder above the runtime folder fails the trust check.
         UntrustedAncestor(&'static str, PathBuf),
         Refused(String),
+        /// The folder, or one above it, does not exist.
+        Missing(String),
         Io(io::Error),
     }
 
@@ -89,7 +91,7 @@ mod unix {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             match self {
                 RuntimeError::UntrustedAncestor(message, path) => write!(f, "{message}: {}", path.display()),
-                RuntimeError::Refused(message) => f.write_str(message),
+                RuntimeError::Refused(message) | RuntimeError::Missing(message) => f.write_str(message),
                 RuntimeError::Io(error) => error.fmt(f),
             }
         }
@@ -111,6 +113,14 @@ mod unix {
 
     fn refused<T>(message: &str) -> Result<T, RuntimeError> {
         Err(RuntimeError::Refused(message.to_owned()))
+    }
+
+    /// Why a folder did not open.
+    fn unopened(error: Errno, message: String) -> RuntimeError {
+        match error {
+            Errno::NOENT => RuntimeError::Missing(message),
+            _ => RuntimeError::Refused(message),
+        }
     }
 
     fn is(info: &Stat, kind: u32) -> bool {
@@ -270,11 +280,9 @@ mod unix {
                 make_folder(fd.as_fd(), part)?;
             }
             path.push(part);
-            fd = openat(&fd, *part, flags, Mode::empty()).map_err(|_| {
-                RuntimeError::Refused(format!(
-                    "unsafe or missing runtime ancestor (including symlinked path): {}",
-                    path.display()
-                ))
+            fd = openat(&fd, *part, flags, Mode::empty()).map_err(|error| {
+                let message = "unsafe or missing runtime ancestor (including symlinked path)";
+                unopened(error, format!("{message}: {}", path.display()))
             })?;
             check_ancestor(fd.as_fd(), &path, owner, how.writers)?;
         }
@@ -282,8 +290,8 @@ mod unix {
             make_folder(fd.as_fd(), leaf)
                 .map_err(|_| RuntimeError::Refused("could not create private runtime directory".into()))?;
         }
-        let fd = openat(&fd, *leaf, flags, Mode::empty()).map_err(|_| {
-            RuntimeError::Refused("runtime path must be a real, non-symlinked directory".into())
+        let fd = openat(&fd, *leaf, flags, Mode::empty()).map_err(|error| {
+            unopened(error, "runtime path must be a real, non-symlinked directory".to_owned())
         })?;
         #[cfg(target_os = "macos")]
         crate::macos::require_private_acl(fd.as_fd())?;
