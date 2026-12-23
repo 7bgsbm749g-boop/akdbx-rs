@@ -30,6 +30,7 @@ use crate::notifications::{
 use crate::persistence::VaultStore;
 use crate::random;
 use crate::site_url::Origin;
+use crate::ssh_keys::SshKeys;
 use crate::target::WindowRoute;
 use crate::text;
 use crate::vault_lock::VaultSession;
@@ -132,6 +133,7 @@ pub struct Broker {
     pub sms_notifications: SmsNotifications,
     pub cards: Cards,
     pub identities: Identities,
+    pub ssh: SshKeys,
 }
 
 impl Broker {

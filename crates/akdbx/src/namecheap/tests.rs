@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::io::{self, Cursor, Read, Write};
+use std::sync::Arc;
 
 use akdbx_kdbx::{Cipher, Kdf, NewEntry, Vault};
 
@@ -35,7 +36,7 @@ fn object(value: Value) -> Object {
 }
 
 /// A broker with one login, and the request for its number of domains.
-fn login(url: &str, change: impl FnOnce(&mut Vault, akdbx_kdbx::Entry)) -> (Broker, Object) {
+fn login(url: &str, change: impl FnOnce(&mut Vault, akdbx_kdbx::Entry)) -> (Arc<Broker>, Object) {
     let mut vault =
         Vault::create(Some("master"), None, Cipher::Aes256, Kdf::Aes { rounds: 1 }, 4).expect("a vault");
     let root = vault.root_group().expect("a root group");
@@ -103,7 +104,7 @@ fn a_login_gets_its_number_of_domains_once() {
 fn a_wrong_login_or_request_sends_nothing() {
     let nothing = |_: &mut Vault, _: akdbx_kdbx::Entry| {};
     let same = |_: &mut Object| {};
-    let check = |(broker, mut request): (Broker, Object), change: &dyn Fn(&mut Object), ready: bool| {
+    let check = |(broker, mut request): (Arc<Broker>, Object), change: &dyn Fn(&mut Object), ready: bool| {
         change(&mut request);
         let called = Cell::new(false);
         let call = |_: ClientConfig, _: &str| {

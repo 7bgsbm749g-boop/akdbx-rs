@@ -12,6 +12,7 @@ mod identity;
 mod login;
 mod organize;
 mod passwordless;
+mod processors;
 mod totp;
 mod urls;
 
@@ -26,6 +27,7 @@ use crate::broker::Broker;
 use crate::entries::Fields;
 use crate::failure::{Failure, Outcome, refuse};
 use crate::json::{Object, Value, json};
+use crate::processor_list::SUBMITTERS;
 use crate::random;
 use crate::totp::Configuration;
 use chrono::DateTime;
@@ -229,10 +231,21 @@ struct Store {
     revision: u64,
 }
 
-#[derive(Default)]
 pub struct Writes {
     store: Mutex<Store>,
     public_base: RwLock<Option<String>>,
+    /// The allowed signers of submissions to the built-in card processor list.
+    pub submitters: RwLock<&'static str>,
+}
+
+impl Default for Writes {
+    fn default() -> Writes {
+        Writes {
+            store: Mutex::default(),
+            public_base: RwLock::default(),
+            submitters: RwLock::new(SUBMITTERS),
+        }
+    }
 }
 
 pub fn page_lifetime_capabilities() -> Value {
