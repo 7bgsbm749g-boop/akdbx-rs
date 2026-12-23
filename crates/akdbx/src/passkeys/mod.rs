@@ -24,7 +24,7 @@ mod options;
 mod reasons;
 mod record;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use credential::{AAGUID, Assertion, ES256, NewCredential, Registration};
 pub use encoding::rp_id_valid;

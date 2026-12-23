@@ -44,13 +44,13 @@ const LOGIN: &str = "https://www.example.com/login";
 const SECRET_SITE: &str = "https://dashboard.example.com/keys";
 
 /// The keys of an extension: its own derivation, with the version that it reports.
-struct ExtensionKeys {
+pub(crate) struct ExtensionKeys {
     private: SecretKey,
     public: [u8; seal::POINT],
 }
 
 impl ExtensionKeys {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let private = new_key();
         let public = private.public_key().to_sec1_point(false).as_bytes().try_into().unwrap();
         ExtensionKeys { private, public }
@@ -66,7 +66,13 @@ impl ExtensionKeys {
         Aes256Gcm::new_from_slice(&key).unwrap()
     }
 
-    fn open(&self, version: Option<&str>, broker: &[u8], sealed: &Value, context: &str) -> Option<Value> {
+    pub(crate) fn open(
+        &self,
+        version: Option<&str>,
+        broker: &[u8],
+        sealed: &Value,
+        context: &str,
+    ) -> Option<Value> {
         let part = |key: &str| unb64u(sealed[key].as_str().unwrap(), 1 << 20).unwrap();
         let nonce: [u8; 12] = part("iv").try_into().unwrap();
         let payload = Payload { msg: &part("data"), aad: context.as_bytes() };
@@ -74,7 +80,7 @@ impl ExtensionKeys {
         Some(serde_json::from_slice(&cipher.decrypt(&Nonce::from(nonce), payload).ok()?).unwrap())
     }
 
-    fn seal(&self, version: Option<&str>, broker: &[u8], payload: &Value, context: &str) -> Value {
+    pub(crate) fn seal(&self, version: Option<&str>, broker: &[u8], payload: &Value, context: &str) -> Value {
         let nonce: [u8; 12] = random::bytes();
         let text = payload.to_string();
         let payload = Payload { msg: text.as_bytes(), aad: context.as_bytes() };
@@ -84,17 +90,17 @@ impl ExtensionKeys {
 }
 
 #[derive(Clone)]
-struct Document {
+pub(crate) struct Document {
     id: String,
     url: String,
     parent: Option<String>,
 }
 
-fn page(id: &str, url: &str) -> Document {
+pub(crate) fn page(id: &str, url: &str) -> Document {
     Document { id: id.to_owned(), url: url.to_owned(), parent: None }
 }
 
-fn frame(id: &str, url: &str, parent: &str) -> Document {
+pub(crate) fn frame(id: &str, url: &str, parent: &str) -> Document {
     Document { parent: Some(parent.to_owned()), ..page(id, url) }
 }
 
@@ -102,13 +108,13 @@ type Reply = Box<dyn Fn(&str, &Object) -> Option<Value> + Send>;
 
 /// What the browser has and what it does.
 #[derive(Default)]
-struct Model {
+pub(crate) struct Model {
     /// The first document of a tab is its top one.
-    tabs: BTreeMap<i64, Vec<Document>>,
-    pins: BTreeMap<String, Value>,
+    pub(crate) tabs: BTreeMap<i64, Vec<Document>>,
+    pub(crate) pins: BTreeMap<String, Value>,
     made: usize,
-    filled: Vec<Value>,
-    calls: Vec<String>,
+    pub(crate) filled: Vec<Value>,
+    pub(crate) calls: Vec<String>,
     /// The state that a fill reports; `filled` without one.
     fill_state: Option<&'static str>,
     /// What the element of a read pin shows.
@@ -118,7 +124,7 @@ struct Model {
     /// The source origin of the element that owns a card frame.
     owner_origin: Option<Value>,
     /// Answers in place of the model.
-    reply: Option<Reply>,
+    pub(crate) reply: Option<Reply>,
     /// The chain of a frame with the digest of its address.
     chain: Option<Value>,
 }
@@ -181,9 +187,9 @@ impl Model {
 }
 
 /// An extension behind the connection of a native host.
-struct Fake {
+pub(crate) struct Fake {
     model: Mutex<Model>,
-    keys: ExtensionKeys,
+    pub(crate) keys: ExtensionKeys,
     channel: OnceLock<Weak<Channel>>,
 }
 
@@ -277,41 +283,53 @@ impl HostConnection for Link {
 }
 
 /// A browser whose extension is attached.
-struct Browser {
-    fake: Arc<Fake>,
-    channel: Arc<Channel>,
+pub(crate) struct Browser {
+    pub(crate) fake: Arc<Fake>,
+    pub(crate) channel: Arc<Channel>,
 }
 
 impl Browser {
-    fn model(&self) -> MutexGuard<'_, Model> {
+    pub(crate) fn model(&self) -> MutexGuard<'_, Model> {
         self.fake.model.lock()
     }
 
-    fn page(&self, tab: i64) -> String {
+    pub(crate) fn page(&self, tab: i64) -> String {
         format!("{}.{tab}", self.channel.id)
     }
 
-    fn open(&self, sealed: &Value, context: &str) -> Option<Value> {
+    pub(crate) fn open(&self, sealed: &Value, context: &str) -> Option<Value> {
         let version = self.channel.version.as_deref().filter(|_| self.channel.supports_capture());
         self.fake.keys.open(version, self.channel.broker_public_key(), sealed, context)
     }
 
-    fn called(&self, op: &str) -> usize {
+    pub(crate) fn called(&self, op: &str) -> usize {
         self.model().calls.iter().filter(|call| *call == op).count()
     }
 
     /// Whether the broker or the browser holds a pin.
-    fn holds(&self, lab: &Lab) -> bool {
+    pub(crate) fn holds(&self, lab: &Lab) -> bool {
         !lab.state().pins.is_empty() || !self.model().pins.is_empty()
     }
 }
 
+impl Browser {
+    /// Seal a value for the broker as the extension does.
+    pub(crate) fn seal(&self, payload: &Value, context: &str) -> Value {
+        self.fake.keys.seal(
+            self.channel.version.as_deref(),
+            self.channel.broker_public_key(),
+            payload,
+            context,
+        )
+    }
+}
+
 /// How an extension attaches.
-struct As<'a> {
-    browser: &'static str,
-    version: Option<&'a str>,
-    stale: bool,
-    paired: bool,
+pub(crate) struct As<'a> {
+    pub(crate) browser: &'static str,
+    pub(crate) version: Option<&'a str>,
+    pub(crate) stale: bool,
+    pub(crate) paired: bool,
 }
 
 impl Default for As<'_> {
@@ -320,19 +338,19 @@ impl Default for As<'_> {
     }
 }
 
-struct Lab {
-    bench: Bench,
+pub(crate) struct Lab {
+    pub(crate) bench: Bench,
 }
 
 impl Lab {
     /// A broker with one login for `LOGIN`.
-    fn new() -> Lab {
+    pub(crate) fn new() -> Lab {
         let lab = Lab::empty();
         lab.add(|vault| login(vault, "Login", USERNAME, PASSWORD, LOGIN));
         lab
     }
 
-    fn empty() -> Lab {
+    pub(crate) fn empty() -> Lab {
         let lab = Lab { bench: Bench::new() };
         let hub = &lab.bench.broker.extension;
         let routes =
@@ -348,7 +366,7 @@ impl Lab {
         lab
     }
 
-    fn add(&self, change: impl FnOnce(&mut Vault)) {
+    pub(crate) fn add(&self, change: impl FnOnce(&mut Vault)) {
         self.bench.change_open(change);
     }
 
@@ -360,11 +378,11 @@ impl Lab {
         self.hub().state.lock()
     }
 
-    fn attach(&self, tabs: &[(i64, Vec<Document>)]) -> Browser {
+    pub(crate) fn attach(&self, tabs: &[(i64, Vec<Document>)]) -> Browser {
         self.attach_as(As::default(), tabs)
     }
 
-    fn attach_as(&self, how: As<'_>, tabs: &[(i64, Vec<Document>)]) -> Browser {
+    pub(crate) fn attach_as(&self, how: As<'_>, tabs: &[(i64, Vec<Document>)]) -> Browser {
         let model = Model { tabs: tabs.iter().cloned().collect(), ..Model::default() };
         let keys = ExtensionKeys::new();
         let fake = Arc::new(Fake { model: Mutex::new(model), keys, channel: OnceLock::new() });
@@ -382,11 +400,11 @@ impl Lab {
         Browser { fake, channel }
     }
 
-    fn ask(&self, request: Value, more: Value) -> Value {
+    pub(crate) fn ask(&self, request: Value, more: Value) -> Value {
         self.bench.ask(with(request, more))
     }
 
-    fn handle(&self, action: &str, query: &str) -> Value {
+    pub(crate) fn handle(&self, action: &str, query: &str) -> Value {
         let mut request = json!({"action": action, "query": query});
         match action {
             "search-cards" => request["card_protocol"] = json!(1),
@@ -397,7 +415,14 @@ impl Lab {
         found["entries"][0]["handle"].clone()
     }
 
-    fn pin_password(&self, browser: &Browser, tab: i64, document: &str, top: &str, more: Value) -> Value {
+    pub(crate) fn pin_password(
+        &self,
+        browser: &Browser,
+        tab: i64,
+        document: &str,
+        top: &str,
+        more: Value,
+    ) -> Value {
         self.ask(
             json!({"action": "pin-password-target", "password_protocol": 1, "page_id": browser.page(tab),
                    "frame_id": document, "top_url": top, "selector": "#password", "mode": "password",
@@ -413,7 +438,7 @@ impl Lab {
                               "target_protocol": 1}))
     }
 
-    fn popup(&self, browser: &Browser, op: &str, more: Value) -> Value {
+    pub(crate) fn popup(&self, browser: &Browser, op: &str, more: Value) -> Value {
         let message = with(json!({"type": "request", "id": "p1", "op": op}), more);
         self.hub().popup(&self.bench.broker, &browser.channel, message.as_object().unwrap())
     }
@@ -461,7 +486,7 @@ impl FieldTargets for NoBrowser {
 }
 
 /// Put more keys into an object. A null takes a key away.
-fn with(mut object: Value, more: Value) -> Value {
+pub(crate) fn with(mut object: Value, more: Value) -> Value {
     let Value::Object(more) = more else { panic!("an object") };
     for (key, value) in more {
         if value.is_null() {
@@ -473,7 +498,7 @@ fn with(mut object: Value, more: Value) -> Value {
     object
 }
 
-fn login(vault: &mut Vault, title: &str, username: &str, password: &str, url: &str) {
+pub(crate) fn login(vault: &mut Vault, title: &str, username: &str, password: &str, url: &str) {
     let root = vault.root_group().unwrap();
     vault.add_entry(root, NewEntry { title, username, password, url: Some(url), ..NewEntry::default() });
 }
@@ -512,7 +537,7 @@ fn withdraw(lab: &Lab) {
 }
 
 /// The version before the fourth part, with another build.
-fn other_build() -> String {
+pub(crate) fn other_build() -> String {
     format!("{}.65535", *EXTENSION_VERSION)
 }
 

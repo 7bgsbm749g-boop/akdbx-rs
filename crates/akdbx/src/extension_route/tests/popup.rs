@@ -155,7 +155,7 @@ fn a_card_is_listed_in_every_frame_of_the_rule() {
         let place = place(3, &chain);
         let found = rows(&lab, &browser, "card", &place).unwrap();
         let handle = &found[0]["handle"];
-        let row = json!({"title": "Card", "brand": "Visa", "last_four": "1111", "handle": handle});
+        let row = json!({"title": "Card", "brand": "visa", "last_four": "1111", "handle": handle});
         assert_eq!(found, [row]);
         let more = json!({"roles": ["cc-number", "cc-exp", "cc-csc"], "formats": {"cc-exp": "MM/YY"}});
         let answer = release(&lab, &browser, handle, &place, more);

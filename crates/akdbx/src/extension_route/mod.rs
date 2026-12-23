@@ -35,7 +35,7 @@ pub mod refusals;
 mod routed;
 pub mod seal;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub mod versions;
 
 #[cfg(unix)]

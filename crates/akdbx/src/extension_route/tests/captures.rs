@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::broker_identity::{Identity, canonical_bytes};
-use crate::site_url::canonical_origin;
+use crate::site_url::https_origin;
 use crate::target_error::TargetError;
 use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier};
 
@@ -34,7 +34,7 @@ fn read(lab: &Lab, pin: &Value, url: &str) -> Result<String, TargetError> {
     let taken = lab.hub().take(pin["target"].as_str().unwrap(), PinKind::Read)?;
     let taken = taken.ok_or(TargetError::Unavailable)?;
     let deadline = lab.bench.broker.clock.now() + 4.0;
-    let value = lab.hub().read(&taken, &[canonical_origin(url).unwrap()], &|| true, deadline)?;
+    let value = lab.hub().read(&taken, &[https_origin(url).unwrap()], &|| true, deadline)?;
     Ok(value.to_string())
 }
 
@@ -242,7 +242,7 @@ fn a_state_message_signs_the_keys_of_its_connection() {
         |browser: &Browser| lab.hub().state_message(&lab.bench.broker, &browser.channel, Some("attached"));
     let (first, second) = (lab.attach(&tabs()), lab.attach(&tabs()));
     let message = state(&first);
-    let statement = json!({"type": "akdbx-channel", "v": 1, "key_id": identity.message()["key_id"],
+    let statement = json!({"type": "akdbx-channel", "v": 1, "key_id": identity.key_id,
                            "broker_key": b64u(first.channel.broker_public_key()),
                            "extension_key": b64u(&first.fake.keys.public)});
     let signature = unb64u(message["channel_signature"].as_str().unwrap(), 64).unwrap();

@@ -15,6 +15,9 @@
 //!
 //! A registration here is saved at once, as KeePassXC does. The entry's earlier values stay in its history.
 
+#[cfg(test)]
+mod tests;
+
 use crate::broker::{Broker, EntryRef};
 use crate::entries::{
     self, Fields, append_entry, group_by_uuid, group_for, is_card, is_identity, is_secret_record, metadata,

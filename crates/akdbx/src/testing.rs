@@ -1,6 +1,6 @@
 //! Helpers for the unit tests of this crate.
 
-use crate::broker::{Broker, OpenVault};
+use crate::broker::{Broker, OpenVault, Settings};
 use crate::cards::{Delivery, Pin, PinRefusal, Targets};
 use crate::clock::Clock;
 use crate::json::{Object, Value, json};
@@ -58,12 +58,14 @@ impl Bench {
         let vault = store.open(Some(MASTER), None, None).expect("the vault");
         let times = Arc::new(Mutex::new((1000.0, crate::clock::wall().floor() + 100.0)));
         let (first, second) = (times.clone(), times.clone());
-        let broker = Broker::new(
-            Some(OpenVault { vault: vault.into(), store: Some(Arc::new(store)) }),
-            3600,
-            Clock::new(move || first.lock().0),
-            Clock::new(move || second.lock().1),
-        );
+        let broker = Broker::start(Settings {
+            vault: Some(OpenVault { vault: vault.into(), store: Some(Arc::new(store)) }),
+            clock: Clock::new(move || first.lock().0),
+            wall_clock: Clock::new(move || second.lock().1),
+            sms_sources: Some(path.with_file_name("sms-sources.json")),
+            ..Settings::default()
+        })
+        .expect("a broker");
         broker.writes.set_public_base(Some("https://node.example:9443".to_owned()));
         Bench { broker, path, times, _folder: folder }
     }

@@ -394,7 +394,7 @@ fn a_code_pin_needs_an_extension_that_knows_it() {
 
 #[test]
 fn a_code_needs_the_origin_of_its_frame_in_the_request_and_the_entry() {
-    const AUTH: &str = "https://auth.example.com/login";
+    const AUTH: &str = "https://auth.example.com/login?code=1";
     for (url, entry, fills) in
         [(LOGIN, LOGIN, false), (AUTH, LOGIN, false), (LOGIN, AUTH, false), (AUTH, AUTH, true)]
     {
@@ -403,7 +403,8 @@ fn a_code_needs_the_origin_of_its_frame_in_the_request_and_the_entry() {
         let more = with(child("https://auth.example.com"), json!({"mode": "totp"}));
         let pin = lab.pin_password(&browser, 3, "AUTH", LOGIN, more);
         assert_eq!(pin["ok"], true);
-        assert_eq!(fill_totp(&lab, &pin, url)["ok"], fills, "{url} {entry}");
+        let answer = fill_totp(&lab, &pin, url);
+        assert_eq!(answer["ok"], fills, "{url} {entry} {answer}");
         assert_eq!(browser.model().filled.len(), usize::from(fills));
     }
 }

@@ -579,20 +579,15 @@ fn a_refusal_names_only_a_known_check() {
     let lab = Lab::cards();
     let codes = Codes::new(&lab);
     let browser = lab.attach(&checkout(&[]));
-    let reasons = |reason: Value| {
-        browser.model().pin_reason = Some(reason);
-        let Err(PinError::Target(code)) = codes.pin(&browser, json!({})) else { panic!() };
-        [Card, Identity]
-            .map(|kind| pin(&lab, &browser, kind, "TOP", json!({})))
-            .into_iter()
-            .collect::<Vec<_>>()
-            == [Card, Identity].map(|kind| code.reason().map_or(refused(kind), |reason| named(reason, kind)))
-            && code.reason() == Some("field-hidden")
+    let pins = |reason: &Value| {
+        browser.model().pin_reason = Some(reason.clone());
+        let Err(PinError::Target(code)) = codes.pin(&browser, json!({})) else { panic!("{reason}") };
+        ([Card, Identity].map(|kind| pin(&lab, &browser, kind, "TOP", json!({}))), code.reason())
     };
-    assert!(reasons(json!("field-hidden")));
+    let known = [Card, Identity].map(|kind| named("field-hidden", kind));
+    assert_eq!(pins(&json!("field-hidden")), (known, Some("field-hidden")));
     for other in [json!("no-such-check"), json!("tab-url"), json!("field hidden"), json!(7)] {
-        assert!(!reasons(other.clone()));
-        assert_eq!(pin(&lab, &browser, Card, "TOP", json!({})), refused(Card), "{other}");
+        assert_eq!(pins(&other), ([Card, Identity].map(refused), None), "{other}");
     }
     assert!(!browser.holds(&lab));
 }
@@ -621,9 +616,11 @@ fn a_text_stays_in_the_inbox_until_a_fill_has_started() {
     };
     sms.receive(&token, "Google", TEXT);
     let kept = inbox();
-    let identity = pin(&lab, &browser, Identity, "TOP", json!({}));
-    let webhook = code_target(&lab, &browser, "webhook-url");
-    for target in [identity, webhook] {
+    for other in [Identity, Code] {
+        let target = match other {
+            Identity => pin(&lab, &browser, Identity, "TOP", json!({})),
+            _ => code_target(&lab, &browser, "webhook-url"),
+        };
         assert_eq!(send(&target, &kept[0]), refused(Code));
         assert!(!browser.holds(&lab) && inbox() == kept);
     }
