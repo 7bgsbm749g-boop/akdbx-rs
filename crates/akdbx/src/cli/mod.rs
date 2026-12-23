@@ -19,6 +19,8 @@ pub mod request;
 #[cfg(target_os = "linux")]
 mod restart;
 mod secret;
+#[cfg(unix)]
+mod serve;
 mod write;
 
 use crate::args::{Exit, Matches, Value};
@@ -62,6 +64,10 @@ fn run(mut args: Matches) -> Step<i32> {
     locate::broker_uid(&mut args)?;
     let origin = locate::unlock_origin(&args);
     let socket = locate::socket(&mut args)?;
+    #[cfg(unix)]
+    if command == "serve" {
+        return serve::run(&args, &origin, &socket);
+    }
     let client = Client {
         socket,
         // A UID outside the system's range matches no account.

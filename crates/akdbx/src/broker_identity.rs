@@ -253,7 +253,7 @@ fn name_of(endpoint: &[u8]) -> String {
 /// The path without symbolic links, `.` and `..`. A part that does not exist or cannot be read stays as it is, and
 /// so does a link that leads to itself.
 #[cfg(unix)]
-fn real_path(path: &Path) -> std::io::Result<PathBuf> {
+pub(crate) fn real_path(path: &Path) -> std::io::Result<PathBuf> {
     use std::collections::HashMap;
     use std::path::Component;
     enum Step {
