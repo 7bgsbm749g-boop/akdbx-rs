@@ -52,6 +52,7 @@ pub mod site_access_server;
 pub mod site_url;
 pub mod sms;
 pub mod target;
+pub mod target_error;
 #[cfg(test)]
 mod testing;
 pub mod text;
