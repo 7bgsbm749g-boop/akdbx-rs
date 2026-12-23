@@ -7,9 +7,14 @@ use idna_adapter::{Adapter, JoiningTypeMask};
 use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-/// The text is not an address that can be used. The caller has its own message.
+/// Why a text is not a site address that can be used.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct InvalidUrl;
+pub enum InvalidUrl {
+    /// The text cannot be read as an address.
+    Unreadable,
+    /// The address has no usable site: another scheme, a user name, or a damaged host.
+    Refused,
+}
 
 impl fmt::Display for InvalidUrl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -18,6 +23,8 @@ impl fmt::Display for InvalidUrl {
 }
 
 impl std::error::Error for InvalidUrl {}
+
+use InvalidUrl::{Refused, Unreadable};
 
 type Result<T> = std::result::Result<T, InvalidUrl>;
 
@@ -31,7 +38,7 @@ pub struct UrlParts {
     pub fragment: String,
 }
 
-fn split_once_or<'a>(text: &'a str, mark: char) -> (&'a str, &'a str) {
+fn split_once_or(text: &str, mark: char) -> (&str, &str) {
     text.split_once(mark).unwrap_or((text, ""))
 }
 
@@ -42,7 +49,7 @@ fn after_last(text: &str, mark: char) -> &str {
 
 fn check_brackets(netloc: &str) -> Result<()> {
     if netloc.contains('[') != netloc.contains(']') {
-        return Err(InvalidUrl);
+        return Err(Unreadable);
     }
     if !netloc.contains('[') {
         return Ok(());
@@ -52,21 +59,21 @@ fn check_brackets(netloc: &str) -> Result<()> {
         Some((before, bracketed)) => {
             let (host, port) = split_once_or(bracketed, ']');
             if !before.is_empty() || !(port.is_empty() || port.starts_with(':')) {
-                return Err(InvalidUrl);
+                return Err(Unreadable);
             }
             host
         }
         None => split_once_or(address, ':').0,
     };
     if let Some(future) = host.strip_prefix('v') {
-        let (version, address) = future.split_once('.').ok_or(InvalidUrl)?;
+        let (version, address) = future.split_once('.').ok_or(Unreadable)?;
         let hex = !version.is_empty() && version.bytes().all(|b| b.is_ascii_hexdigit());
         let address = !address.is_empty() && !address.contains('\n');
-        return if hex && address { Ok(()) } else { Err(InvalidUrl) };
+        return if hex && address { Ok(()) } else { Err(Unreadable) };
     }
     match parse_ip(host) {
         Some(Ip::V6(_)) => Ok(()),
-        _ => Err(InvalidUrl),
+        _ => Err(Unreadable),
     }
 }
 
@@ -78,7 +85,7 @@ fn check_expansion(netloc: &str) -> Result<()> {
     let plain: String = netloc.chars().filter(|c| !"@:#?".contains(*c)).collect();
     let expanded = text::nfkc(&plain);
     if plain != expanded && expanded.contains(['/', '?', '#', '@', ':']) {
-        return Err(InvalidUrl);
+        return Err(Unreadable);
     }
     Ok(())
 }
@@ -142,11 +149,11 @@ impl UrlParts {
             return Ok(None);
         }
         if !port.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(InvalidUrl);
+            return Err(Unreadable);
         }
         port.trim_start_matches('0')
             .parse()
-            .or(if port.bytes().all(|b| b == b'0') { Ok(0) } else { Err(InvalidUrl) })
+            .or(if port.bytes().all(|b| b == b'0') { Ok(0) } else { Err(Unreadable) })
             .map(Some)
     }
 }
@@ -236,27 +243,27 @@ fn ascii_label(adapter: &Adapter, label: &str) -> Result<String> {
                 Some(rest) if !rest.contains('-') => rest,
                 _ => encoded,
             };
-            punycode::decode(encoded).ok_or(InvalidUrl)?
+            punycode::decode(encoded).ok_or(Refused)?
         }
-        Some(_) => return Err(InvalidUrl),
+        Some(_) => return Err(Refused),
         None => label.chars().collect(),
     };
     let joined = |(place, c): (usize, &char)| {
         !matches!(c, '\u{200c}' | '\u{200d}') || joiner_allowed(adapter, &decoded, place)
     };
     if !decoded.iter().enumerate().all(joined) {
-        return Err(InvalidUrl);
+        return Err(Refused);
     }
     if label.is_ascii() {
         return Ok(label.to_owned());
     }
-    Ok(format!("xn--{}", punycode::encode_str(label).ok_or(InvalidUrl)?))
+    Ok(format!("xn--{}", punycode::encode_str(label).ok_or(Refused)?))
 }
 
 /// The ASCII form of a host name. It keeps apart the names that older rules join, such as `faß` and `fass`.
 fn ascii_host(host: &str) -> Result<String> {
     if host.chars().count() > LONGEST_NAME {
-        return Err(InvalidUrl);
+        return Err(Unreadable);
     }
     let adapter = Adapter::new();
     let mapped: String = if host.is_ascii() {
@@ -265,7 +272,7 @@ fn ascii_host(host: &str) -> Result<String> {
         adapter.map_normalize(host.chars()).collect()
     };
     if mapped.contains('\u{fffd}') {
-        return Err(InvalidUrl);
+        return Err(Unreadable);
     }
     let labels: Vec<String> =
         mapped.split('.').map(|label| ascii_label(&adapter, label)).collect::<Result<_>>()?;
@@ -274,7 +281,7 @@ fn ascii_host(host: &str) -> Result<String> {
         _ => &labels[..],
     };
     if checked.is_empty() || checked.iter().any(|label| label.is_empty() || label.len() > 63) {
-        return Err(InvalidUrl);
+        return Err(Refused);
     }
     Ok(labels.join(".").to_ascii_lowercase())
 }
@@ -285,12 +292,15 @@ pub fn site_origin(url: &str) -> Result<Origin> {
     let secure = match parts.scheme.as_str() {
         "https" => true,
         "http" => false,
-        _ => return Err(InvalidUrl),
+        _ => return Err(Refused),
     };
-    let host = parts.hostname().ok_or(InvalidUrl)?;
+    let host = parts.hostname().ok_or(Refused)?;
+    if parts.has_userinfo() {
+        return Err(Refused);
+    }
     let port = parts.port()?;
-    if parts.has_userinfo() || port == Some(0) {
-        return Err(InvalidUrl);
+    if port == Some(0) {
+        return Err(Refused);
     }
     let host = match parse_ip(&host) {
         Some(address) => address.to_string(),
@@ -304,17 +314,16 @@ pub fn https_origin(url: &str) -> Result<Origin> {
     let plain = url.len() <= 4096 && url.bytes().all(|b| (0x21..0x7f).contains(&b) && b != b'\\');
     match site_origin(url) {
         Ok(origin) if plain && origin.secure => Ok(origin),
-        _ => Err(InvalidUrl),
+        _ => Err(Refused),
     }
 }
 
 /// The origin when the text is exactly its browser form: no path, query, fragment or default port.
 pub fn canonical_origin(value: &str) -> Result<Origin> {
     if value.is_empty() || value.len() > 512 {
-        return Err(InvalidUrl);
+        return Err(Refused);
     }
-    https_origin(value)
-        .and_then(|origin| if origin.to_string() == value { Ok(origin) } else { Err(InvalidUrl) })
+    https_origin(value).and_then(|origin| if origin.to_string() == value { Ok(origin) } else { Err(Refused) })
 }
 
 const NOT_WEB: [&str; 14] = [
@@ -372,15 +381,15 @@ pub fn normalize_site_url(typed: &str) -> Result<String> {
         if let Some((scheme, _)) = typed.split_once(':')
             && NOT_WEB.contains(&scheme.to_lowercase().as_str())
         {
-            return Err(InvalidUrl);
+            return Err(Refused);
         }
         if typed.starts_with("//") { format!("https:{typed}") } else { format!("https://{typed}") }
     };
-    let parts = UrlParts::parse(&value)?;
-    let mut host = parts.hostname().ok_or(InvalidUrl)?;
-    let mut port = parts.port()?;
+    let parts = UrlParts::parse(&value).or(Err(Refused))?;
+    let mut host = parts.hostname().ok_or(Refused)?;
+    let mut port = parts.port().or(Err(Refused))?;
     if !matches!(parts.scheme.as_str(), "http" | "https") || parts.has_userinfo() {
-        return Err(InvalidUrl);
+        return Err(Refused);
     }
     if parts.scheme == "http" && port == Some(80) {
         port = None;
@@ -388,17 +397,17 @@ pub fn normalize_site_url(typed: &str) -> Result<String> {
     if !is_ip(&host) {
         // A browser decodes an escape in the host into another spelling.
         if host.contains('%') {
-            return Err(InvalidUrl);
+            return Err(Refused);
         }
         if !host.is_ascii() {
-            host = site_origin(&format!("https://{host}"))?.host;
+            host = site_origin(&format!("https://{host}")).or(Err(Refused))?.host;
         }
         if ends_in_number(&host) {
-            return Err(InvalidUrl);
+            return Err(Refused);
         }
     }
     // Cut the rest from the typed text: the split parts lose an empty `?` or `#`.
-    let after = &value[value.find("://").ok_or(InvalidUrl)? + 3..];
+    let after = &value[value.find("://").ok_or(Refused)? + 3..];
     let skipped = parts.netloc.chars().count();
     let rest = after.char_indices().nth(skipped).map_or("", |(start, _)| &after[start..]);
     let slash = if rest.starts_with('/') { "" } else { "/" };
