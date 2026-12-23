@@ -4,6 +4,7 @@
 //! application is used for, and it must match the origin of the selected login. It is never shown as a proof of
 //! an address. For the same reason these fields never accept the content of a browser or an embedded web page.
 
+use crate::browser_card;
 use crate::clock::Clock;
 use crate::json::{Object, Value, has_only, json};
 use crate::random;
@@ -420,7 +421,7 @@ impl NativeFields {
                 answer[format!("{}_delivery", pin.kind)] = json!(DELIVERY);
                 answer
             }
-            Err(error) => fill_failure(error.started, pin.kind),
+            Err(error) => browser_card::failure(error.started, pin.kind),
         }
     }
 
@@ -443,16 +444,6 @@ impl NativeFields {
 
 fn protocol(request: &Object) -> bool {
     request.get("native_protocol").and_then(Value::as_i64) == Some(PROTOCOL)
-}
-
-/// The answer for a fill of a card detail, an address detail or a code that did not succeed.
-pub(crate) fn fill_failure(started: bool, kind: &str) -> Value {
-    let (error, delivery) = if started {
-        ("fill outcome uncertain; do not retry automatically", "uncertain")
-    } else {
-        ("fill not started: target unavailable, changed or unsupported; pin again", "not-started")
-    };
-    json!({"ok": false, "delivery": delivery, "error": format!("{kind} {error}")})
 }
 
 #[cfg(test)]

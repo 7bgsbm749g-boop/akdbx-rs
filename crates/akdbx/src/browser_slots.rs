@@ -150,7 +150,7 @@ fn real_folder(path: &Path) -> bool {
 }
 
 /// True when this broker runs in its own account, apart from the desktop user that it serves.
-fn own_account() -> bool {
+pub(crate) fn own_account() -> bool {
     #[cfg(unix)]
     return crate::runtime::serves_another_user();
     #[cfg(not(unix))]

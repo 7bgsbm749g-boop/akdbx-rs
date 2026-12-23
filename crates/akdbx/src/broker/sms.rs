@@ -2,13 +2,13 @@
 
 use super::Broker;
 use crate::android_route::{AndroidPin, Mode};
+use crate::browser_card::BrowserPin;
 use crate::browser_slots;
-use crate::card_processor::CheckoutKind;
-use crate::extension_route::{ExtensionPin, FillRoute, PinKind};
-use crate::field_targets::Fill;
+use crate::extension_route::RoutedPin;
+use crate::field_targets::{FieldPin, FieldTargets, Fill, PinContext};
 use crate::json::{Object, Value, json};
 use crate::native_fields::NativePin;
-use crate::site_url::{Origin, canonical_origin};
+use crate::site_url::Origin;
 use crate::sms::{Fault, LockedInbox, PinError, PinnedField, PinnedWindow, SmsBroker, SmsInbox};
 use crate::target::{Step, WindowPin};
 use crate::target_error;
@@ -58,19 +58,16 @@ impl PinnedField for AndroidField<'_> {
     }
 }
 
-struct ExtensionField<'a> {
-    broker: &'a Broker,
-    pin: ExtensionPin,
-    origin: Option<Origin>,
-}
+struct PageField<'a>(&'a Broker, RoutedPin<BrowserPin>);
 
-impl PinnedField for ExtensionField<'_> {
+impl PinnedField for PageField<'_> {
     fn purpose(&self) -> &str {
-        &self.pin.mode
+        self.1.field()
     }
 
+    /// The text commands compare only the site of a device's field.
     fn origin(&self) -> Option<&Origin> {
-        self.origin.as_ref()
+        None
     }
 
     fn fill(
@@ -82,7 +79,7 @@ impl PinnedField for ExtensionField<'_> {
     ) -> Result<Value, Fault> {
         let fill =
             Fill { value, field, ready, deadline: Some(deadline), notify_page: false, approved: &Vec::new };
-        Ok(self.broker.extension.fill_element(&self.pin, &fill))
+        Ok(self.0.code_targets.fill(self.1, &fill))
     }
 }
 
@@ -115,22 +112,14 @@ impl SmsBroker for Broker {
     }
 
     fn pin_code_target(&self, request: &Object) -> Result<Value, PinError> {
-        let mut request = request.clone();
-        // No code pin has the read mode, so only the route of the request and the default one count.
-        match self.route(&mut request) {
-            Some(FillRoute::Extension) => {
-                browser_slots::refuse_extension(&request).map_err(|error| PinError::Slot(error.0))?;
-                request.insert("route".to_owned(), json!(FillRoute::Extension.name()));
-                let pin = self.extension.pin_element(CheckoutKind::Code, &request, &[]);
-                pin.map_err(|error| match browser_slots::PinError::from(error) {
-                    browser_slots::PinError::Slot(error) => PinError::Slot(error.0),
-                    browser_slots::PinError::Target(error) => {
-                        error.reason().map_or(PinError::Other, PinError::Reason)
-                    }
-                })
+        let approved = || self.approved_processors();
+        let context = PinContext { approved: &approved, passed: None };
+        self.code_targets.pin(request, context).map_err(|error| match error {
+            browser_slots::PinError::Slot(error) => PinError::Slot(error.0),
+            browser_slots::PinError::Target(error) => {
+                error.reason().map_or(PinError::Other, PinError::Reason)
             }
-            _ => Err(PinError::Other),
-        }
+        })
     }
 
     fn take_native(&self, token: &Value) -> Result<Option<Box<dyn PinnedField + '_>>, Fault> {
@@ -147,11 +136,7 @@ impl SmsBroker for Broker {
 
     fn take_page_field(&self, token: &Value) -> Result<Option<Box<dyn PinnedField + '_>>, Fault> {
         let Some(token) = token.as_str() else { return Ok(None) };
-        let pin = self.extension.take(token, PinKind::Checkout(CheckoutKind::Code)).map_err(|_| Fault)?;
-        Ok(pin.map(|pin| {
-            let origin = canonical_origin(pin.frame_url()).ok();
-            Box::new(ExtensionField { broker: self, pin, origin }) as _
-        }))
+        Ok(self.code_targets.take(token).ok().map(|pin| Box::new(PageField(self, pin)) as _))
     }
 
     fn take_window(&self, token: &Value, protocol: &Value) -> Result<Box<dyn PinnedWindow + '_>, Fault> {

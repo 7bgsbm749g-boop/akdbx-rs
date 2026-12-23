@@ -197,7 +197,6 @@ pub fn value_for(
 // ----- the requests -----
 
 /// The card requests of the broker. Each runs under the vault lock.
-#[derive(Default)]
 pub struct Cards {
     pub targets: Route,
 }

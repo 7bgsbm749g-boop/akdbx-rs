@@ -13,7 +13,7 @@ use crate::browser_slots::PinError;
 use crate::card_processor::CheckoutKind;
 use crate::cards;
 use crate::entries::{CARD, IDENTITY};
-use crate::field_targets::{FieldPin, FieldTargets, Fill, PinContext};
+use crate::field_targets::{FieldTargets, Fill, PinContext};
 use crate::identities::property_key;
 use crate::json::{Object, Value, json};
 use crate::processor_list;
@@ -351,13 +351,7 @@ impl Lab {
     }
 
     pub(crate) fn empty() -> Lab {
-        let lab = Lab { bench: Bench::new() };
-        let hub = &lab.bench.broker.extension;
-        let routes =
-            |kind| Arc::new(Routes(Arc::new(RoutedTargets::new(NoBrowser(kind), hub.clone(), None, None))));
-        lab.bench.broker.cards.targets.set(routes(CheckoutKind::Card));
-        lab.bench.broker.identities.targets.set(routes(CheckoutKind::Identity));
-        lab
+        Lab { bench: Bench::new() }
     }
 
     fn cards() -> Lab {
@@ -442,47 +436,6 @@ impl Lab {
         let message = with(json!({"type": "request", "id": "p1", "op": op}), more);
         self.hub().popup(&self.bench.broker, &browser.channel, message.as_object().unwrap())
     }
-}
-
-/// The debugging route of a broker without a browser.
-struct NoBrowser(CheckoutKind);
-
-enum NoPin {}
-
-impl FieldPin for NoPin {
-    fn field(&self) -> &str {
-        match *self {}
-    }
-}
-
-impl FieldTargets for NoBrowser {
-    type Pin = NoPin;
-
-    fn kind(&self) -> CheckoutKind {
-        self.0
-    }
-
-    fn capabilities(&self) -> Object {
-        Object::new()
-    }
-
-    fn pin(&self, _request: &Object, _context: PinContext<'_>) -> Result<Value, PinError> {
-        Err(TargetError::Unavailable.into())
-    }
-
-    fn take(&self, _token: &str) -> Result<NoPin, TargetError> {
-        Err(TargetError::Unavailable)
-    }
-
-    fn fill(&self, pin: NoPin, _fill: &Fill<'_>) -> Value {
-        match pin {}
-    }
-
-    fn prune(&self) {}
-
-    fn clear(&self) {}
-
-    fn close(&self) {}
 }
 
 /// Put more keys into an object. A null takes a key away.

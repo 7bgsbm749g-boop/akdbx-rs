@@ -7,6 +7,7 @@ use crate::browser_password::endpoint::endpoint;
 use crate::browser_slots::{self, PinError};
 use crate::extension_route::FillRoute;
 use crate::failure::{Failure, Outcome};
+use crate::field_targets::FieldTargets;
 use crate::fill_approvals;
 use crate::fill_log::{self, Note};
 use crate::json::{Object, Value, has_only, json, refused};
@@ -15,8 +16,8 @@ use crate::notifications::{self, StateError};
 use crate::target_error::{self, TargetError};
 use crate::writes::{self, App, Kind, Writes};
 use crate::{
-    browser_password, cards, identities, password_frames, processor_list, reasons, selection, sms, ssh_keys,
-    totp, totp_capture,
+    browser_password, cards, identities, page_shape, password_frames, processor_list, reasons, selection,
+    sms, ssh_keys, totp, totp_capture,
 };
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
@@ -443,8 +444,18 @@ impl Broker {
     }
 
     /// The structure of one field for a test. This reads no vault, value or pin.
-    fn capture_page_shape(&self, _request: &Object) -> Value {
-        refused("page shape not captured: target unavailable, changed or unsupported")
+    fn capture_page_shape(&self, request: &Object) -> Value {
+        let approved = || self.approved_processors();
+        page_shape::capture(&self.card_targets.cdp.shape_source(&approved), request, None).unwrap_or_else(
+            |error| {
+                refused(match error {
+                    PinError::Slot(error) => error.0,
+                    PinError::Target(_) => {
+                        "page shape not captured: target unavailable, changed or unsupported".to_owned()
+                    }
+                })
+            },
+        )
     }
 
     fn request_app_approval(&self, request: &Object) -> Value {
@@ -466,6 +477,10 @@ impl Broker {
         };
         add(json!({"ok": true, "version": crate::VERSION, "lock_timeout_seconds": self.session.timeout}));
         add(self.extension.capabilities(self));
+        add(Value::Object(self.card_targets.capabilities()));
+        add(Value::Object(self.identity_targets.capabilities()));
+        add(Value::Object(self.code_targets.capabilities()));
+        add(Value::Object(page_shape::capabilities()));
         add(identities::capabilities());
         add(writes::page_lifetime_capabilities());
         add(writes::sso_capabilities());

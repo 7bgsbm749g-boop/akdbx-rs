@@ -1,17 +1,22 @@
 //! Read JSON lists `[function, argument...]`, one per line, and print the answer of each browser rule as JSON.
 
+use akdbx::browser_card::{self, BrowserFields, CardFields, FieldKind};
+use akdbx::browser_code::CodeFields;
+use akdbx::browser_identity::{self, IdentityFields};
 use akdbx::browser_password::cdp::Cdp;
 use akdbx::browser_password::endpoint::{Connector, Profile, parse_port_file};
 use akdbx::browser_password::{self as password, BrowserPasswords};
 use akdbx::browser_slots::{self, BrowserSlots, PinError};
 use akdbx::card_processor::{self as cards, CheckoutKind};
 use akdbx::clock::Clock;
+use akdbx::devtools_handoff as handoff;
+use akdbx::field_targets::{FieldTargets, PinContext};
 use akdbx::json::{Object, Value, json, spaced};
 use akdbx::page_shape::{self, ShapeSource};
 use akdbx::target_error::TargetError;
 use akdbx::{browser_code, field_rules, password_frames, public_suffix};
 use std::io::{BufRead, stdin};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -52,6 +57,8 @@ fn script(name: &str) -> &'static str {
         "GUARD" => &cards::GUARD,
         "PIN_SCRIPT" => &cards::PIN_SCRIPT,
         "CODE_PIN_SCRIPT" => &browser_code::CODE_PIN_SCRIPT,
+        "POPUP_PIN_SCRIPT" => &browser_identity::POPUP_PIN_SCRIPT,
+        "DIGIT_PIN_SCRIPT" => &browser_identity::DIGIT_PIN_SCRIPT,
         "SHAPE_SCRIPT" => &page_shape::SCRIPT,
         _ => panic!("no such script"),
     }
@@ -69,6 +76,101 @@ fn reaches(send: impl FnOnce(Connector) -> Result<Value, PinError>) -> Value {
         Err(PinError::Slot(error)) => json!(error.0),
         _ => json!(reached.load(Ordering::SeqCst)),
     }
+}
+
+fn manager<K: FieldKind>(configured: bool, connector: Connector) -> BrowserFields<K> {
+    let profile = configured.then(|| Profile::Folder(PathBuf::from("/nonexistent/profile")));
+    BrowserFields::with_connector(profile, None, Clock::monotonic(), connector)
+}
+
+/// The refusal of a pin request, or `reached` when it comes to the browser.
+fn checkout_pin<K: FieldKind>(request: &Object, approved: &[String]) -> Value {
+    let reached = Arc::new(AtomicBool::new(false));
+    let seen = reached.clone();
+    let fields = manager::<K>(
+        true,
+        Box::new(move |_| {
+            seen.store(true, Ordering::SeqCst);
+            Err(TargetError::Unavailable)
+        }),
+    );
+    let context = PinContext { approved: &|| approved.to_vec(), passed: None };
+    match fields.pin(request, context) {
+        _ if reached.load(Ordering::SeqCst) => json!("reached"),
+        Ok(_) => json!("pinned"),
+        Err(PinError::Slot(error)) => json!(error.0),
+        Err(PinError::Target(error)) => json!([error.reason(), browser_card::pin_failure(error, K::KIND)]),
+    }
+}
+
+fn manager_status<K: FieldKind>(configured: bool) -> Value {
+    manager::<K>(configured, Box::new(|_| Err(TargetError::Unavailable))).capabilities().into()
+}
+
+/// The functions for a connection that comes with a request. They run in a broker of this user, or in one that
+/// serves another user.
+#[cfg(unix)]
+fn handoff_rule(call: &[Value]) -> Value {
+    use akdbx::runtime::{own_uid, set_client_uid};
+
+    let serve = |own: &Value| set_client_uid((*own == true).then(|| own_uid() + 1000)).expect("a user");
+    let sockets = |count: u64| {
+        let open = |_| std::fs::File::open("/dev/null").expect("a file").into();
+        (0..count).map(open).collect::<Vec<handoff::PassedSocket>>()
+    };
+    let default_route = || text(&call[3]);
+    match text(&call[0]) {
+        "accept" => {
+            let mut sockets = sockets(call[2].as_u64().expect("a number"));
+            match handoff::accept(object(&call[1]).clone(), &mut sockets, default_route()) {
+                Ok((rest, passed)) => json!([rest, passed.is_some(), sockets.len()]),
+                Err(_) => json!(["refused", sockets.len()]),
+            }
+        }
+        "take-lent" => {
+            let mut taken = Vec::new();
+            let copy = |_| match call[2] == true {
+                true => Ok(sockets(1).remove(0)),
+                false => Err(std::io::ErrorKind::NotFound.into()),
+            };
+            match handoff::take_lent(object(&call[1]).clone(), &mut taken, default_route(), copy) {
+                Ok(rest) => json!([rest, taken.len()]),
+                Err(_) => json!(["refused", taken.len()]),
+            }
+        }
+        "own-status" => {
+            serve(&call[1]);
+            let profile = |index: usize| call[index].as_str().map(Path::new);
+            let [password, card, identity, code] = [2, 3, 4, 5].map(profile);
+            handoff::capabilities(&handoff::Profiles { password, card, identity, code }).into()
+        }
+        "refusal" => {
+            serve(&call[1]);
+            json!(handoff::refusal(text(&call[2])))
+        }
+        "restrict" => {
+            serve(&call[1]);
+            handoff::restrict(object(&call[2]).clone()).into()
+        }
+        "default-route" => {
+            serve(&call[1]);
+            json!(handoff::default_route(text(&call[2]), call[3] == true))
+        }
+        "client-handoff" => {
+            let uid = own_uid() + if call[1] == true { 1000 } else { 0 };
+            let mut payload = object(&call[3]).clone();
+            match handoff::client_handoff(Some(uid), object(&call[2]), &mut payload, text(&call[4])) {
+                Ok(found) => json!([found.is_some(), payload]),
+                Err(error) => json!([error.0, payload]),
+            }
+        }
+        _ => panic!("no such function"),
+    }
+}
+
+#[cfg(not(unix))]
+fn handoff_rule(_call: &[Value]) -> Value {
+    panic!("no such function")
 }
 
 fn run(call: &[Value]) -> Value {
@@ -155,7 +257,41 @@ fn run(call: &[Value]) -> Value {
             };
             page_shape::capture(&source, object(&call[1]), None)
         }),
-        _ => panic!("no such function"),
+        "checkout-pin" => {
+            let (request, approved) = (object(&call[2]), texts(&call[3]));
+            match text(&call[1]) {
+                "card" => checkout_pin::<CardFields>(request, &approved),
+                "identity" => checkout_pin::<IdentityFields>(request, &approved),
+                _ => checkout_pin::<CodeFields>(request, &approved),
+            }
+        }
+        "manager-status" => match text(&call[1]) {
+            "card" => manager_status::<CardFields>(call[2] == true),
+            "identity" => manager_status::<IdentityFields>(call[2] == true),
+            _ => manager_status::<CodeFields>(call[2] == true),
+        },
+        "card-port-file" => {
+            json!(browser_card::parse_port_file(text(&call[1])).map(|endpoint| endpoint.to_string()))
+        }
+        "failure" => browser_card::failure(call[1] == true, text(&call[2])),
+        "pin-failure" => {
+            let kind = CheckoutKind::parse(text(&call[2])).expect("a kind");
+            browser_card::pin_failure(TargetError::named(call[1].as_str()), kind)
+        }
+        "status-rules" => {
+            let status = object(&call[1]);
+            json!([
+                handoff::own_account(status),
+                handoff::broker_refuses_cdp(status),
+                handoff::broker_refuses_sinks(status)
+            ])
+        }
+        _ => {
+            let answer = handoff_rule(call);
+            #[cfg(unix)]
+            akdbx::runtime::set_client_uid(None).expect("no user");
+            answer
+        }
     }
 }
 

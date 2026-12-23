@@ -462,27 +462,20 @@ fn no_approval() -> Vec<String> {
 }
 
 /// The manager of code pins, as the broker's text commands use it.
-struct Codes<'a> {
-    lab: &'a Lab,
-    targets: RoutedTargets<NoBrowser>,
-}
+struct Codes<'a>(&'a Lab);
 
 impl Codes<'_> {
-    fn new(lab: &Lab) -> Codes<'_> {
-        Codes { lab, targets: RoutedTargets::new(NoBrowser(Code), lab.hub().clone(), None, None) }
-    }
-
     fn pin(&self, browser: &Browser, more: Value) -> Result<Value, PinError> {
         let request = json!({"action": "pin-code-target", "code_protocol": 1, "page_id": browser.page(5),
                              "frame_id": "TOP", "top_url": TOP, "frame_url": TOP, "selector": "#otp",
                              "field": "one-time-code", "route": "extension"});
         let context = PinContext { approved: &no_approval, passed: None };
-        self.targets.pin(with(request, more).as_object().unwrap(), context)
+        self.0.bench.broker.code_targets.pin(with(request, more).as_object().unwrap(), context)
     }
 
     fn fill(&self, pin: &Value) -> Result<Value, TargetError> {
-        let pin = self.targets.take(pin["target"].as_str().unwrap())?;
-        let deadline = Some(self.lab.bench.broker.clock.now() + 4.0);
+        let pin = self.0.bench.broker.code_targets.take(pin["target"].as_str().unwrap())?;
+        let deadline = Some(self.0.bench.broker.clock.now() + 4.0);
         let fill = Fill {
             value: "482913",
             field: "one-time-code",
@@ -491,14 +484,14 @@ impl Codes<'_> {
             notify_page: false,
             approved: &no_approval,
         };
-        Ok(self.targets.fill(pin, &fill))
+        Ok(self.0.bench.broker.code_targets.fill(pin, &fill))
     }
 }
 
 #[test]
 fn a_code_fills_its_own_pin_once() {
     let lab = Lab::empty();
-    let codes = Codes::new(&lab);
+    let codes = Codes(&lab);
     let otp = format!("{TOP}/otp");
     let browser = lab.attach(&checkout(&[("SAME", &otp, "TOP")]));
     for (document, url) in [("TOP", TOP), ("SAME", otp.as_str())] {
@@ -516,7 +509,7 @@ fn a_code_fills_its_own_pin_once() {
 #[test]
 fn a_code_pin_needs_the_exact_address_of_a_frame_of_the_origin() {
     let lab = Lab::empty();
-    let codes = Codes::new(&lab);
+    let codes = Codes(&lab);
     let (foreign, site) = ("https://pay.example.net/otp", "https://auth.example.com/otp");
     let mut tabs = checkout(&[("FOREIGN", foreign, "TOP"), ("SITE", site, "TOP")]);
     let plain = "http://shop.example.com/checkout";
@@ -549,7 +542,7 @@ fn a_code_pin_needs_the_exact_address_of_a_frame_of_the_origin() {
 #[test]
 fn a_refused_code_uses_up_the_pin_and_only_a_started_fill_is_uncertain() {
     let lab = with_identity(&[("given-name", "Synthetic")]);
-    let codes = Codes::new(&lab);
+    let codes = Codes(&lab);
     let browser = lab.attach(&checkout(&[]));
     let gone = |pin: &Value| {
         assert_eq!(codes.fill(pin), Err(TargetError::Unavailable));
@@ -577,7 +570,7 @@ fn a_refused_code_uses_up_the_pin_and_only_a_started_fill_is_uncertain() {
 #[test]
 fn a_refusal_names_only_a_known_check() {
     let lab = Lab::cards();
-    let codes = Codes::new(&lab);
+    let codes = Codes(&lab);
     let browser = lab.attach(&checkout(&[]));
     let pins = |reason: &Value| {
         browser.model().pin_reason = Some(reason.clone());

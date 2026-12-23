@@ -5,12 +5,17 @@
 //! `auth.example.com` in a process of its own, so frames in the tab's process and outside it both run.
 #![cfg(target_os = "linux")]
 
+use akdbx::browser_card::{self, BrowserCards, BrowserFields, FieldKind};
+use akdbx::browser_code::BrowserCodes;
+use akdbx::browser_identity::BrowserIdentities;
 use akdbx::browser_password::cdp::{self, Cdp, Limits, PASSWORD_LIMITS};
-use akdbx::browser_password::endpoint::{self, Connector, Profile};
+use akdbx::browser_password::endpoint::{self, Connector, Endpoint, Profile};
 use akdbx::browser_password::{BrowserPasswords, DELIVERY, FILL, Mode};
 use akdbx::browser_slots::PinError;
 use akdbx::card_processor::{self, FrameTarget, Held, PIN_SCRIPT, PinOptions};
 use akdbx::clock::{self, Clock};
+use akdbx::devtools_handoff::PassedDevTools;
+use akdbx::field_targets::{FieldTargets, Fill, PinContext};
 use akdbx::json::{Object, Value, json};
 use akdbx::page_shape::{self, ShapeSource};
 use akdbx::password_frames;
@@ -22,7 +27,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::thread::sleep;
@@ -37,11 +42,36 @@ use x11rb::wrapper::ConnectionExt as _;
 /// A busy computer must not fail these tests, so a call may take longer than usual.
 const LIMITS: Limits = Limits { timeout: Duration::from_secs(20), ..PASSWORD_LIMITS };
 
-const HOSTS: [&str; 4] = ["login.example.com", "auth.example.com", "sso.example.com", "evil.example.net"];
+const HOSTS: [&str; 5] = [
+    "login.example.com",
+    "auth.example.com",
+    "sso.example.com",
+    "evil.example.net",
+    // A listed payment processor. Its name goes to the loopback server too.
+    "www.computop-paygate.com",
+];
 const FORM: &str = "<!doctype html><style>body{margin:0}input{display:block;width:200px;height:20px;margin:2px}\
 </style><form><input id=username autocomplete=username><input id=password type=password \
 autocomplete=current-password></form>";
 const CARD: &str = "<!doctype html><style>body{margin:0}</style><input id=number autocomplete=cc-number>";
+const HOSTED_URL: &str = "https://www.computop-paygate.com/payssl.aspx";
+const CHECKOUT: &str = "<!doctype html><style>body{margin:0}input,select,button{display:block;width:200px;height:20px;\
+margin:2px}</style><input id=number autocomplete=cc-number><input id=csc autocomplete=cc-csc><input id=plain>\
+<select id=years autocomplete=cc-exp-year><option value=''></option><option value=2031>2031</option></select>\
+<button type=button id=month aria-haspopup=listbox aria-controls=months aria-expanded=false>Month</button>\
+<ul id=months role=listbox hidden><li role=option>08</li><li role=option>09</li></ul>\
+<input id=tel autocomplete=tel><input id=mail autocomplete=email><input id=born type=date autocomplete=bday>\
+<input id=otp><input id=short maxlength=4><input id=secret type=password><script>\
+window.events = []; document.addEventListener('input', e => events.push(e.target.id));\
+month.onclick = () => { months.hidden = !months.hidden; month.setAttribute('aria-expanded', !months.hidden); };\
+months.onclick = e => { month.textContent = e.target.textContent; month.onclick(); };</script>";
+/// Two boxes for digits of a phone number, and two that show the known ones. The focus moves on after each digit.
+const DIGITS: &str = "<!doctype html><style>input{width:30px}</style><div><input maxlength=1 id=a><input maxlength=1 \
+id=b><input maxlength=1 id=c disabled value=2><input maxlength=1 id=d disabled value=8></div>\
+<script>a.oninput = () => b.focus()</script>";
+const HOSTED: &str =
+    "<!doctype html><style>body{margin:0}</style><input id=number autocomplete=off><input id=other>";
+const NUMBER: &str = "4111111111111111";
 const VALUE: &str = "SynthCapture-0123456789abcdef";
 const OTHER: &str = "SynthOther-fedcba9876543210";
 const KEY_URI: &str = "otpauth://totp/Synthetic:a?secret=JBSWY3DPEHPK3PXP&issuer=Synthetic";
@@ -78,6 +108,13 @@ fn page(path: &str) -> String {
             frame("https://sso.example.com/form", "sandbox='allow-scripts allow-same-origin allow-forms'")
         }
         "/shop" => frame("https://evil.example.net/card", ""),
+        "/checkout" => CHECKOUT.into(),
+        "/digits" => DIGITS.into(),
+        "/payssl.aspx" => HOSTED.into(),
+        "/posted" => format!(
+            "<form id=post method=post target=hosted action=\"{HOSTED_URL}\"></form><iframe id=f name=hosted \
+             style=\"width:280px;height:110px;border:0\"></iframe><script>post.submit()</script>"
+        ),
         "/shop-same-site" => frame("https://sso.example.com/card", ""),
         "/secret-frame" => frame("https://sso.example.com/secret", ""),
         "/secret-cross-site-frame" => frame("https://evil.example.net/secret", ""),
@@ -287,6 +324,9 @@ impl Drop for Owned {
 
 struct Lab {
     passwords: BrowserPasswords,
+    cards: BrowserCards,
+    identities: BrowserIdentities,
+    codes: BrowserCodes,
     race: Race,
     observer: Arc<Observer>,
     profile: PathBuf,
@@ -428,14 +468,25 @@ impl Lab {
         display.map_window(other_window).unwrap();
         display.sync().unwrap();
         let race = Race::default();
-        let hook = race.clone();
-        let connector: Connector = Box::new(move |profile| {
-            let inner = endpoint::open(profile, endpoint::endpoint, LIMITS)?;
-            Ok(Box::new(Racing { inner, race: hook.clone() }))
-        });
-        let passwords = BrowserPasswords::with_connector(Some(source), None, Clock::monotonic(), connector);
+        let connector = |read: fn(&Path, &[u32]) -> cdp::Result<Endpoint>| -> Connector {
+            let race = race.clone();
+            Box::new(move |profile| {
+                let inner = endpoint::open(profile, read, LIMITS)?;
+                Ok(Box::new(Racing { inner, race: race.clone() }))
+            })
+        };
+        let (clock, checkout) = (Clock::monotonic, || connector(browser_card::browser_endpoint));
+        let profile_of = || Some(source.clone());
+        let passwords =
+            BrowserPasswords::with_connector(profile_of(), None, clock(), connector(endpoint::endpoint));
+        let cards = BrowserCards::with_connector(profile_of(), None, clock(), checkout());
+        let identities = BrowserIdentities::with_connector(profile_of(), None, clock(), checkout());
+        let codes = BrowserCodes::with_connector(profile_of(), None, clock(), checkout());
         Some(Lab {
             passwords,
+            cards,
+            identities,
+            codes,
             race,
             observer,
             profile,
@@ -1151,6 +1202,321 @@ fn a_shape_names_the_reasons_and_has_no_value(lab: &Lab) {
     assert_ne!(found["reasons"], json!([]));
 }
 
+/// A pin of one checkout field, and its fill.
+struct Checkout<'a, K> {
+    lab: &'a Lab,
+    fields: &'a BrowserFields<K>,
+    top: &'a str,
+    frame_url: &'a str,
+    frame: String,
+    approved: Vec<String>,
+}
+
+impl<'a, K: FieldKind> Checkout<'a, K> {
+    fn open(lab: &'a Lab, fields: &'a BrowserFields<K>, top: &'a str, frame_url: &'a str) -> Self {
+        let frame = lab.open(top, frame_url);
+        lab.focus_page();
+        Checkout { lab, fields, top, frame_url, frame, approved: Vec::new() }
+    }
+
+    fn pin(&self, field: &str, selector: &str, changes: Value) -> Result<String, PinError> {
+        let kind = self.fields.kind().name();
+        let mut request = json!({"action": format!("pin-{kind}-target"), "page_id": self.lab.observer.page,
+                                 "frame_id": self.frame, "top_url": self.top, "frame_url": self.frame_url,
+                                 "selector": selector, "field": field});
+        request[format!("{kind}_protocol")] = json!(1);
+        let approved = || self.approved.clone();
+        let context = PinContext { approved: &approved, passed: None };
+        let pinned = self.fields.pin(&with(&object(request), changes), context)?;
+        assert_eq!((&pinned["field"], &pinned["expires_in"]), (&json!(field), &json!(30)));
+        Ok(pinned["target"].as_str().unwrap().to_owned())
+    }
+
+    fn fill_with(&self, token: &str, value: &str, field: &str, deadline: f64, notify_page: bool) -> String {
+        let approved = || self.approved.clone();
+        let pin = self.fields.take(token).unwrap();
+        let deadline = Some(clock::monotonic() + deadline);
+        let fill = Fill { value, field, ready: &|| true, deadline, notify_page, approved: &approved };
+        let answer = self.fields.fill(pin, &fill);
+        assert!(!answer.to_string().contains(value), "{answer}");
+        assert!(self.fields.take(token).is_err());
+        if answer["ok"] == true {
+            assert_eq!(answer["filled"], field);
+            return "filled".into();
+        }
+        answer["delivery"].as_str().unwrap().into()
+    }
+
+    fn fill(&self, token: &str, value: &str, field: &str) -> String {
+        self.fill_with(token, value, field, 25.0, false)
+    }
+
+    fn value(&self, selector: &str) -> Value {
+        self.lab.observer.frame(&self.frame, &format!("document.querySelector('{selector}').value"))
+    }
+}
+
+const CHECKOUT_URL: &str = "https://login.example.com/checkout";
+
+fn a_card_pin_fills_only_its_field(lab: &Lab) {
+    let page = Checkout::open(lab, &lab.cards, CHECKOUT_URL, CHECKOUT_URL);
+    for (field, selector, value) in
+        [("cc-number", "#number", NUMBER), ("cc-csc", "#csc", "123"), ("cc-exp-year", "#years", "2031")]
+    {
+        let token = page.pin(field, selector, json!({})).unwrap();
+        assert_eq!(page.fill(&token, value, field), "filled", "{field}");
+        assert_eq!(page.value(selector), value);
+    }
+    let purpose = json!({"field_purpose": "cc-exp-month"});
+    let token = page.pin("cc-exp-month", "#month", purpose.clone()).unwrap();
+    assert_eq!(page.fill(&token, "09", "cc-exp-month"), "filled");
+    assert_eq!(lab.observer.top("month.textContent + months.hidden"), "09true");
+    // No option names this month: the choice stays.
+    let token = page.pin("cc-exp-month", "#month", purpose).unwrap();
+    assert_eq!(page.fill(&token, "12", "cc-exp-month"), "not-started");
+    assert_eq!(lab.observer.top("month.textContent"), "09");
+    let token = page.pin("cc-name", "#plain", json!({"field_purpose": "cc-name"})).unwrap();
+    assert_eq!(page.fill(&token, "Synthetic Person", "cc-name"), "filled");
+    assert_eq!(lab.observer.top("[tel, mail, born, otp, secret].every(e => !e.value)"), true);
+    for (field, selector, changes, reason) in [
+        ("cc-number", "#plain", json!({}), "token-missing"),
+        ("cc-number", "#csc", json!({}), "token-conflict"),
+        ("cc-number", "#missing", json!({}), "selector-none"),
+        ("cc-number", "input", json!({}), "selector-many"),
+        ("cc-number", "#number", json!({"top_url": format!("{CHECKOUT_URL}#x")}), "page-changed"),
+        ("cc-number", "#number", json!({"frame_id": "0"}), "frame-changed"),
+    ] {
+        let refused = Err(PinError::Target(TargetError::Refused(reason)));
+        assert_eq!(page.pin(field, selector, changes), refused, "{selector}");
+    }
+}
+
+fn a_changed_card_field_gets_no_value(lab: &Lab) {
+    let empty = "Array.from(document.querySelectorAll('input')).every(e => !e.value)";
+    for change in [
+        "number.outerHTML = '<input id=number autocomplete=cc-number>'",
+        "number.autocomplete = 'cc-csc'",
+        "number.disabled = true",
+        "number.style.opacity = '0'",
+        "document.body.style.mixBlendMode = 'multiply'",
+        "document.body.insertAdjacentHTML('beforeend', '<div style=\"position:fixed;inset:0\"></div>')",
+        "document.body.insertAdjacentHTML('beforeend', '<input id=number>')",
+        "history.pushState(null, '', '/checkout?next')",
+        "location.reload()",
+    ] {
+        for late in [false, true] {
+            let page = Checkout::open(lab, &lab.cards, CHECKOUT_URL, CHECKOUT_URL);
+            let token = page.pin("cc-number", "#number", json!({})).unwrap();
+            if late {
+                lab.before(browser_card::FILL, move |page| drop(page.top(change)));
+            } else {
+                lab.observer.top(change);
+            }
+            assert_ne!(page.fill(&token, NUMBER, "cc-number"), "filled", "{change} {late}");
+            assert!(lab.race.lock().is_none(), "the race did not run");
+            wait("a page", || {
+                lab.observer.evaluate(json!({ "expression": empty }), &lab.observer.session).ok()
+            });
+            assert_eq!(lab.observer.top(empty), true, "{change} {late}");
+        }
+    }
+    // A page that changes the value back makes the result uncertain.
+    let page = Checkout::open(lab, &lab.cards, CHECKOUT_URL, CHECKOUT_URL);
+    lab.observer.top("number.addEventListener('input', () => { number.value = '' })");
+    let token = page.pin("cc-number", "#number", json!({})).unwrap();
+    assert_eq!(page.fill(&token, NUMBER, "cc-number"), "uncertain");
+    // A busy page runs the fill only after its time.
+    let page = Checkout::open(lab, &lab.cards, CHECKOUT_URL, CHECKOUT_URL);
+    let token = page.pin("cc-number", "#number", json!({})).unwrap();
+    lab.before(browser_card::FILL, |page| {
+        page.top("setTimeout(()=>{const end=performance.now()+900;while(performance.now()<end){}},0)");
+    });
+    assert_ne!(page.fill_with(&token, NUMBER, "cc-number", 0.6, false), "filled");
+    assert_eq!(page.value("#number"), "");
+    // Another value of the script cannot name the field that it is for.
+    let token = page.pin("cc-number", "#number", json!({})).unwrap();
+    assert_eq!(page.fill(&token, "123", "cc-csc"), "not-started");
+    // A layer that takes no click does not refuse.
+    lab.observer.top(
+        "document.body.insertAdjacentHTML('beforeend', \
+         '<div style=\"position:fixed;inset:0;background:#fff;pointer-events:none\"></div>')",
+    );
+    let token = page.pin("cc-number", "#number", json!({})).unwrap();
+    assert_eq!(page.fill(&token, NUMBER, "cc-number"), "filled");
+}
+
+fn a_card_fills_in_a_frame_of_the_shop_or_a_processor(lab: &Lab) {
+    let same_site = ("https://login.example.com/shop-same-site", "https://sso.example.com/card");
+    let page = Checkout::open(lab, &lab.cards, same_site.0, same_site.1);
+    let token = page.pin("cc-number", "#number", json!({})).unwrap();
+    assert_eq!(page.fill(&token, NUMBER, "cc-number"), "filled");
+    assert_eq!(page.value("#number"), NUMBER);
+    // Another site needs the user's choice, at the pin and at the fill.
+    let other = ("https://login.example.com/shop", "https://evil.example.net/card");
+    let mut page = Checkout::open(lab, &lab.cards, other.0, other.1);
+    let refused = Err(PinError::Target(TargetError::Refused("frame-not-processor")));
+    assert_eq!(page.pin("cc-number", "#number", json!({})), refused);
+    page.approved = vec!["https://evil.example.net".into()];
+    let token = page.pin("cc-number", "#number", json!({})).unwrap();
+    page.approved.clear();
+    assert_eq!(page.fill(&token, NUMBER, "cc-number"), "not-started");
+    assert_eq!(page.value("#number"), "");
+    page.approved = vec!["https://evil.example.net".into()];
+    let token = page.pin("cc-number", "#number", json!({})).unwrap();
+    assert_eq!(page.fill(&token, NUMBER, "cc-number"), "filled");
+    assert_eq!(page.value("#number"), NUMBER);
+}
+
+fn a_card_fills_in_a_form_posted_to_a_processor(lab: &Lab) {
+    let top = "https://login.example.com/posted";
+    let options = json!({"field_purpose": "cc-number", "allow_autocomplete_off": true});
+    let page = Checkout::open(lab, &lab.cards, top, HOSTED_URL);
+    for changes in [json!({}), json!({"field_purpose": "cc-number"})] {
+        assert_eq!(
+            page.pin("cc-number", "#number", changes),
+            Err(PinError::Target(TargetError::Refused("token-off")))
+        );
+    }
+    let token = page.pin("cc-number", "#number", options.clone()).unwrap();
+    assert_eq!(page.fill(&token, NUMBER, "cc-number"), "filled");
+    assert_eq!((page.value("#number"), page.value("#other")), (json!(NUMBER), json!("")));
+    for (in_top, change) in [
+        (true, "post.remove()"),
+        (true, "post.method = 'get'"),
+        (true, "post.target = 'other'"),
+        (true, "post.action = 'https://evil.example.net/card'"),
+        (true, "post.after(post.cloneNode())"),
+        (true, "f.name = 'other'"),
+        (true, "f.style.opacity = '0'"),
+        (
+            true,
+            "document.body.insertAdjacentHTML('beforeend', '<div style=\"position:fixed;inset:0\"></div>')",
+        ),
+        (false, "number.autocomplete = 'cc-csc'"),
+        (false, "number.replaceWith(number.cloneNode())"),
+        (
+            false,
+            "document.body.insertAdjacentHTML('beforeend', '<div style=\"position:fixed;inset:0\"></div>')",
+        ),
+    ] {
+        let page = Checkout::open(lab, &lab.cards, top, HOSTED_URL);
+        let token = page.pin("cc-number", "#number", options.clone()).unwrap();
+        if in_top {
+            lab.observer.top(change)
+        } else {
+            lab.observer.frame(&page.frame, change)
+        };
+        assert_eq!(page.fill(&token, NUMBER, "cc-number"), "not-started", "{change}");
+        assert_eq!(page.value("#number"), "", "{change}");
+    }
+}
+
+fn an_identity_pin_needs_the_focus(lab: &Lab) {
+    let page = Checkout::open(lab, &lab.identities, CHECKOUT_URL, CHECKOUT_URL);
+    for (field, selector, value) in [
+        ("tel", "#tel", "+15550100128"),
+        ("email", "#mail", "person@example.test"),
+        ("bday", "#born", "1990-02-03"),
+    ] {
+        assert!(page.pin(field, selector, json!({})).is_err(), "{field}");
+        lab.focus(&page.frame, selector);
+        let token = page.pin(field, selector, json!({})).unwrap();
+        assert_eq!(page.fill(&token, value, field), "filled", "{field}");
+        assert_eq!(page.value(selector), value);
+    }
+    lab.focus(&page.frame, "#plain");
+    let token = page.pin("name", "#plain", json!({"field_purpose": "name"})).unwrap();
+    assert_eq!(page.fill_with(&token, "Synthetic Person", "name", 25.0, true), "filled");
+    assert_eq!(page.value("#plain"), "Synthetic Person");
+    // The focus goes to another field after the pin.
+    lab.observer.top("tel.value = ''");
+    lab.focus(&page.frame, "#tel");
+    let token = page.pin("tel", "#tel", json!({})).unwrap();
+    lab.focus(&page.frame, "#plain");
+    assert_eq!(page.fill(&token, "+15550100128", "tel"), "not-started");
+    assert_eq!(page.value("#tel"), "");
+}
+
+fn an_identity_goes_to_a_processor_only_by_choice(lab: &Lab) {
+    let (top, frame) = ("https://login.example.com/shop", "https://evil.example.net/card");
+    let mut page = Checkout::open(lab, &lab.identities, top, frame);
+    lab.observer.frame(&page.frame, "number.autocomplete = 'postal-code'");
+    lab.focus(&page.frame, "#number");
+    page.approved = vec!["https://evil.example.net".into()];
+    let cross = Err(PinError::Target(TargetError::Refused("frame-cross-site")));
+    assert_eq!(page.pin("postal-code", "#number", json!({})), cross);
+    let token = page.pin("postal-code", "#number", json!({"address_processor": true})).unwrap();
+    assert_eq!(page.fill(&token, "12345", "postal-code"), "filled");
+    assert_eq!(page.value("#number"), "12345");
+}
+
+fn a_phone_digit_goes_to_its_own_box(lab: &Lab) {
+    let url = "https://login.example.com/digits";
+    let page = Checkout::open(lab, &lab.identities, url, url);
+    let digit = |place: i64, count: i64| json!({"phone_digit": place, "of_last": count});
+    let shown = || lab.observer.top("[a, b, c, d].map(e => e.value).join()");
+    lab.focus(&page.frame, "#a");
+    for wrong in [digit(2, 4), digit(1, 6)] {
+        let refused = Err(PinError::Target(TargetError::Refused("field-place")));
+        assert_eq!(page.pin("tel", "#a", wrong), refused);
+    }
+    let token = page.pin("tel", "#a", digit(1, 4)).unwrap();
+    assert_eq!(page.fill(&token, "0128", "tel"), "filled");
+    assert_eq!(shown(), "0,,2,8");
+    lab.focus(&page.frame, "#b");
+    let token = page.pin("tel", "#b", digit(2, 4)).unwrap();
+    assert_eq!(page.fill(&token, "0128", "tel"), "filled");
+    assert_eq!(shown(), "0,1,2,8");
+    lab.observer.top("a.value = b.value = ''");
+    lab.focus(&page.frame, "#a");
+    // The page asks about another number, or the number is too short.
+    for value in ["4799", "28"] {
+        let token = page.pin("tel", "#a", digit(1, 4)).unwrap();
+        assert_eq!(page.fill(&token, value, "tel"), "not-started");
+    }
+    let token = page.pin("tel", "#a", digit(1, 4)).unwrap();
+    lab.observer.top("a.maxLength = 2");
+    assert_eq!(page.fill(&token, "0128", "tel"), "not-started");
+    assert_eq!(shown(), ",,2,8");
+}
+
+fn a_code_goes_only_to_the_focused_input(lab: &Lab) {
+    let page = Checkout::open(lab, &lab.codes, CHECKOUT_URL, CHECKOUT_URL);
+    assert!(page.pin("one-time-code", "#otp", json!({})).is_err());
+    lab.focus(&page.frame, "#born");
+    assert!(page.pin("one-time-code", "#born", json!({})).is_err());
+    lab.focus(&page.frame, "#secret");
+    assert!(page.pin("webhook-url", "#secret", json!({})).is_err());
+    lab.focus(&page.frame, "#short");
+    let token = page.pin("one-time-code", "#short", json!({})).unwrap();
+    assert_eq!(page.fill(&token, "050471", "one-time-code"), "not-started");
+    lab.focus(&page.frame, "#otp");
+    let token = page.pin("one-time-code", "#otp", json!({})).unwrap();
+    assert_eq!(page.fill(&token, "050471", "one-time-code"), "filled");
+    assert_eq!((page.value("#otp"), page.value("#short")), (json!("050471"), json!("")));
+    let address = "https://hooks.example.test/synthetic";
+    let token = page.pin("webhook-url", "#otp", json!({})).unwrap();
+    assert_eq!(page.fill(&token, address, "webhook-url"), "filled");
+    assert_eq!(page.value("#otp"), address);
+}
+
+fn a_pin_uses_a_connection_that_another_process_made(lab: &Lab) {
+    let endpoint = browser_card::browser_endpoint(&lab.profile, &[]).unwrap();
+    let pass = || {
+        let socket = cdp::connect(endpoint.port).unwrap();
+        // The other process can leave its connection in this mode.
+        socket.set_nonblocking(true).unwrap();
+        Profile::Live(Arc::new(PassedDevTools::new(socket.into(), endpoint.path.clone())))
+    };
+    let cards = BrowserCards::new(Some(pass()), None, Clock::monotonic());
+    let page = Checkout::open(lab, &cards, CHECKOUT_URL, CHECKOUT_URL);
+    let token = page.pin("cc-number", "#number", json!({})).unwrap();
+    assert_eq!(page.fill(&token, NUMBER, "cc-number"), "filled");
+    assert_eq!(page.value("#number"), NUMBER);
+    // One connection serves one pin.
+    assert_eq!(page.pin("cc-number", "#number", json!({})), Err(PinError::Target(TargetError::Unavailable)));
+}
+
 type Part = fn(&Lab);
 
 /// Run each part in one browser. One failed part does not hide the others, and the browser closes in every case.
@@ -1209,5 +1575,20 @@ fn reads_cards_and_shapes_in_a_real_browser() {
         a_setup_code_is_read_from_its_picture,
         a_card_frame_holds_until_the_shop_changes,
         a_shape_names_the_reasons_and_has_no_value,
+    );
+}
+
+#[test]
+fn checkout_fields_in_a_real_browser() {
+    parts!(
+        a_card_pin_fills_only_its_field,
+        a_changed_card_field_gets_no_value,
+        a_card_fills_in_a_frame_of_the_shop_or_a_processor,
+        a_card_fills_in_a_form_posted_to_a_processor,
+        an_identity_pin_needs_the_focus,
+        an_identity_goes_to_a_processor_only_by_choice,
+        a_phone_digit_goes_to_its_own_box,
+        a_code_goes_only_to_the_focused_input,
+        a_pin_uses_a_connection_that_another_process_made,
     );
 }

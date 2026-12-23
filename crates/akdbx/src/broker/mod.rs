@@ -16,11 +16,14 @@ pub mod settings;
 mod sms;
 
 use crate::android_route::AndroidTargets;
+use crate::browser_card::BrowserCards;
+use crate::browser_code::BrowserCodes;
+use crate::browser_identity::BrowserIdentities;
 use crate::browser_password::BrowserPasswords;
 use crate::cards::Cards;
 use crate::clock::Clock;
 use crate::entries::Fields;
-use crate::extension_route::ExtensionHub;
+use crate::extension_route::{ExtensionHub, RoutedTargets};
 use crate::failure::{Failure, Outcome};
 use crate::fill_approvals::FillApprovals;
 use crate::fill_log::{FillLog, Note};
@@ -128,9 +131,13 @@ pub struct Broker {
     /// The lock requests that this broker took. One that comes while a session is handed over ends the hand-over.
     locks: AtomicU64,
     pub windows: Box<dyn WindowRoute>,
-    pub native: NativeFields,
+    pub native: Arc<NativeFields>,
     pub passwords: BrowserPasswords,
-    pub android: AndroidTargets,
+    pub android: Arc<AndroidTargets>,
+    /// The fields of cards, identities and codes, on every route.
+    pub card_targets: Arc<RoutedTargets<BrowserCards>>,
+    pub identity_targets: Arc<RoutedTargets<BrowserIdentities>>,
+    pub code_targets: RoutedTargets<BrowserCodes>,
     pub fill_log: FillLog,
     pub fill_approvals: FillApprovals,
     pub unlock_notifications: Arc<UnlockNotifications>,

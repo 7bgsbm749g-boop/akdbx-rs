@@ -43,23 +43,20 @@ impl<P: FieldPin> FieldPin for RoutedPin<P> {
     }
 }
 
+/// The fields of applications on this computer and on Android devices.
+type Apps = (Arc<NativeFields>, Arc<AndroidTargets>);
+
 /// Adds the extension route to a manager of the debugging route. Its own pins, and those of applications and
 /// devices, belong to other managers, which the lock ends by itself.
 pub struct RoutedTargets<C> {
     pub cdp: C,
     hub: Arc<ExtensionHub>,
-    native: Option<Arc<NativeFields>>,
-    android: Option<Arc<AndroidTargets>>,
+    apps: Option<Apps>,
 }
 
 impl<C: FieldTargets> RoutedTargets<C> {
-    pub fn new(
-        cdp: C,
-        hub: Arc<ExtensionHub>,
-        native: Option<Arc<NativeFields>>,
-        android: Option<Arc<AndroidTargets>>,
-    ) -> Self {
-        RoutedTargets { cdp, hub, native, android }
+    pub fn new(cdp: C, hub: Arc<ExtensionHub>, apps: Option<Apps>) -> Self {
+        RoutedTargets { cdp, hub, apps }
     }
 }
 
@@ -95,18 +92,20 @@ impl<C: FieldTargets> FieldTargets for RoutedTargets<C> {
 
     fn take(&self, token: &str) -> Result<Self::Pin, TargetError> {
         let kind = self.kind();
-        if let Some(native) = &self.native {
+        if let Some((native, android)) = &self.apps {
             let pin = native.take(token, Some(kind.name())).map_err(|_| TargetError::Unavailable)?;
             if let Some(pin) = pin {
                 return Ok(RoutedPin::Native(pin));
             }
-        }
-        if let Some(android) = &self.android
-            && let Some(pin) = android.take(token)?
-        {
-            // A pin for another kind is used up.
-            let same = pin.mode.name() == kind.name();
-            return if same { Ok(RoutedPin::Android(Box::new(pin))) } else { Err(TargetError::Unavailable) };
+            if let Some(pin) = android.take(token)? {
+                // A pin for another kind is used up.
+                let same = pin.mode.name() == kind.name();
+                return if same {
+                    Ok(RoutedPin::Android(Box::new(pin)))
+                } else {
+                    Err(TargetError::Unavailable)
+                };
+            }
         }
         match self.hub.take(token, PinKind::Checkout(kind))? {
             Some(pin) => Ok(RoutedPin::Extension(Box::new(pin))),
@@ -115,12 +114,12 @@ impl<C: FieldTargets> FieldTargets for RoutedTargets<C> {
     }
 
     fn fill(&self, pin: Self::Pin, fill: &Fill<'_>) -> Value {
-        let gone = || crate::native_fields::fill_failure(false, self.kind().name());
+        let gone = || crate::browser_card::failure(false, self.kind().name());
         match pin {
-            RoutedPin::Native(pin) => self.native.as_ref().map_or_else(gone, |native| {
+            RoutedPin::Native(pin) => self.apps.as_ref().map_or_else(gone, |(native, _)| {
                 native.fill(&pin, fill.value, fill.field, fill.ready, fill.deadline, fill.notify_page)
             }),
-            RoutedPin::Android(pin) => self.android.as_ref().map_or_else(gone, |android| {
+            RoutedPin::Android(pin) => self.apps.as_ref().map_or_else(gone, |(_, android)| {
                 let deadline = fill.deadline.unwrap_or_else(|| self.hub.clock.now() + FILL_TIME);
                 android.fill_element(*pin, fill.value, fill.field, fill.ready, deadline, fill.notify_page)
             }),

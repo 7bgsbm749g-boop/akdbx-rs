@@ -3,6 +3,7 @@
 use super::link::UnlockLink;
 use super::{Broker, OpenVault};
 use crate::extension_route::Digest;
+use crate::field_targets::FieldTargets;
 use crate::json::{Value, refused};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -174,6 +175,9 @@ impl Broker {
         self.native.close();
         self.passwords.clear();
         self.android.clear();
+        self.card_targets.clear();
+        self.identity_targets.clear();
+        self.code_targets.clear();
         self.extension.clear_targets();
         self.passkey_window.clear();
         captured

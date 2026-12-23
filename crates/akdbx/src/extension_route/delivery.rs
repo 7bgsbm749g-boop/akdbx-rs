@@ -10,11 +10,11 @@ use super::pins::{ExtensionPin, PinKind};
 use super::refusals::{ExtensionError, Result};
 use super::versions::{BDAY, NOTIFY_PAGE, TOTP};
 use super::{DELIVERY, TTL};
+use crate::browser_card::failure;
 use crate::card_processor::CheckoutKind;
 use crate::field_rules::BDAY_FIELDS;
 use crate::field_targets::Fill;
 use crate::json::{Object, SecretObject, Value, has_only, json};
-use crate::native_fields::fill_failure;
 use crate::site_url::Origin;
 use crate::target_error::{DeliveryError, TargetError};
 use zeroize::Zeroizing;
@@ -153,7 +153,7 @@ impl ExtensionHub {
             || identity && BDAY_FIELDS.contains(&fill.field) && !knows_birthday(pin.channel())
             || fill.notify_page && !(identity && pin.channel().supports(NOTIFY_PAGE))
         {
-            return fill_failure(false, kind);
+            return failure(false, kind);
         }
         let deadline = fill.deadline.unwrap_or_else(|| self.clock.now() + FILL_TIME);
         let mut values = SecretObject::new().text("value", fill.value);
@@ -166,7 +166,7 @@ impl ExtensionHub {
                 answer[format!("{kind}_delivery")] = json!(DELIVERY);
                 answer
             }
-            outcome => fill_failure(outcome == Outcome::Uncertain, kind),
+            outcome => failure(outcome == Outcome::Uncertain, kind),
         }
     }
 }
