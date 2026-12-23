@@ -117,8 +117,7 @@ pub fn new_key_and_csr(name: &str) -> Result<(SecretKey, String), RelayError> {
     parameters.distinguished_name = rcgen::DistinguishedName::new();
     // Written by hand because the library marks the name as critical when there is no subject.
     let names = der(0x30, &der(0x82, name.as_bytes()));
-    parameters.custom_extensions =
-        vec![rcgen::CustomExtension::from_oid_content(&[2, 5, 29, 17], names)];
+    parameters.custom_extensions = vec![rcgen::CustomExtension::from_oid_content(&[2, 5, 29, 17], names)];
     let signer = RequestKey { point: key.public_key().to_sec1_bytes(), key: SigningKey::from(&key) };
     let request = parameters
         .serialize_request(&signer)
@@ -155,11 +154,7 @@ fn parse(data: &[u8]) -> Option<X509Certificate<'_>> {
 ///
 /// The leaf (the first certificate) must name exactly `name` and no address and, with `key`, hold that key's
 /// public key. The browser checks the chain against its own trust store.
-pub fn check_chain(
-    chain: &[u8],
-    name: &str,
-    key: Option<&SecretKey>,
-) -> Result<CertificateInfo, RelayError> {
+pub fn check_chain(chain: &[u8], name: &str, key: Option<&SecretKey>) -> Result<CertificateInfo, RelayError> {
     let invalid = || RelayError::new(INVALID_CHAIN);
     let blocks = blocks(chain);
     if blocks.is_empty() || blocks.len() > MAX_CHAIN {
@@ -207,7 +202,9 @@ mod tests {
         let wanted = key.public_key().to_public_key_der().unwrap();
         assert_eq!(request.certification_request_info.subject_pki.raw, wanted.as_bytes());
         let extensions: Vec<_> = request.requested_extensions().unwrap().collect();
-        let [ParsedExtension::SubjectAlternativeName(names)] = extensions[..] else { panic!("one extension") };
+        let [ParsedExtension::SubjectAlternativeName(names)] = extensions[..] else {
+            panic!("one extension")
+        };
         assert_eq!(names.general_names, [GeneralName::DNSName(NAME)]);
         let point = p256::ecdsa::VerifyingKey::from(key.public_key());
         let signature = Signature::from_der(&request.signature_value.data).unwrap();
@@ -223,7 +220,9 @@ mod tests {
         let (_, pem) = x509_parser::pem::parse_x509_pem(request.as_bytes()).unwrap();
         let (_, request) = X509CertificationRequest::from_der(&pem.contents).unwrap();
         let extensions: Vec<_> = request.requested_extensions().unwrap().collect();
-        let [ParsedExtension::SubjectAlternativeName(names)] = extensions[..] else { panic!("one extension") };
+        let [ParsedExtension::SubjectAlternativeName(names)] = extensions[..] else {
+            panic!("one extension")
+        };
         assert_eq!(names.general_names, [GeneralName::DNSName(&name)]);
         assert_eq!(key_from_pem(&key_to_pem(&key)), Some(key));
     }

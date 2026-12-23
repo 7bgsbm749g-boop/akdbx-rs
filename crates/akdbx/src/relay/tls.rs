@@ -4,6 +4,7 @@
 
 use super::folder::os_error_name;
 use parking_lot::Mutex;
+use rustls::crypto::CryptoProvider;
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, Connection, RootCertStore};
 use std::io::{self, Read, Write};
@@ -63,8 +64,14 @@ pub fn system_client_config() -> ClientConfig {
     client_config(roots)
 }
 
+/// The cryptography of every TLS connection of the broker.
+#[allow(deprecated)] // The replacement needs another cryptography library.
+pub(crate) fn crypto_provider() -> Arc<CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
 pub fn client_config(roots: RootCertStore) -> ClientConfig {
-    ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    ClientConfig::builder_with_provider(crypto_provider())
         .with_safe_default_protocol_versions()
         .expect("the provider supports TLS 1.2 and 1.3")
         .with_root_certificates(roots)

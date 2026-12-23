@@ -60,6 +60,9 @@ pub fn os_error_text(error: &io::Error) -> String {
 /// The stable class name of a system error. Logs and status answers show this name and never the details.
 pub fn os_error_name(error: &io::Error) -> &'static str {
     use io::ErrorKind::*;
+    if error.get_ref().is_some_and(|error| error.is::<rustls::Error>()) {
+        return "SSLError";
+    }
     match error.kind() {
         NotFound => "FileNotFoundError",
         PermissionDenied => "PermissionError",
@@ -167,12 +170,17 @@ mod unix {
                 above.reverse();
                 for folder in above {
                     match DirBuilder::new().mode(0o700).create(folder) {
-                        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error.into()),
+                        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
+                            return Err(error.into());
+                        }
                         _ => {}
                     }
                 }
             }
-            match runtime::open_runtime_folder(&self.directory, RuntimeFolder { create, ..Default::default() }) {
+            match runtime::open_runtime_folder(
+                &self.directory,
+                RuntimeFolder { create, ..Default::default() },
+            ) {
                 Ok((_, fd)) => Ok(fd),
                 Err(error) => {
                     let reason = match &error {
@@ -359,7 +367,10 @@ mod tests {
     fn system_errors_have_stable_names_and_texts() {
         let error = io::Error::from_raw_os_error(28);
         assert_eq!(os_error_text(&error), "[Errno 28] No space left on device");
-        assert_eq!((os_error_name(&error), strerror(&error).as_str()), ("OSError", "No space left on device"));
+        assert_eq!(
+            (os_error_name(&error), strerror(&error).as_str()),
+            ("OSError", "No space left on device")
+        );
         assert_eq!(os_error_name(&io::Error::from_raw_os_error(111)), "ConnectionRefusedError");
     }
 }
