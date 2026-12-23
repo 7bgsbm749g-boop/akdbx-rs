@@ -704,6 +704,27 @@ fn storage_in_sqlite_keeps_the_values_of_other_origins() {
 }
 
 #[test]
+fn a_bucket_id_cannot_lead_out_of_its_folder() {
+    let (_keep, base) = private_folder();
+    let (folder, default) = small_profile(&base);
+    let outside = base.join("outside");
+    write(&outside.join("data"), "a");
+    write(&default.join("Kept/data"), "b");
+    database(
+        &default.join("WebStorage/QuotaManager"),
+        &format!(
+            "CREATE TABLE buckets (id TEXT, storage_key TEXT);
+             INSERT INTO buckets VALUES ('../Kept', 'https://www.npmjs.com/'), ('', 'https://www.npmjs.com/'),
+             ('.', 'https://www.npmjs.com/'), ('..', 'https://www.npmjs.com/'), ('{}', 'https://www.npmjs.com/')",
+            outside.display()
+        ),
+    );
+    reset(&folder, &sites(&["npmjs.com"]));
+    assert_eq!(names(&default.join("WebStorage")), ["QuotaManager"]);
+    assert!(outside.join("data").exists() && default.join("Kept/data").exists());
+}
+
+#[test]
 fn storage_buckets_and_file_systems_of_the_site_go() {
     let (_keep, base) = private_folder();
     let (folder, default) = small_profile(&base);
