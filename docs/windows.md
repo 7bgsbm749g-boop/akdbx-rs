@@ -987,12 +987,11 @@ any use.
 
 ## Validation before production use
 
-From a checkout with Rust, Python 3.10 or newer and Chrome for Testing:
+From a checkout with Rust, Python 3.10 or newer, OpenSSL and Google Chrome:
 
 ```powershell
 cargo test
 cargo build --release
-$env:AKDBX_TEST_BROWSER = 'C:\path\to\chrome-win64\chrome.exe'
 python -m unittest discover -s tests/e2e
 ```
 

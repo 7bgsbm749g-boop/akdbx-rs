@@ -55,7 +55,7 @@ The `Release` workflow then:
   tree. The newest such finished run decides, so a newer failure runs the workflow again; if the
   lookup fails, the workflow runs. A failed, cancelled or timed-out workflow stops the release.
   Merge an up-to-date pull request and tag at once, and the release starts building in a minute;
-- builds the programs of each platform (Linux with `cargo zigbuild` against glibc 2.17, macOS and
+- builds the programs of each platform in `programs.yml` (Linux with `cargo zigbuild` against glibc 2.17, macOS and
   Windows on their own runners), packs each set into its wheel (`tools/build_wheel.py`), adds the
   source archive `akdbx-VERSION-source.tar.gz`, writes `SHA256SUMS`, and installs the wheel of
   each platform into a clean Linux, macOS and Windows environment (`tools/check_install.sh`,

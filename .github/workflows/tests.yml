@@ -261,7 +261,7 @@ jobs:
           AKDBX_HELPER_OUTPUT="$RUNNER_TEMP/helper.dex" ANDROID_SDK="$ANDROID_SDK_ROOT" android/helper/build.sh
           cmp "$RUNNER_TEMP/helper.dex" crates/akdbx/assets/android_assets/akdbx-android-helper.dex
       - name: Web view fixture
-        run: ANDROID_SDK="$ANDROID_SDK_ROOT" android/webview-fixture/build.sh "$RUNNER_TEMP/webview-fixture.apk"
+        run: ANDROID_SDK="$ANDROID_SDK_ROOT" android/webview-fixture/build.sh "$RUNNER_TEMP/fixture.apk" "$RUNNER_TEMP/fixture.keystore"
       - name: Compile the provider and lab, check caller policy and run lint
         working-directory: android/provider
         run: >-
