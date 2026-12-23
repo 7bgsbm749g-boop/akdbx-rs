@@ -3,7 +3,7 @@
 //! The protobuf wire form is read here directly, so no message type can print a key. An unknown field, a
 //! counter-based key and an unsupported setting refuse the whole import.
 
-use crate::totp::split::{self, SplitUrl};
+use crate::totp::query;
 use crate::totp::{Algorithm, Configuration, TotpError, parse_setup};
 use akdbx_kdbx::decode64;
 use std::collections::{BTreeMap, HashSet};
@@ -123,13 +123,11 @@ struct Frame {
 }
 
 fn frame(payload: &str) -> Option<Frame> {
-    let payload = split::cleaned(payload);
-    let url = SplitUrl::new(&payload)?;
-    let mut pairs = split::query_pairs(url.query, false)?;
+    let (url, query) = query::split_query(payload)?;
+    let mut pairs = query::query_pairs(&query, false)?;
     if url.scheme != "otpauth-migration"
         || url.netloc != "offline"
-        || !matches!(url.path, "" | "/")
-        || !url.fragment.is_empty()
+        || !matches!(url.path.as_str(), "" | "/")
         || pairs.len() != 1
     {
         return None;
@@ -242,7 +240,7 @@ mod tests {
             raw.extend(number(key, value));
         }
         let mut uri = "otpauth-migration://offline?data=".to_owned();
-        split::quote(&encode64(&raw), false, &mut uri);
+        query::quote(&encode64(&raw), false, &mut uri);
         uri
     }
 
@@ -303,7 +301,7 @@ mod tests {
     fn random_wire_data_is_refused_without_a_panic() {
         for size in 0..300 {
             let mut uri = "otpauth-migration://offline?data=".to_owned();
-            split::quote(&encode64(&crate::random::vec(size)), false, &mut uri);
+            query::quote(&encode64(&crate::random::vec(size)), false, &mut uri);
             assert_eq!(parse_import(&[&uri], ""), Err(IMPORT_REJECTED));
         }
     }

@@ -5,6 +5,7 @@ pub mod android_attestation;
 pub mod android_lifecycle;
 pub mod android_route;
 pub mod android_worker;
+pub mod args;
 pub mod broker;
 pub mod broker_identity;
 pub mod broker_name;
@@ -14,6 +15,7 @@ pub mod browser_slots;
 pub mod card_hit_test;
 pub mod card_processor;
 pub mod cdp_peer;
+pub mod cli;
 pub mod client_trust;
 pub mod clock;
 pub mod desktop_lock;
@@ -29,6 +31,8 @@ pub mod json;
 #[cfg(target_os = "linux")]
 pub mod linux_fields;
 pub mod local_https;
+#[cfg(unix)]
+pub mod lock_watch;
 pub mod memory_guard;
 pub mod merge;
 pub mod namecheap;
@@ -39,6 +43,8 @@ pub mod page_results;
 pub mod page_shape;
 pub mod page_url;
 pub mod password_frames;
+pub mod paths;
+pub mod percent;
 pub mod persistence;
 #[cfg(target_os = "linux")]
 pub mod posix_acl;
@@ -55,11 +61,16 @@ pub mod site_access_server;
 pub mod site_url;
 pub mod sms;
 pub mod target;
+pub mod target_error;
 #[cfg(test)]
 mod testing;
 pub mod text;
 pub mod totp;
+#[cfg(unix)]
+mod unix_wait;
 pub mod unlock_keys;
+#[cfg(unix)]
+pub mod users;
 pub mod vault_lock;
 pub mod versions;
 pub mod writes;

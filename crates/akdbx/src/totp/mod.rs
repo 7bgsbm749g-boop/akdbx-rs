@@ -1,13 +1,14 @@
 //! RFC 6238 one-time codes. Setup keys and codes never belong in answers of the broker.
 
-pub(crate) mod split;
+pub(crate) mod query;
 
 use crate::json::{Value, json};
+use crate::site_url::{self, Origin};
+use crate::text;
 use akdbx_kdbx::{Entry, Vault};
 use hmac::{Hmac, KeyInit, Mac};
 use sha1::Sha1;
 use sha2::{Sha256, Sha512};
-use split::SplitUrl;
 use std::fmt;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
@@ -104,7 +105,7 @@ impl Configuration {
         let size = 128 + 2 * self.secret.len() + 3 * (self.label.len() + self.issuer.len());
         let mut uri = Zeroizing::new(String::with_capacity(size));
         uri.push_str("otpauth://totp/");
-        split::quote(&self.label, false, &mut uri);
+        query::quote(&self.label, false, &mut uri);
         uri.push_str("?secret=");
         uri.push_str(&base32_encode(&self.secret));
         uri.push_str(&format!(
@@ -115,7 +116,7 @@ impl Configuration {
         ));
         if !self.issuer.is_empty() {
             uri.push_str("&issuer=");
-            split::quote(&self.issuer, true, &mut uri);
+            query::quote(&self.issuer, true, &mut uri);
         }
         uri
     }
@@ -158,15 +159,6 @@ fn base32_decode(text: &str) -> Option<Zeroizing<Vec<u8>>> {
     (count < 5 && bits == 0).then_some(data)
 }
 
-/// Whitespace for a person and a terminal: it includes the four ASCII separator controls.
-fn is_space(c: char) -> bool {
-    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
-}
-
-fn is_control(c: char) -> bool {
-    c < ' ' || c == '\u{7f}'
-}
-
 /// Accept a Base32 key or a strict otpauth TOTP address, never HOTP or a migration. `label` names a plain
 /// key.
 pub fn parse_setup(value: &str, label: &str) -> Result<Configuration, TotpError> {
@@ -177,7 +169,7 @@ fn parse(value: &str, label: &str) -> Option<Configuration> {
     if value.is_empty() || value.chars().count() > MAX_SETUP_LENGTH {
         return None;
     }
-    let value = value.trim_matches(is_space);
+    let value = text::strip(value);
     let configuration =
         if value.starts_with("otpauth:") { from_uri(value)? } else { from_key(value, label)? };
     (configuration.uri().len() <= MAX_SETUP_LENGTH).then_some(configuration)
@@ -189,28 +181,28 @@ fn escapes_are_complete(text: &str) -> bool {
 }
 
 fn from_uri(value: &str) -> Option<Configuration> {
-    if value.chars().any(|c| is_space(c) || c < ' ') || !escapes_are_complete(value) {
+    if value.chars().any(|c| text::is_space(c) || c < ' ') || !escapes_are_complete(value) {
         return None;
     }
-    let url = SplitUrl::new(value)?;
-    if url.scheme != "otpauth" || url.netloc != "totp" || !url.fragment.is_empty() {
+    let (url, query) = query::split_query(value)?;
+    if url.scheme != "otpauth" || url.netloc != "totp" {
         return None;
     }
-    let label = split::unquote(url.path.strip_prefix('/')?)?;
+    let label = query::unquote(url.path.strip_prefix('/')?)?;
     const NAMES: [&str; 5] = ["secret", "issuer", "algorithm", "digits", "period"];
     let mut found: [Option<Zeroizing<String>>; 5] = Default::default();
-    for (name, value) in split::query_pairs(url.query, true)? {
+    for (name, value) in query::query_pairs(&query, true)? {
         let slot = &mut found[NAMES.iter().position(|known| *known == name)?];
         if slot.replace(value).is_some() {
             return None;
         }
     }
     let [secret, issuer, algorithm, digits, period] = &found;
-    let text = |value: &'_ Option<Zeroizing<String>>, other: &str| {
+    let setting = |value: &Option<Zeroizing<String>>, other: &str| {
         value.as_ref().map_or_else(|| other.to_owned(), |value| value.to_string())
     };
-    let issuer = text(issuer, "");
-    if label.is_empty() || label.chars().chain(issuer.chars()).any(is_control) {
+    let issuer = setting(issuer, "");
+    if label.is_empty() || label.chars().chain(issuer.chars()).any(|c| c < ' ' || c == '\u{7f}') {
         return None;
     }
     if !issuer.is_empty() && label.split_once(':').is_some_and(|(prefix, _)| prefix != issuer) {
@@ -218,13 +210,13 @@ fn from_uri(value: &str) -> Option<Configuration> {
     }
     let mut configuration = from_key(secret.as_ref()?, &label)?;
     configuration.issuer = issuer;
-    configuration.algorithm = Algorithm::from_name(&text(algorithm, "SHA1"))?;
-    configuration.digits = match text(digits, "6").as_str() {
+    configuration.algorithm = Algorithm::from_name(&setting(algorithm, "SHA1"))?;
+    configuration.digits = match setting(digits, "6").as_str() {
         "6" => 6,
         "8" => 8,
         _ => return None,
     };
-    let period = text(period, "30");
+    let period = setting(period, "30");
     if !(1..=3).contains(&period.len()) || !period.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
@@ -299,102 +291,10 @@ fn authenticate<M: Mac + KeyInit>(secret: &[u8], message: &[u8]) -> Zeroizing<Ve
     Zeroizing::new(mac.finalize().into_bytes().to_vec())
 }
 
-/// The site of a web address: its scheme, host and port.
-#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
-pub struct SiteOrigin {
-    pub scheme: &'static str,
-    pub host: String,
-    pub port: u16,
-}
-
 /// The exact origin of an HTTPS address, checked before any authenticator data is read. The caller states the
 /// address; it does not prove what a window shows.
-pub fn https_origin<'a>(url: impl Into<Option<&'a str>>) -> Result<SiteOrigin, TotpError> {
-    url.into().and_then(origin).ok_or(INVALID_SITE)
-}
-
-/// A mapping of international names can make two hosts of a browser equal, such as faß.test and fass.test.
-/// So only the ASCII spelling of the browser is accepted, with punycode for such a name.
-fn origin(url: &str) -> Option<SiteOrigin> {
-    let refused = |c: char| c == '\\' || is_space(c) || is_control(c);
-    if !url.is_ascii() || url.len() > 4096 || url.contains(refused) {
-        return None;
-    }
-    let url = SplitUrl::new(url)?;
-    let (host, port) = (url.host(), url.port()?);
-    if url.scheme != "https" || host.is_empty() || url.has_user_info() || port == Some(0) {
-        return None;
-    }
-    let host = match split::ip_address(&host) {
-        Some(address) => address,
-        None => site_name(&host)?,
-    };
-    Some(SiteOrigin { scheme: "https", host, port: port.unwrap_or(443) })
-}
-
-const MAX_NAME: usize = 1024;
-
-/// A lower-case ASCII host name whose labels can be in a name server; one dot at the end is allowed.
-fn site_name(host: &str) -> Option<String> {
-    let host = host.to_ascii_lowercase();
-    let checked = host.strip_suffix('.').unwrap_or(&host);
-    let valid = |label: &str| (1..=63).contains(&label.len()) && valid_joiners(label);
-    (host.len() <= MAX_NAME && checked.split('.').all(valid)).then_some(host)
-}
-
-/// A joiner that no reader can see is allowed only where a script needs it.
-fn valid_joiners(label: &str) -> bool {
-    let Some(encoded) = label.strip_prefix("xn--") else { return true };
-    let Some(name) = punycode(encoded) else { return false };
-    if !name.contains(&0x200c) && !name.contains(&0x200d) {
-        return true;
-    }
-    use idna::uts46::{AsciiDenyList, Hyphens, Uts46};
-    Uts46::new().to_unicode(label.as_bytes(), AsciiDenyList::EMPTY, Hyphens::Allow).1.is_ok()
-}
-
-/// The code points of a punycode label. Checks of its content are left to the caller.
-fn punycode(text: &str) -> Option<Vec<u32>> {
-    let (basic, extended) = text.rsplit_once('-').unwrap_or(("", text));
-    let mut output: Vec<u32> = basic.chars().map(u32::from).collect();
-    let (mut code, mut position, mut bias, mut first) = (0x80u64, 0u64, 72u64, true);
-    let mut digits = extended.bytes().peekable();
-    while digits.peek().is_some() {
-        let (mut delta, mut weight, mut step) = (0u64, 1u64, 36u64);
-        loop {
-            let digit = u64::from(match digits.next()? {
-                byte @ b'a'..=b'z' => byte - b'a',
-                byte @ b'0'..=b'9' => byte - b'0' + 26,
-                _ => return None,
-            });
-            delta = delta.checked_add(digit.checked_mul(weight)?)?;
-            let threshold = step.saturating_sub(bias).clamp(1, 26);
-            if digit < threshold {
-                break;
-            }
-            weight = weight.checked_mul(36 - threshold)?;
-            step += 36;
-        }
-        let size = output.len() as u64 + 1;
-        position = position.checked_add(delta)?;
-        code = code.checked_add(position / size)?;
-        if code > 0x10ffff {
-            return None;
-        }
-        position %= size;
-        output.insert(position as usize, code as u32);
-        position += 1;
-        delta /= if first { 700 } else { 2 };
-        delta += delta / size;
-        let mut divisions = 0;
-        while delta > 455 {
-            delta /= 35;
-            divisions += 36;
-        }
-        bias = divisions + 36 * delta / (delta + 38);
-        first = false;
-    }
-    Some(output)
+pub fn https_origin(url: Option<&str>) -> Result<Origin, TotpError> {
+    url.and_then(|url| site_url::https_origin(url).ok()).ok_or(INVALID_SITE)
 }
 
 #[cfg(test)]

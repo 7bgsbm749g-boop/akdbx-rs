@@ -1,0 +1,150 @@
+"""Commands and good answers for `cli_run_interop.py`. In an answer `ORIGIN` stands for the unlock origin."""
+from akdbx import target
+
+HANDLE = 'a' * 64
+WINDOW = target.DELIVERY
+META = {'title': 'Site', 'username': 'me', 'url': 'https://site.test', 'group': 'Web'}
+NAMED = ['--title', 'Site', '--username', 'me', '--url', 'https://site.test', '--group', 'Web']
+RECEIPT = {'ok': True, 'state': 'pending', 'write_handle': HANDLE, 'private_url': 'ORIGIN/write?token=' + 'T' * 43,
+           'expires_in': 300, 'expires_at': '2026-01-31T23:59:59Z'}
+PLAIN = {key: value for key, value in RECEIPT.items() if not key.startswith('expires')}
+OPERATION = '0123456789abcdef' * 2
+PIN = ['--page-id', 'P', '--frame-id', 'F', '--top-url', 'https://site.test/login', '--selector', '#a']
+PINNED = {'ok': True, 'target': HANDLE, 'expires_in': 30, 'target_delivery': 'chromium-password-dom-v1'}
+FILLED = {'ok': True, 'filled': 'password', 'target_delivery': 'chromium-password-dom-v1'}
+GENERATED = {'ok': True, 'write_handle': HANDLE, 'private_url': 'ORIGIN/write?token=x', 'state': 'pending',
+             'fill_handles': {'password': 'b' * 64, 'confirmation': 'c' * 64}}
+SINGLE = {'ok': True, 'write_handle': HANDLE, 'private_url': 'ORIGIN/write?token=x', 'state': 'pending',
+          'fill_handles': {'password': 'b' * 64}, 'single_field': True}
+FRAMES = {'ok': True, 'page_id': 'P', 'main_frame_id': 'F', 'frame_policy': 'same-site-chain-v1', 'truncated': False,
+          'frames': [{'frame_id': 'F', 'parent_frame_id': None, 'depth': 0, 'origin': 'https://site.test',
+                      'eligible': True, 'visible_fields': {'password': 1, 'text': 2}, 'out_of_process': False}]}
+ADMITTED = {'ok': True, 'mode': 'admission', 'policy': 'snapshot-admission-v1', 'verification': 'native-containment-v1',
+            'exact_bytes': True, 'group_verification': 'group-semantic-v1', 'group_protocol': 2,
+            'group_tag_verification': 'raw-v1', 'group_selection': 'strict-v1', 'operation_id': OPERATION,
+            'check': False, 'state': 'saved'}
+
+CAPABILITIES = {
+    'ok': True, 'version': '0.102.6', 'locked': False, 'unlock_blocked': True, 'lock_timeout_seconds': 3600,
+    'unlock_link_protocol': 1, 'unlock_notifications_supported': True, 'unlock_notifications_protocol': 1,
+    'unlock_notifications_until_unlock': True, 'unlock_notifications_blocked_event': True,
+    'totp_supported': True, 'totp_protocol': 1, 'totp_capture_protocol': 1, 'totp_qr_capture_protocol': 1,
+    'blank_entry_protocol': 1, 'save_page_lifetime_protocol': 1, 'save_page_max_minutes': 30,
+    'generated_entry_protocol': 1, 'generated_single_field': True, 'identity_bday_protocol': 1,
+    'password_frame_protocol': 1, 'password_frame_policy': 'same-site-chain-v1',
+    'extension_protocol': 1, 'extension_delivery': 'extension-dom-v1', 'extension_paired': False,
+    'extension_capture_protocol': 1, 'extension_capture_delivery': 'extension-dom-read-v1', 'extension_totp_protocol': 1,
+    'default_fill_route': 'cdp', 'password_fill_protocol': 1, 'password_fill_delivery': 'chromium-password-dom-v1',
+    'browser_totp_protocol': 1, 'password_purpose_protocol': 1, 'secret_capture_protocol': 1,
+    'secret_capture_delivery': 'chromium-dom-read-v1', 'pin_explain_protocol': 1, 'pin_reason_protocol': 1,
+    'password_autocomplete_off_protocol': 1, 'target_fill_required': True, 'target_fill_protocol': 1,
+    'target_fill_delivery': WINDOW, 'target_slot_protocol': 1, 'browser_slot_protocol': 1,
+    'native_field_protocol': 1, 'native_field_supported': True, 'android_generated_password': True,
+    'sso_identity_supported': True, 'sso_identity_protocol': 1, 'sso_auth_methods': ['google', 'github', 'apple'],
+    'passwordless_identity_supported': True, 'passwordless_identity_protocol': 1,
+    'passwordless_auth_methods': ['email_code', 'passkey'], 'sso_auth_method_edit_protocol': 1,
+    'cross_site_url_protocol': 1, 'cross_site_url_approval': 'private-page-master-password-v1',
+    'additional_urls_protocol': 1, 'additional_urls_policy': 'kp2a-exact-origin-v1', 'entry_organize_protocol': 1,
+    'entry_edit_protocol': 1, 'group_create_protocol': 1, 'merge_available': True, 'merge_refresh_target_supported': True,
+    'merge_preserve_conflicts_supported': True, 'merge_preservation_policy': 'capsule-v1',
+    'merge_active_verification': 'semantic-v1', 'admission_supported': True, 'admission_protocol': 1,
+    'admission_policy': 'snapshot-admission-v1', 'admission_verification': 'native-containment-v1',
+    'admission_group_verification': 'group-semantic-v1', 'admission_group_protocol': 2,
+    'admission_group_verifiers': ['group-semantic-v1', 'group-tag-sequence-v1', 'native-group-selection-v1'],
+    'admission_group_tags': 'keepassium-2.5.171-sequence-v1', 'admission_group_selection': 'keepassxc-2.7.10-selection-v1',
+    'admission_group_diagnostics': 'group-categories-v1',
+}
+
+SAVED_ENTRY = {'ok': True, 'state': 'saved', 'passwordless': True, 'metadata': META}
+MOVED = {'ok': True, 'state': 'saved', 'changed': 'moved', 'metadata': META, 'group': 'New'}
+URLS = {'ok': True, 'state': 'saved', 'metadata': META, 'additional_urls': ['https://b.site.test'], 'changed': 'added',
+        'url': 'https://b.site.test/'}
+EDITED = {'ok': True, 'state': 'saved', 'changed': 'edited', 'previous': META, 'metadata': {**META, 'title': 'New'}}
+ENTRY = {'handle': HANDLE, **META}
+
+CASES = [
+    (['status'], {'ok': True}),
+    (['lock'], {'ok': True, 'locked': True}),
+    (['search', 'site'], {'ok': True, 'entries': [ENTRY]}),
+    (['search', 'site'], {'ok': True, 'entries': [ENTRY, ENTRY]}),
+    (['search', 'site'], {'ok': True, 'entries': []}),
+    (['subscribe-unlock', '--webhook-url-file', 'WEBHOOK'], {'ok': True, 'subscription_id': 'x'}),
+    (['subscribe-unlock', '--webhook-url-file', 'WEBHOOK', '--ttl', '60', '--blocked-events'], {'ok': True}),
+    (['subscribe-unlock', '--webhook-url-file', '/nonexistent'], {'ok': True}),
+    (['unlock-subscription-status', 'x'], {'ok': True}),
+    (['unsubscribe-unlock', 'x'], {'ok': True}),
+    (['new-unlock-link', '--user-confirmed'], {'ok': True, 'unlock_url': 'ORIGIN/?token=new', 'locked': True}),
+    (['create-entry'], {**RECEIPT, 'expires_in': 900}),
+    (['create-entry', '--valid-minutes', '9'], {**RECEIPT, 'expires_in': 540}),
+    (['create-entry', *NAMED], RECEIPT),
+    (['generate-entry', *NAMED], GENERATED),
+    (['generate-entry', *NAMED, '--single-field', '--length', '30', '--symbols', '!?'], SINGLE),
+    (['create-sso-entry', *NAMED, '--auth-method', 'google'], {**SAVED_ENTRY, 'auth_method': 'google'}),
+    (['create-passwordless-entry', *NAMED, '--auth-method', 'email_code'], {**SAVED_ENTRY, 'auth_method': 'email_code'}),
+    (['update-password', HANDLE, *NAMED, '--valid-minutes', '30'], {**RECEIPT, 'expires_in': 1800}),
+    (['generate-password', HANDLE, *NAMED], GENERATED),
+    (['setup-totp', HANDLE, *NAMED], {**PLAIN, 'private_url': 'ORIGIN/totp?token=x'}),
+    (['setup-totp', HANDLE, *NAMED, '--replace'], {**PLAIN, 'private_url': 'ORIGIN/totp?token=x'}),
+    (['write-status', HANDLE], {'ok': True, 'state': 'pending'}),
+    (['cancel-write', HANDLE], {'ok': True, 'state': 'cancelled'}),
+    (['commit-password', HANDLE, '--site-accepted'], {'ok': True, 'state': 'saved'}),
+    (['add-url', HANDLE, '--url', 'https://b.site.test'], URLS),
+    (['remove-url', HANDLE, '--url', 'https://b.site.test/'], {**URLS, 'changed': 'removed', 'additional_urls': []}),
+    (['add-url', HANDLE, '--url', 'https://b.site.test', '--cross-site'],
+     {**RECEIPT, 'private_url': 'ORIGIN/url?token=' + 'T' * 43, 'url': 'https://b.site.test/', 'metadata': META}),
+    (['add-url', HANDLE, '--url', 'https://b.site.test', '--cross-site', '--valid-minutes', '10'],
+     {**RECEIPT, 'expires_in': 600, 'private_url': 'ORIGIN/url?token=' + 'T' * 43, 'url': 'https://b.site.test/', 'metadata': META}),
+    (['add-url', HANDLE, '--url', 'https://b.site.test', '--valid-minutes', '10'], URLS),
+    (['move-entry', HANDLE, '--to-group', 'New'], MOVED),
+    (['delete-entry', HANDLE], {**MOVED, 'changed': 'deleted'}),
+    (['edit-entry', HANDLE, '--title', 'New'], EDITED),
+    (['edit-entry', HANDLE, '--title', 'New', '--auth-method', 'github'],
+     {**EDITED, 'previous_auth_method': 'google', 'auth_method': 'github'}),
+    (['edit-entry', HANDLE], EDITED),
+    (['create-group', '--parent', 'A/B', '--name', 'C'], {'ok': True, 'state': 'saved', 'changed': 'created', 'group': 'A/B/C'}),
+    (['create-group', '--name', 'C'], {'ok': True, 'state': 'saved', 'changed': 'created', 'group': 'C'}),
+    (['pin-target', '--pid', '12', '--window', '0x2A'],
+     {'ok': True, 'target': HANDLE, 'pid': 12, 'window': 42, 'expires_in': 30, 'target_delivery': WINDOW}),
+    (['pin-target', '--pid', '12', '--window', '42', '--browser-slot', 'slot2'],
+     {'ok': True, 'target': HANDLE, 'pid': 12, 'window': 42, 'expires_in': 30, 'target_delivery': WINDOW,
+      'browser_slot': 'slot2'}),
+    (['list-password-frames', '--top-url', 'https://site.test/login'], FRAMES),
+    (['list-password-frames', '--top-url', 'https://site.test/login', '--page-id', 'P', '--route', 'extension'],
+     {**FRAMES, 'route': 'extension', 'frames': [{key: value for key, value in FRAMES['frames'][0].items() if key != 'out_of_process'}]}),
+    (['pin-password-target', *PIN], PINNED),
+    (['pin-password-target', *PIN, '--mode', 'login', '--username-selector', '#u'], PINNED),
+    (['pin-password-target', *PIN, '--mode', 'totp', '--route', 'extension'], {**PINNED, 'target_delivery': 'extension-dom-v1'}),
+    (['pin-password-target', *PIN, '--mode', 'read', '--qr'], PINNED),
+    (['pin-password-target', *PIN, '--mode', 'read', '--route', 'extension'], {**PINNED, 'target_delivery': 'extension-dom-v1'}),
+    (['pin-password-target', *PIN, '--browser-slot', 'slot3', '--frame-origin', 'https://a.site.test'], PINNED),
+    (['pin-password-target', *PIN, '--password-purpose', 'current-password', '--allow-autocomplete-off'], PINNED),
+    (['pin-password-target', *PIN, '--explain'],
+     {'ok': True, 'explain': True, 'pinned': False, 'reasons': ['page-focus'],
+      'messages': ['the page does not have focus (bring the browser window to the front and show the tab)']}),
+    (['capture-page-shape', *PIN, '--frame-url', 'https://site.test/f', '--kind', 'identity', '--field', 'bday'],
+     {'ok': True, 'shape': {'target': None}, 'reasons': ['page-focus'], 'frame_origin': 'https://site.test',
+      'top_origin': 'https://site.test'}),
+    (['capture-page-shape', *PIN, '--frame-url', 'https://site.test/f', '--kind', 'identity', '--field', 'tel',
+      '--phone-digit', '1', '--of-last', '4'],
+     {'ok': True, 'shape': {'target': None}, 'reasons': [], 'frame_origin': 'https://site.test', 'top_origin': 'https://site.test'}),
+    (['fill', HANDLE, '--mode', 'password', '--target', HANDLE], FILLED),
+    (['fill', HANDLE, '--mode', 'username', '--target', HANDLE],
+     {'ok': True, 'filled': 'username', 'target_delivery': WINDOW}),
+    (['fill', HANDLE, '--mode', 'login', '--target', HANDLE], {**FILLED, 'filled': 'login', 'target_delivery': 'extension-dom-v1'}),
+    (['fill', HANDLE, '--mode', 'password', '--target', HANDLE], {**FILLED, 'target_delivery': 'native-field-v1'}),
+    (['fill-generated', HANDLE, '--target', HANDLE, '--target-url', 'https://site.test'], FILLED),
+    (['fill-generated', HANDLE, '--target', HANDLE, '--target-url', 'https://site.test'],
+     {**FILLED, 'target_delivery': 'android-chrome-verified-dom-v1'}),
+    (['fill-totp', HANDLE, '--target', HANDLE, '--target-url', 'https://site.test'], {**FILLED, 'filled': 'totp'}),
+    (['fill-totp', HANDLE, '--target', HANDLE, '--target-url', 'https://site.test', '--pending'],
+     {'ok': False, 'error': 'wait', 'retry_after': 9, 'delivery': 'not-started'}),
+    (['merge', '/tmp/a.kdbx'], {'ok': True, 'state': 'saved'}),
+    (['merge', '~/a/../b.kdbx', '--check', '--refresh-target', '--preserve-conflicts', '--operation-id', OPERATION],
+     {'ok': False, 'error': 'vault locked', 'unlock_blocked': True}),
+    (['merge-status', OPERATION], {'ok': True}),
+    (['admit', '/tmp/a', '--policy', 'snapshot-admission-v1', '--snapshot-dir', '/tmp/s', '--operation-id', OPERATION], ADMITTED),
+    (['admit', '/tmp/a', '--policy', 'snapshot-admission-v1', '--snapshot-dir', '/tmp/s', '--operation-id', OPERATION, '--check',
+      '--if-match', 'x', '--group-verification', 'native-group-selection-v1'],
+     {**ADMITTED, 'check': True, 'state': 'checked', 'group_verification': 'native-group-selection-v1',
+      'group_tag_verification': 'keepassium-2.5.171-sequence-v1', 'group_selection': 'keepassxc-2.7.10-selection-v1'}),
+]

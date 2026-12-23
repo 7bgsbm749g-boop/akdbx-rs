@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""Run the same commands with this implementation and another one, against one scripted broker.
+
+The broker answers `ping` with a set of capabilities and every other request with one scripted answer: a good
+receipt, or one with a random change. Output, error text, exit status and the request that the broker got must
+be equal. PYTHONPATH names the other implementation.
+"""
+import argparse
+import contextlib
+import copy
+import io
+import json
+import os
+import random
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+from pathlib import Path
+
+from akdbx import cli
+from akdbx.protocol import receive_message, send_message
+
+ROOT = Path(__file__).resolve().parents[1]
+ORIGIN = 'https://unlock.test:9443'
+sys.path.insert(0, str(Path(__file__).parent))
+from cli_run_cases import CAPABILITIES, CASES  # noqa: E402
+
+
+class Broker:
+    """One request, one answer; it keeps the requests."""
+
+    def __init__(self, folder):
+        self.path = folder / 'akdbx.sock'
+        self.capabilities, self.answer, self.requests = {}, {}, []
+        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.listener.bind(str(self.path))
+        os.chmod(self.path, 0o600)
+        self.listener.listen(8)
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        while True:
+            connection, _ = self.listener.accept()
+            with connection:
+                try:
+                    request = receive_message(connection)
+                    if request == {'action': 'ping'} and self.capabilities is not None:
+                        answer = self.capabilities
+                    else:
+                        self.requests.append(request)
+                        answer = self.answer
+                    if answer is None:
+                        continue  # The connection closes without an answer.
+                    if callable(answer):
+                        answer = answer(request)
+                    send_message(connection, answer)
+                except Exception:  # A command that refused the answer can be gone.
+                    continue
+
+
+def changed(chance, value):
+    """The value with one random change somewhere."""
+    value = copy.deepcopy(value)
+    places = []
+
+    def walk(item):
+        if isinstance(item, dict):
+            for key in item:
+                places.append((item, key))
+                walk(item[key])
+        elif isinstance(item, list):
+            for index in range(len(item)):
+                places.append((item, index))
+                walk(item[index])
+    walk(value)
+    if not places or chance.random() < .1:
+        value[chance.choice(['extra', 'unlock_url', 'private_url', 'locked', 'error', 'unlock_origin', 'version'])] = \
+            chance.choice([1, True, 'text', None, 'https://unlock.test:9443/?token=a', 'https://other.test/?token=a',
+                           ORIGIN, [], {}])
+        return value
+    holder, key = chance.choice(places)
+    old = holder[key]
+    if isinstance(holder, dict) and chance.random() < .25:
+        del holder[key]
+    else:
+        holder[key] = chance.choice([
+            None, True, False, 0, 1, 2, -1, 1.0, 31, 'text', '', [], {}, [old], str(old), old + 'x' if isinstance(old, str) else 7,
+            old.upper() if isinstance(old, str) else 'x', 'https://unlock.test:9443/?token=a', 'http://unlock.test:9443/?token=a',
+            'https://unlock.test:9443/write?token=a&b=c', 'https://user@unlock.test:9443/?token=a'])
+    return value
+
+
+def run_reference(words):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            status = cli.main(words)
+        except SystemExit as stop:
+            status = stop.code
+        except Exception as error:
+            return 'crash', type(error).__name__, ''
+    return status, out.getvalue(), err.getvalue()
+
+
+def run_other(words):
+    result = subprocess.run([ROOT / 'target/debug/akdbx', *words], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    return result.returncode, result.stdout, result.stderr
+
+
+def comparable(requests):
+    """The requests without the values that differ in each run."""
+    result = []
+    for request in requests:
+        request = dict(request)
+        if 'start_deadline' in request:
+            request['start_deadline'] = type(request['start_deadline']).__name__
+        result.append(request)
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--count', type=int, default=2000)
+    parser.add_argument('--seed', type=int, default=1)
+    parser.add_argument('--only', help='only commands that match this expression')
+    parser.add_argument('--show-refused', action='store_true', help='print the unchanged cases that do not succeed')
+    options = parser.parse_args()
+    cargo = shutil.which('cargo') or str(Path.home() / '.cargo/bin/cargo')
+    subprocess.run([cargo, 'build', '-q', '-p', 'akdbx', '--bin', 'akdbx'], cwd=ROOT, check=True)
+    for name in list(os.environ):
+        if name.startswith('AKDBX_') or name in ('AGENT_DESKTOP_SLOT', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME'):
+            del os.environ[name]
+    os.environ['COLUMNS'] = '100'
+    chance = random.Random(options.seed)
+    failures = crashes = 0
+    seen = {}
+    with tempfile.TemporaryDirectory(dir=os.environ.get('XDG_RUNTIME_DIR')) as folder:
+        folder = Path(folder)
+        os.environ['HOME'] = str(folder)
+        webhook = folder / 'webhook'
+        webhook.write_text('https://hooks.test/abc\n')
+        webhook.chmod(0o600)
+        broker = Broker(folder)
+        cases = [case for case in CASES if options.only is None or re.search(options.only, case[0][0])]
+        for index in range(options.count):
+            words, answer = cases[index] if index < len(cases) else chance.choice(cases)
+            words = [str(webhook) if word == 'WEBHOOK' else word for word in words]
+            answer = json.loads(json.dumps(answer).replace('ORIGIN', ORIGIN))
+            capabilities = {**CAPABILITIES, 'unlock_origin': ORIGIN}
+            if index >= len(cases):
+                kind = chance.random()
+                if kind < .45:
+                    answer = changed(chance, answer)
+                elif kind < .75:
+                    capabilities = changed(chance, capabilities)
+                elif kind < .8:
+                    answer = {'ok': False, 'error': 'vault locked', 'unlock_url': ORIGIN + '/?token=abc'}
+                elif kind < .83:
+                    answer = None
+                elif kind < .85:
+                    capabilities = None
+                if chance.random() < .2 and len(words) > 1:
+                    del words[chance.randrange(1, len(words))]
+            broker.capabilities, broker.answer = capabilities, answer
+            # The account comes first: an administrator's file on this computer can name another one.
+            line = ['--broker-uid', str(os.getuid()), '--socket', str(broker.path), '--unlock-origin', ORIGIN, *words]
+            broker.requests = []
+            expected = run_reference(line)
+            wanted = comparable(broker.requests)
+            broker.requests = []
+            found = run_other(line)
+            got = comparable(broker.requests)
+            seen[expected[0]] = seen.get(expected[0], 0) + 1
+            if index < len(cases) and expected[0] != 0 and options.show_refused:
+                print('refused', words, expected)
+            if expected[0] == 'crash':
+                crashes += 1  # Only a status that is no success can stand for an unhandled error.
+                same = found[0] != 0 and 'panicked' not in found[2]
+            else:
+                # The random operation of a merge differs in each run.
+                same = [re.sub('[0-9a-f]{32}', 'ID', str(part)) for part in expected] == \
+                    [re.sub('[0-9a-f]{32}', 'ID', str(part)) for part in found] and \
+                    re.sub('[0-9a-f]{32}', 'ID', json.dumps(wanted, sort_keys=True)) == \
+                    re.sub('[0-9a-f]{32}', 'ID', json.dumps(got, sort_keys=True))
+            if not same:
+                failures += 1
+                if failures <= 8:
+                    print(words, '\n  answer', answer, '\n  expected', expected, wanted, '\n  found', found, got)
+                    if capabilities != {**CAPABILITIES, 'unlock_origin': ORIGIN}:
+                        print('  capabilities', {key: (capabilities or {}).get(key) for key in {**CAPABILITIES, **(capabilities or {})}
+                                                 if (capabilities or {}).get(key) != CAPABILITIES.get(key)})
+    print(f'{options.count} commands, statuses {seen}, {crashes} unhandled errors in the other implementation, {failures} differences')
+    return failures != 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

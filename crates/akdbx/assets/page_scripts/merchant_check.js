@@ -1,0 +1,1 @@
+function(point) { return this.check(point); }
