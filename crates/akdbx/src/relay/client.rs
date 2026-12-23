@@ -409,7 +409,7 @@ impl RelayClient {
     /// Renew when less than a third of the lifetime remains. Return the seconds until the next check.
     pub fn renew_if_due(&self) -> f64 {
         let next_check = |info: &CertificateInfo| {
-            (info.renew_at() - self.options.clock.now()).min(RENEW_CHECK).max(RENEW_CHECK_MIN)
+            (info.renew_at() - self.options.clock.now()).clamp(RENEW_CHECK_MIN, RENEW_CHECK)
         };
         if let Some(info) = self.certificate().filter(|info| self.options.clock.now() < info.renew_at()) {
             return next_check(&info);

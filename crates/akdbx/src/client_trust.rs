@@ -42,7 +42,7 @@ pub struct Trusted {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub use unix::{load, native_host_broker_uid, path_for};
+pub use unix::{load, native_host_broker_uid, parse, path_for};
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix {
@@ -142,7 +142,8 @@ mod unix {
         })
     }
 
-    pub(super) fn parse(path: &Path, uid: u32, data: &[u8]) -> Result<Trusted, TrustError> {
+    /// Check the content of the trust file of the user with this UID. `path` is only for the messages.
+    pub fn parse(path: &Path, uid: u32, data: &[u8]) -> Result<Trusted, TrustError> {
         let path = path.display();
         let value: Value =
             serde_json::from_slice(data).map_err(|_| TrustError(format!("{path} is not valid JSON")))?;
@@ -220,7 +221,7 @@ pub fn load() -> Result<Option<Trusted>, TrustError> {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use super::unix::{open_root_owned, parse};
+    use super::unix::open_root_owned;
     use super::*;
     use crate::json::{Value, json};
     use crate::testing::private_folder;
@@ -297,7 +298,7 @@ mod tests {
 
     #[test]
     fn only_a_file_that_root_alone_can_change_is_opened() {
-        assert_eq!(open_root_owned(Path::new("/etc/akdbx-test-absent/client.json")).unwrap().is_none(), true);
+        assert!(open_root_owned(Path::new("/etc/akdbx-test-absent/client.json")).unwrap().is_none());
         let refusal = |path: &Path| open_root_owned(path).unwrap_err().to_string();
         assert_eq!(refusal(Path::new("/etc")), "/etc must be a regular file of root, writable by root only");
         // The temporary folder is writable by everyone, or belongs to this user.

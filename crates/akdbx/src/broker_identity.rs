@@ -192,7 +192,7 @@ impl Identity {
     }
 }
 
-/// The parts of a message with the right form. The signature is not checked yet.
+/// The parts of a message with the right form. The origin and the signature are not checked yet.
 fn message_parts(message: &Value) -> Option<(&Value, &str, &str, &str)> {
     let has_only = |object: &Object, keys: &[&str]| {
         object.len() == keys.len() && keys.iter().all(|key| object.contains_key(*key))
@@ -200,19 +200,16 @@ fn message_parts(message: &Value) -> Option<(&Value, &str, &str, &str)> {
     let message = message.as_object()?;
     let statement = message.get("statement")?;
     let fields = statement.as_object()?;
-    let text = |object: &'_ Object, key: &str| object.get(key).and_then(Value::as_str).map(str::to_owned);
     let (public_key, signature) = (message.get("public_key")?.as_str()?, message.get("signature")?.as_str()?);
     let id = fields.get("key_id")?.as_str()?;
-    let origin = text(fields, "origin")?;
     let valid = has_only(message, &["public_key", "statement", "signature"])
         && has_only(fields, &["type", "v", "origin", "seq", "key_id"])
-        && text(fields, "type")? == STATEMENT_TYPE
+        && fields.get("type")? == STATEMENT_TYPE
         && fields.get("v")?.as_u64()? == VERSION
         && (1..=MAX_SEQ).contains(&fields.get("seq")?.as_u64()?)
         && is_base64url(id, 43)
         && is_base64url(public_key, 87)
-        && is_base64url(signature, 86)
-        && canonical_origin(&origin).ok()? == origin;
+        && is_base64url(signature, 86);
     valid.then_some((statement, id, public_key, signature))
 }
 
@@ -223,6 +220,11 @@ fn message_parts(message: &Value) -> Option<(&Value, &str, &str, &str)> {
 pub fn verify_message(message: &Value, public_key: Option<&str>) -> Result<Value, IdentityError> {
     let invalid = || refused(INVALID_STATEMENT);
     let (statement, id, key, signature) = message_parts(message).ok_or_else(invalid)?;
+    // Another value than a text has no HTTPS origin either.
+    let origin = statement["origin"].as_str().unwrap_or_default();
+    if canonical_origin(origin)? != origin {
+        return Err(invalid());
+    }
     if public_key.is_some_and(|wanted| wanted != key) {
         return Err(refused("the origin statement is signed by another key"));
     }
