@@ -19,6 +19,7 @@ icu_normalizer.workspace = true
 icu_properties.workspace = true
 idna.workspace = true
 idna_adapter.workspace = true
+ml-dsa.workspace = true
 p256.workspace = true
 rcgen.workspace = true
 regex.workspace = true
