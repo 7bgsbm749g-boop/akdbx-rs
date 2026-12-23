@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kdbx"]
+members = ["crates/kdbx", "crates/akdbx"]
 
 [workspace.package]
 version = "0.102.6"
@@ -9,6 +9,7 @@ license = "MIT"
 repository = "https://github.com/7bgsbm749g-boop/akdbx-rs"
 
 [workspace.dependencies]
+akdbx-kdbx = { path = "crates/kdbx" }
 aes = "0.9"
 argon2 = { version = "0.6", features = ["parallel"] }
 base64 = "0.23"
@@ -19,9 +20,13 @@ flate2 = "1.1"
 getrandom = "0.4"
 hmac = "0.13"
 salsa20 = "0.11"
+indexmap = "2"
+parking_lot = "0.12"
+rustix = { version = "1.1", features = ["fs", "net", "process", "thread", "event", "time"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.11"
 subtle = "2"
+tempfile = "3"
 twofish = "0.8"
 uuid = { version = "1", features = ["v4", "v5"] }
 zeroize = { version = "1", features = ["derive"] }

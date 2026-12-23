@@ -1,0 +1,214 @@
+//! Admission and idle deadline for one unlocked broker session.
+
+use parking_lot::{Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+pub const MAX_TIMEOUT: i64 = 2_147_483_647;
+
+pub fn timeout_seconds(value: i64) -> Result<u64, &'static str> {
+    if (1..=MAX_TIMEOUT).contains(&value) {
+        Ok(value as u64)
+    } else {
+        Err("lock timeout must be 1 to 2147483647 seconds")
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Session {
+    /// Every admitted operation, and those that count as use of the vault.
+    pub active: usize,
+    pub active_work: usize,
+    pub closing: bool,
+    pub stopped: bool,
+    /// Set while the vault is open.
+    pub deadline: Option<Instant>,
+}
+
+impl Session {
+    pub fn due(&self) -> bool {
+        self.deadline.is_some_and(|deadline| Instant::now() >= deadline)
+    }
+}
+
+pub struct VaultSession {
+    pub timeout: u64,
+    session: Mutex<Session>,
+    changed: Condvar,
+}
+
+/// Counts an admitted operation until it ends, also when it panics.
+struct Admitted<'a> {
+    owner: &'a VaultSession,
+    activity: bool,
+    succeeded: bool,
+}
+
+impl Drop for Admitted<'_> {
+    fn drop(&mut self) {
+        let mut session = self.owner.session.lock();
+        session.active -= 1;
+        if self.activity {
+            session.active_work -= 1;
+            if !session.closing && self.succeeded {
+                session.deadline = Some(Instant::now() + Duration::from_secs(self.owner.timeout));
+            }
+        }
+        self.owner.changed.notify_all();
+    }
+}
+
+impl VaultSession {
+    pub fn new(timeout: u64, unlocked: bool) -> Self {
+        let deadline = unlocked.then(|| Instant::now() + Duration::from_secs(timeout));
+        VaultSession {
+            timeout,
+            session: Mutex::new(Session { deadline, ..Default::default() }),
+            changed: Condvar::new(),
+        }
+    }
+
+    pub fn state(&self) -> MutexGuard<'_, Session> {
+        self.session.lock()
+    }
+
+    pub fn notify(&self) {
+        self.changed.notify_all();
+    }
+
+    /// Start the idle timer: the full timeout, or the time that a restarted broker had left.
+    pub fn opened(&self, remaining: Option<Duration>) {
+        let full = Duration::from_secs(self.timeout);
+        self.session.lock().deadline = Some(Instant::now() + remaining.map_or(full, |left| left.min(full)));
+        self.changed.notify_all();
+    }
+
+    /// Run an operation while the vault is open. `succeeded` tells whether the result restarts the idle
+    /// timer; without `activity` the operation neither restarts nor holds it.
+    pub fn run<T>(
+        &self,
+        activity: bool,
+        succeeded: impl FnOnce(&T) -> bool,
+        operation: impl FnOnce() -> T,
+        refused: impl FnOnce() -> T,
+    ) -> T {
+        {
+            let mut session = self.session.lock();
+            if session.closing || session.deadline.is_none() || session.due() {
+                drop(session);
+                return refused();
+            }
+            session.active += 1;
+            session.active_work += usize::from(activity);
+        }
+        let mut admitted = Admitted { owner: self, activity, succeeded: false };
+        let result = operation();
+        admitted.succeeded = succeeded(&result);
+        result
+    }
+
+    /// Stop new admissions and wait until the running operations end.
+    pub fn drain(&self, session: &mut MutexGuard<'_, Session>) {
+        session.closing = true;
+        self.changed.notify_all();
+        while session.active > 0 {
+            self.changed.wait(session);
+        }
+    }
+
+    /// The vault is closed: admit nothing until the next unlock.
+    pub fn closed(&self) {
+        let mut session = self.session.lock();
+        session.deadline = None;
+        session.closing = false;
+        self.changed.notify_all();
+    }
+
+    /// Wait for the idle deadline. Return true when it came, false after [`VaultSession::stop`].
+    /// The caller locks the vault, because that takes the unlock lock before this one.
+    pub fn wait_until_due(&self) -> bool {
+        let mut session = self.session.lock();
+        loop {
+            if session.stopped {
+                return false;
+            }
+            match session.deadline {
+                Some(_) if session.due() && session.active_work == 0 => return true,
+                Some(deadline) if !session.due() => {
+                    self.changed.wait_until(&mut session, deadline);
+                }
+                _ => self.changed.wait(&mut session),
+            }
+        }
+    }
+
+    pub fn stop(&self) {
+        self.session.lock().stopped = true;
+        self.changed.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::thread;
+
+    fn run(session: &VaultSession, result: bool) -> Option<bool> {
+        session.run(true, |value| *value == Some(true), || Some(result), || None)
+    }
+
+    #[test]
+    fn a_closed_or_overdue_session_admits_nothing() {
+        let session = VaultSession::new(1, false);
+        assert_eq!(run(&session, true), None);
+        session.opened(None);
+        assert_eq!(run(&session, true), Some(true));
+        session.opened(Some(Duration::ZERO));
+        assert_eq!(run(&session, true), None);
+        session.opened(None);
+        session.closed();
+        assert_eq!(run(&session, true), None);
+    }
+
+    #[test]
+    fn only_successful_activity_restarts_the_timer() {
+        let session = VaultSession::new(100, false);
+        session.opened(Some(Duration::from_secs(10)));
+        let first = session.state().deadline;
+        run(&session, false);
+        session.run(false, |_| true, || (), || ());
+        assert_eq!(session.state().deadline, first);
+        run(&session, true);
+        assert!(session.state().deadline > first);
+    }
+
+    #[test]
+    fn the_deadline_waits_for_running_work_and_a_panic_releases_it() {
+        let session = Arc::new(VaultSession::new(100, false));
+        session.opened(Some(Duration::from_millis(30)));
+        let worker = {
+            let session = session.clone();
+            thread::spawn(move || {
+                session.run(
+                    true,
+                    |_: &()| false,
+                    || {
+                        thread::sleep(Duration::from_millis(120));
+                        panic!("synthetic")
+                    },
+                    || (),
+                )
+            })
+        };
+        thread::sleep(Duration::from_millis(10));
+        let start = Instant::now();
+        assert!(session.wait_until_due());
+        assert!(start.elapsed() >= Duration::from_millis(90));
+        assert!(worker.join().is_err());
+        let state = session.state();
+        assert_eq!((state.active, state.active_work), (0, 0));
+        drop(state);
+        session.stop();
+        assert!(!session.wait_until_due());
+    }
+}
