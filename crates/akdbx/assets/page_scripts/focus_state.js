@@ -1,0 +1,1 @@
+(url => location.href === url ? document.hasFocus() && document.visibilityState === 'visible' : null)
