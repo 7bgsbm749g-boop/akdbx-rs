@@ -7,15 +7,13 @@ use super::receipt::{Fields, is_short_refusal};
 use super::request::{Failed, Requests};
 use crate::args::Matches;
 use crate::entries::is_capture_field;
+use crate::field_pin::READ_DELIVERY;
 use crate::json::{Object, Value, has_only, json};
 use crate::relay::equals;
-use crate::{android_route, clock, native_fields};
+use crate::{android_route, clock, native_fields, totp_capture};
 
 const CAPTURE_PROTOCOL: i64 = 1;
-const TOTP_PROTOCOL: i64 = 1;
-const QR_PROTOCOL: i64 = 1;
 const SINK_PROTOCOL: i64 = 1;
-pub const PAGE_DELIVERY: &str = "chromium-dom-read-v1";
 pub const EXTENSION_DELIVERY: &str = "extension-dom-read-v1";
 /// The time in which the broker must start a capture, in seconds.
 const CAPTURE_START: f64 = 4.0;
@@ -72,10 +70,10 @@ fn exchange(command: &str, args: &Matches, broker: &dyn Requests) -> Result<Obje
     check_broker(command, args, &broker.ping()?)?;
     let start_deadline = clock::monotonic() + CAPTURE_START;
     let mut payload = match command {
-        "capture-totp" => json!({"action": command, "totp_capture_protocol": TOTP_PROTOCOL,
+        "capture-totp" => json!({"action": command, "totp_capture_protocol": totp_capture::PROTOCOL,
             "target": args.word("target"), "handle": args.word("handle"), "metadata": metadata(args),
             "start_deadline": start_deadline}),
-        "commit-totp" => json!({"action": command, "totp_capture_protocol": TOTP_PROTOCOL,
+        "commit-totp" => json!({"action": command, "totp_capture_protocol": totp_capture::PROTOCOL,
             "handle": args.word("handle"), "metadata": metadata(args),
             "decision": if args.flag("site_accepted") { "site-accepted" } else { "discard" }}),
         "capture-secret" => json!({"action": command, "capture_protocol": CAPTURE_PROTOCOL,
@@ -103,17 +101,20 @@ fn check_broker(command: &str, args: &Matches, broker: &Object) -> Step<()> {
     match command {
         "capture-secret"
             if !broker.has_protocol("secret_capture_protocol", CAPTURE_PROTOCOL)
-                || broker.string("secret_capture_delivery") != Some(PAGE_DELIVERY) =>
+                || broker.string("secret_capture_delivery") != Some(READ_DELIVERY) =>
         {
             refuse("broker lacks secret capture protocol 1; require broker 0.20.0 or newer; request not sent")
         }
-        "capture-totp" | "commit-totp" if !broker.has_protocol("totp_capture_protocol", TOTP_PROTOCOL) => {
+        "capture-totp" | "commit-totp"
+            if !broker.has_protocol("totp_capture_protocol", totp_capture::PROTOCOL) =>
+        {
             refuse(
                 "broker lacks authenticator capture protocol 1; require broker 0.35.0 or newer; request not sent",
             )
         }
         "capture-totp"
-            if args.flag("qr") && broker.number("totp_qr_capture_protocol") != Some(QR_PROTOCOL) =>
+            if args.flag("qr")
+                && broker.number("totp_qr_capture_protocol") != Some(totp_capture::QR_PROTOCOL) =>
         {
             refuse(
                 "broker lacks authenticator QR capture protocol 1 (totp_qr_capture_protocol); update the broker; \
@@ -157,7 +158,7 @@ fn is_receipt(command: &str, args: &Matches, response: &Object) -> bool {
     let same_entry = || response.get("metadata") == Some(&metadata(args));
     let from_page = matches!(
         response.string("capture_delivery"),
-        Some(PAGE_DELIVERY | EXTENSION_DELIVERY | android_route::READ_DELIVERY)
+        Some(READ_DELIVERY | EXTENSION_DELIVERY | android_route::READ_DELIVERY)
     );
     match command {
         "capture-totp" => {

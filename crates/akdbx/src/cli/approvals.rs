@@ -5,12 +5,11 @@ use super::output::{Step, answer_line, refuse};
 use super::receipt::{Fields, has_at_most, link_path};
 use super::request::{Failed, Requests};
 use crate::args::Matches;
+use crate::fill_approvals::{APPROVE_ROUTE, APPROVER_ROUTE};
 use crate::json::{Object, Value, has_only, json};
 use crate::relay::equals;
 
 const PROTOCOL: u64 = 1;
-const APPROVER_PAGE: &str = "/approver";
-const APPROVE_PAGE: &str = "/approve";
 
 pub fn run(args: &Matches, broker: &dyn Requests) -> Step<i32> {
     match exchange(args, broker) {
@@ -51,11 +50,11 @@ fn is_receipt(operation: Option<&str>, response: &Object) -> bool {
                 && COUNTS.iter().all(is_count)
                 && response["approvals"].is_array()
         }
-        Some(_) => has_only(response, &["ok", "private_url"]) && is_link(APPROVER_PAGE),
+        Some(_) => has_only(response, &["ok", "private_url"]) && is_link(APPROVER_ROUTE),
         None => {
             has_only(response, &["ok", "private_url", "entries", "minutes"])
                 && ["entries", "minutes"].iter().all(is_count)
-                && is_link(APPROVE_PAGE)
+                && is_link(APPROVE_ROUTE)
         }
     }
 }

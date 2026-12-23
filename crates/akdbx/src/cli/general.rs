@@ -8,6 +8,7 @@ use super::receipt::{Fields, has_at_most, is_hex, is_metadata, link_path};
 use super::request::{Call, Failed, RequestError, Requests};
 use crate::args::Matches;
 use crate::browser_password::DELIVERY as PASSWORD_DELIVERY;
+use crate::field_pin::READ_DELIVERY;
 use crate::json::{Object, Value, has_only, json};
 use crate::native_fields::DELIVERY as NATIVE_DELIVERY;
 use crate::target_error::DELIVERY as WINDOW_DELIVERY;
@@ -652,7 +653,7 @@ impl Command<'_> {
         }
         if args.word("mode") == "read" {
             if lacks("secret_capture_protocol")
-                || broker.string("secret_capture_delivery") != Some(capture::PAGE_DELIVERY)
+                || broker.string("secret_capture_delivery") != Some(READ_DELIVERY)
             {
                 refuse(
                     "broker lacks secret capture protocol 1; require broker 0.20.0 or newer; target request not \
