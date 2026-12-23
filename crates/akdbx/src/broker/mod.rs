@@ -15,11 +15,13 @@ pub mod settings;
 
 use crate::android_route::AndroidTargets;
 use crate::browser_password::BrowserPasswords;
+use crate::cards::Cards;
 use crate::clock::Clock;
 use crate::entries::Fields;
 use crate::failure::{Failure, Outcome};
 use crate::fill_approvals::FillApprovals;
 use crate::fill_log::{FillLog, Note};
+use crate::identities::Identities;
 use crate::json::Value;
 use crate::native_fields::NativeFields;
 use crate::notifications::{
@@ -128,6 +130,8 @@ pub struct Broker {
     pub write_notifications: WriteNotifications,
     pub pairing_notifications: PairingNotifications,
     pub sms_notifications: SmsNotifications,
+    pub cards: Cards,
+    pub identities: Identities,
 }
 
 impl Broker {

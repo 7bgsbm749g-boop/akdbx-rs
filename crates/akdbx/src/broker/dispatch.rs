@@ -13,7 +13,7 @@ use crate::native_fields::{ACCESSIBILITY_ERROR, FieldError};
 use crate::notifications::{self, StateError};
 use crate::target_error::{self, TargetError};
 use crate::writes::{self, App, Kind, Writes};
-use crate::{browser_password, password_frames, reasons, totp, totp_capture};
+use crate::{browser_password, cards, identities, password_frames, reasons, totp, totp_capture};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
 
@@ -225,6 +225,14 @@ impl Broker {
                 let _vault = self.lock_vault();
                 totp_capture::commit(self, &request)
             }
+            _ if cards::COMMANDS.contains(&action) => {
+                let _vault = self.lock_vault();
+                self.cards.dispatch(self, &request, &connected)
+            }
+            _ if identities::COMMANDS.contains(&action) => {
+                let _vault = self.lock_vault();
+                self.identities.dispatch(self, &request, &connected)
+            }
             _ => refused("unknown action"),
         }
     }
@@ -372,6 +380,7 @@ impl Broker {
             }
         };
         add(json!({"ok": true, "version": crate::VERSION, "lock_timeout_seconds": self.session.timeout}));
+        add(identities::capabilities());
         add(writes::page_lifetime_capabilities());
         add(writes::sso_capabilities());
         add(writes::passwordless_capabilities());
@@ -381,6 +390,7 @@ impl Broker {
         add(writes::app_approval_capabilities());
         add(writes::entry_organize_capabilities());
         add(writes::entry_edit_capabilities());
+        add(cards::edit_capabilities());
         add(writes::secret_save_capabilities());
         add(target_error::capabilities());
         add(self.native.capabilities());

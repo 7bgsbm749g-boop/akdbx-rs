@@ -36,10 +36,15 @@ pub const PASSWORDLESS_METHODS: [&str; 2] = ["email_code", "passkey"];
 pub const TRUST_ENTRY_REFUSAL: &str = "this is akdbx's approved-processor list or submission key: only the \
                                        private approval page or KeePassXC changes it";
 
-pub fn metadata(vault: &Vault, entry: Entry) -> Fields {
+/// The names of the groups around an entry, from below the root.
+pub fn group_name(vault: &Vault, entry: Entry) -> String {
     let mut path = entry.path(vault);
     path.pop();
-    let group = path.into_iter().flatten().collect::<Vec<_>>().join("/");
+    path.into_iter().flatten().collect::<Vec<_>>().join("/")
+}
+
+pub fn metadata(vault: &Vault, entry: Entry) -> Fields {
+    let group = group_name(vault, entry);
     let text = |value: Option<&str>| value.unwrap_or("").to_owned();
     METADATA
         .into_iter()

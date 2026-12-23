@@ -14,6 +14,7 @@
 
 use crate::broker::link::rp_id;
 use crate::broker::{Broker, EntryRef};
+use crate::cards;
 use crate::clock::Clock;
 use crate::entries::{is_card, is_identity};
 use crate::json::{Object, Value, has_only, json, refused};
@@ -82,7 +83,9 @@ pub fn describe(entry: &EntryRef) -> Shown {
     let mut path: Vec<String> = item.path(vault).into_iter().map(Option::unwrap_or_default).collect();
     path.pop();
     let (kind, detail) = if is_card(vault, item) {
-        ("Card", String::new())
+        let shown = cards::metadata(vault, item)
+            .map(|card| format!("{} ending {}", card.brand.name(), card.last_four));
+        ("Card", shown.unwrap_or_default())
     } else if is_identity(vault, item) {
         ("Identity", String::new())
     } else {

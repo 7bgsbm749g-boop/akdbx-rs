@@ -5,9 +5,11 @@ use crate::android_route::{self, AndroidTargets};
 use crate::browser_password::BrowserPasswords;
 use crate::browser_password::endpoint::Profile;
 use crate::browser_slots::BrowserSlots;
+use crate::cards::{self, Cards};
 use crate::clock::Clock;
 use crate::fill_approvals::FillApprovals;
 use crate::fill_log::FillLog;
+use crate::identities::{self, Identities};
 use crate::native_fields::{FillFields, NativeFields};
 use crate::notifications::{
     CardSaveNotifications, Options, PairingNotifications, SmsNotifications, StateError, StatePaths,
@@ -137,7 +139,7 @@ impl Broker {
         let write_expiry = expiry(&owner, |broker, handle| {
             broker.end_page(handle, |state| broker.write_notifications.publish_save(handle, state));
         });
-        let fields = FillFields { card: &[], identity: &[] };
+        let fields = FillFields { card: &cards::FILL_FIELDS, identity: identities::FILL_FIELDS };
         let broker = Arc::new(Broker {
             session: VaultSession::new(settings.lock_timeout, settings.vault.is_some()),
             handle_ttl: HANDLE_TTL,
@@ -145,6 +147,8 @@ impl Broker {
             keyboard_lock: Mutex::new(()),
             state: Mutex::new(State { vault: settings.vault.map(Arc::new), ..Default::default() }),
             writes: Writes::default(),
+            cards: Cards::default(),
+            identities: Identities::default(),
             link: OnceLock::new(),
             locks: AtomicU64::new(0),
             windows: settings.windows.unwrap_or_else(|| target::platform(clock.clone(), slots.clone())),
@@ -157,7 +161,7 @@ impl Broker {
             android: AndroidTargets::new(
                 settings.android_devices,
                 clock.clone(),
-                android_route::services(fields.card, fields.identity),
+                android_route::services(&cards::FILL_FIELDS, identities::ANDROID_FILL_FIELDS),
             ),
             fill_log: FillLog::new(wall_clock.clone()),
             fill_approvals: FillApprovals::new(unlock_notifications.clone(), wall_clock.clone()),
