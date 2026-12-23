@@ -101,10 +101,7 @@ fn refused<T>(message: &str) -> Result<T, SlotError> {
 }
 
 pub fn valid_name(name: &str) -> bool {
-    match name.strip_prefix("slot").map(str::as_bytes) {
-        Some([b'1'..=b'9']) | Some([b'1'..=b'9', b'0'..=b'9']) => true,
-        _ => false,
-    }
+    matches!(name.strip_prefix("slot").map(str::as_bytes), Some([b'1'..=b'9'] | [b'1'..=b'9', b'0'..=b'9']))
 }
 
 /// True for the exact text of one slot refusal, so the CLI can print it and no other broker text.
@@ -550,7 +547,7 @@ mod tests {
             let _ = std::fs::remove_file(profile.join("SingletonLock"));
             symlink(owner, profile.join("SingletonLock")).unwrap();
         };
-        let mut start = |argument: String| {
+        let start = |argument: String| {
             std::process::Command::new("sh")
                 .args(["-c", "read x; exit", "sh", &argument])
                 .stdin(std::process::Stdio::piped())

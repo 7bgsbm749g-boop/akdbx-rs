@@ -53,6 +53,9 @@ fn pixel(point: &Object, root: &str, local: &str) -> Option<i64> {
     (value.is_finite() && value.abs() < 1_073_741_824.0).then(|| value.round_ties_even() as i64)
 }
 
+/// Tells whether another node of the page, named by its backend ID, belongs to the field.
+pub type OwnPart<'a> = &'a dyn Fn(&mut dyn Cdp, i64) -> Result<bool>;
+
 /// Whether a click at a point reaches the node, in this frame.
 ///
 /// The browser takes the root document's coordinates. Like `elementFromPoint`, the test skips click-through
@@ -64,7 +67,7 @@ pub fn hit(
     point: Option<&Value>,
     node: i64,
     frame: &str,
-    part: Option<&dyn Fn(&mut dyn Cdp, i64) -> Result<bool>>,
+    part: Option<OwnPart<'_>>,
 ) -> Result<bool> {
     let Some(point) = point.and_then(Value::as_object) else { return Ok(false) };
     let (Some(x), Some(y)) = (pixel(point, "rootX", "x"), pixel(point, "rootY", "y")) else {

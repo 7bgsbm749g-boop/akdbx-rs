@@ -56,7 +56,7 @@ pub fn rows(data: &[u8], local: u16, remote: u16, uid: u32, deadline: Instant) -
     ports[..2].copy_from_slice(&local.to_be_bytes());
     ports[2..].copy_from_slice(&remote.to_be_bytes());
     let mut matches = 0;
-    for row in data[GENERATION..end].chunks_exact(RECORD) {
+    for row in data[GENERATION..end].as_chunks::<RECORD>().0 {
         in_time(deadline)?;
         if number(row, 0) != Some(RECORD as u32) {
             return Err(PeerError);
@@ -138,7 +138,7 @@ mod tests {
             changed(148, 9),
             changed(160, 2),
             changed(0, 1),
-            table(&[good.clone()])[..500].to_vec(),
+            table(std::slice::from_ref(&good))[..500].to_vec(),
             vec![0; 10],
             Vec::new(),
         ] {

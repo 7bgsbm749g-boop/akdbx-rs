@@ -100,10 +100,11 @@ fn linux_table(
         if line.is_empty() {
             break;
         }
-        let fields: Vec<&[u8]> =
-            line.split(|c| c.is_ascii_whitespace()).filter(|field| !field.is_empty()).collect();
-        if fields.len() >= 4 && fields[1..4] == [server.as_bytes(), client.as_bytes(), b"01"] {
-            let owner = fields.get(7).and_then(|owner| std::str::from_utf8(owner).ok()?.parse::<u32>().ok());
+        // Other connections fill almost the whole table, and the time is short on a busy computer.
+        let mut fields = line.split(|c| c.is_ascii_whitespace()).filter(|field| !field.is_empty()).skip(1);
+        let row = [server.as_bytes(), client.as_bytes(), b"01"];
+        if row.iter().all(|&expected| fields.next() == Some(expected)) {
+            let owner = fields.nth(3).and_then(|owner| std::str::from_utf8(owner).ok()?.parse::<u32>().ok());
             if found || owner != Some(uid) {
                 return Err(PeerError);
             }
