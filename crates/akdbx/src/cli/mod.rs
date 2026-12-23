@@ -7,18 +7,23 @@ pub mod commands;
 mod files;
 mod fill_log;
 mod general;
+#[cfg(unix)]
+pub mod isolate;
 mod lifetime;
 mod locate;
 mod native;
 mod output;
 mod pairing;
 mod passkey;
+pub mod process;
 mod receipt;
 pub mod relay;
 pub mod request;
 #[cfg(target_os = "linux")]
 mod restart;
 mod secret;
+pub mod setup;
+mod shell;
 mod write;
 
 use crate::args::{Exit, Matches, Value};
@@ -30,6 +35,11 @@ use std::io::Write;
 
 /// Run one command and give the status of the process.
 pub fn main(words: impl IntoIterator<Item = OsString>) -> i32 {
+    let words: Vec<OsString> = words.into_iter().collect();
+    #[cfg(unix)]
+    if let Some((_, words)) = words.split_first().filter(|(first, _)| *first == isolate::account::COMMAND) {
+        return isolate::account::main(words);
+    }
     match commands::parser().parse(words) {
         Ok(args) => finish(run(args)),
         Err(exit) => end(&exit).0,
@@ -58,9 +68,14 @@ fn run(mut args: Matches) -> Step<i32> {
             ));
         }
     }
+    if command == "isolate" {
+        // It makes the account of the broker, so it looks for no broker.
+        return isolate(&args);
+    }
     read_url_files(&mut args)?;
     locate::broker_uid(&mut args)?;
     let origin = locate::unlock_origin(&args);
+    let socket_explicit = args.is_set("socket");
     let socket = locate::socket(&mut args)?;
     let client = Client {
         socket,
@@ -68,6 +83,10 @@ fn run(mut args: Matches) -> Step<i32> {
         broker_uid: args.int("broker_uid").and_then(|uid| uid.try_into().ok()).unwrap_or(u32::MAX),
         unlock_origin: origin.origin,
     };
+    if command == "setup" {
+        let origin = origin.explicit.then(|| client.unlock_origin.clone());
+        return setup::run(&args, &client, socket_explicit, origin);
+    }
     match command.as_str() {
         "relay" => relay::run(&args, &client, origin.explicit),
         "codename" => codename::run(&args, &client),
@@ -83,6 +102,24 @@ fn run(mut args: Matches) -> Step<i32> {
         "capture-secret" | "deliver-secret" | "capture-totp" | "commit-totp" => capture::run(&args, &client),
         _ => general::run(&args, &client),
     }
+}
+
+#[cfg(unix)]
+fn isolate(args: &Matches) -> Step<i32> {
+    isolate::run(args)
+}
+
+#[cfg(not(unix))]
+fn isolate(args: &Matches) -> Step<i32> {
+    let error = "akdbx isolate is not available in this build for this system";
+    if args.flag("json") {
+        output::say(&crate::json::spaced(
+            &crate::json::json!({"ok": false, "error": error, "changes": [], "notes": []}),
+        ));
+    } else {
+        output::say(&format!("akdbx isolate: {error}"));
+    }
+    Ok(2)
 }
 
 /// Put the address from each `--...-url-file` into its plain option.

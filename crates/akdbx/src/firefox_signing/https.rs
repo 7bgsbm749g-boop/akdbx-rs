@@ -215,23 +215,17 @@ fn roots(ca_file: Option<&Path>) -> Option<RootCertStore> {
     (!roots.is_empty()).then_some(roots)
 }
 
-/// Send one request and read the answer, whatever its status is. `None` for a failure of any kind.
-pub fn perform(request: &Request) -> Option<Response> {
-    let parts = UrlParts::parse(&request.url).ok()?;
+/// An encrypted connection to the host of a URL, with a time limit for each step.
+fn connect(
+    parts: &UrlParts,
+    timeout: Duration,
+    ca_file: Option<&Path>,
+) -> Option<StreamOwned<ClientConnection, TcpStream>> {
     let host = parts.hostname()?;
-    let usable = METHODS.contains(&request.method.as_str())
-        && parts.scheme == "https"
-        && !names_user(&parts)
-        && !parts.netloc.contains(['%', '@'])
-        && request.url.bytes().all(|byte| byte.is_ascii_graphic());
-    if !usable {
-        return None;
-    }
-    let timeout = Duration::try_from_secs_f64(request.timeout).ok().filter(|timeout| !timeout.is_zero())?;
     let config = ClientConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()
         .ok()?
-        .with_root_certificates(roots(request.ca_file.as_deref())?)
+        .with_root_certificates(roots(ca_file)?)
         .with_no_client_auth();
     let name = ServerName::try_from(host.clone()).ok()?;
     let connection = ClientConnection::new(Arc::new(config), name).ok()?;
@@ -242,7 +236,52 @@ pub fn perform(request: &Request) -> Option<Response> {
         .find_map(|address| TcpStream::connect_timeout(&address, timeout).ok())?;
     stream.set_read_timeout(Some(timeout)).ok()?;
     stream.set_write_timeout(Some(timeout)).ok()?;
-    let mut stream = StreamOwned::new(connection, stream);
+    Some(StreamOwned::new(connection, stream))
+}
+
+/// The answer to one plain GET request without credentials, with a body of at most `limit` bytes. A redirect is
+/// given back, not followed.
+#[cfg(unix)]
+pub(crate) fn get(url: &str, timeout: Duration, limit: usize) -> Option<Response> {
+    let parts = UrlParts::parse(url).ok()?;
+    let usable = parts.scheme == "https"
+        && !parts.netloc.contains(['%', '@'])
+        && url.bytes().all(|byte| byte.is_ascii_graphic());
+    if !usable {
+        return None;
+    }
+    let head = format!(
+        "GET {} HTTP/1.1\r\nAccept-Encoding: identity\r\nHost: {}\r\nAccept: */*\r\nUser-Agent: akdbx\r\n\
+         Connection: close\r\n\r\n",
+        target(url, &parts)?,
+        parts.netloc
+    );
+    let mut stream = connect(&parts, timeout, None)?;
+    stream.write_all(head.as_bytes()).ok()?;
+    stream.flush().ok()?;
+    read_response(&mut BufReader::new(Lenient(stream)), limit)
+}
+
+/// The path and the query of a URL, as the request line names them.
+fn target(url: &str, parts: &UrlParts) -> Option<String> {
+    let start = url.find("//")? + 2 + parts.netloc.len();
+    let target = url[start..].split('#').next()?;
+    Some(if target.starts_with('/') { target.to_owned() } else { format!("/{target}") })
+}
+
+/// Send one request and read the answer, whatever its status is. `None` for a failure of any kind.
+pub fn perform(request: &Request) -> Option<Response> {
+    let parts = UrlParts::parse(&request.url).ok()?;
+    let usable = METHODS.contains(&request.method.as_str())
+        && parts.scheme == "https"
+        && !names_user(&parts)
+        && !parts.netloc.contains(['%', '@'])
+        && request.url.bytes().all(|byte| byte.is_ascii_graphic());
+    if !usable {
+        return None;
+    }
+    let timeout = Duration::try_from_secs_f64(request.timeout).ok().filter(|timeout| !timeout.is_zero())?;
+    let mut stream = connect(&parts, timeout, request.ca_file.as_deref())?;
     stream.write_all(&head(request, &parts)?).ok()?;
     if let Some(body) = &request.body {
         stream.write_all(&body.data).ok()?;
@@ -253,12 +292,10 @@ pub fn perform(request: &Request) -> Option<Response> {
 
 /// The request line and the headers.
 fn head(request: &Request, parts: &UrlParts) -> Option<Zeroizing<Vec<u8>>> {
-    let start = request.url.find("//")? + 2 + parts.netloc.len();
-    let target = request.url[start..].split('#').next()?;
-    let slash = if target.starts_with('/') { "" } else { "/" };
     let mut head = Zeroizing::new(format!(
-        "{} {slash}{target} HTTP/1.1\r\nAccept-Encoding: identity\r\n",
-        request.method
+        "{} {} HTTP/1.1\r\nAccept-Encoding: identity\r\n",
+        request.method,
+        target(&request.url, parts)?
     ));
     let mut add = |name: &str, value: &str| {
         // A line end in a value would start another header.

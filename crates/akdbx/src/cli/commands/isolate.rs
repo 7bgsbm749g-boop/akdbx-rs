@@ -16,14 +16,13 @@ pub(super) fn commands() -> Vec<Parser> {
                  browser extension host use that broker. Run it again to update the install or the \
                  settings. Values come from the flags, then from the last run, then from the answers that \
                  akdbx setup saved for the user. macOS 13 or newer: run as root. Creates the hidden \
-                 account _akdbx-USER, installs akdbx for it in /opt/akdbx/USER/venv with a Python whose \
-                 files only root can change (--python), gives it a copy of the vault, stops the user's \
-                 own LaunchAgent, writes and starts the LaunchDaemon org.akdbx.USER, writes \
-                 /private/etc/akdbx/client-UID.json and the user's lock watch LaunchAgent \
+                 account _akdbx-USER, installs akdbx for it in /opt/akdbx/USER/venv, gives it a copy of \
+                 the vault, stops the user's own LaunchAgent, writes and starts the LaunchDaemon \
+                 org.akdbx.USER, writes /private/etc/akdbx/client-UID.json and the user's lock watch \
+                 LaunchAgent \
                  (docs/macos.md). Windows: run as an administrator (elevated). Creates the local account \
-                 akdbx-USER, installs akdbx for it in %ProgramFiles%\\akdbx\\akdbx-USER\\lib with a \
-                 Python for all users (--python), gives the account the vault in place (access entries) \
-                 or, with --vault-place move, a copy in its profile, enables its relay registration \
+                 akdbx-USER, installs akdbx for it in %ProgramFiles%\\akdbx\\akdbx-USER\\lib, gives \
+                 the account the vault in place (access entries) or, with --vault-place move, a copy in its profile, enables its relay registration \
                  (Windows uses only relay access), stops the user's logon task, creates and starts the \
                  service akdbx-USER, and writes %ProgramFiles%\\akdbx\\trust\\client-SID.json \
                  (docs/windows.md).",
@@ -84,12 +83,8 @@ pub(super) fn commands() -> Vec<Parser> {
             )
             .arg(Arg::option("--wheel").path().help("install this akdbx wheel instead of the release wheel"))
             .arg(Arg::option("--python").path().help(
-                "root-owned Python for the install (default: the last run's, else \
-                 /usr/bin/python3; macOS: \
-                 /Library/Frameworks/Python.framework/Versions/Current/bin/python3, whose files \
-                 must all belong to root); Windows: a Python for all users that only \
-                 administrators can change (default: the last run's, else the Python of this \
-                 command)",
+                "accepted for older scripts, and has no effect: akdbx is a program that needs no \
+                 Python",
             ))
             .arg(Arg::flag("--undo").help(
                 "stop the broker account's unit (macOS: its LaunchDaemon and the lock watch), put \
