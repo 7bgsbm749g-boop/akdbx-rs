@@ -18,8 +18,10 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from akdbx import persistence, versions
+from akdbx import cards, identities, persistence, versions
 from akdbx.broker import Broker, open_vault_with_password
+from akdbx.browser_card import CardTargetError
+from akdbx.browser_slots import SlotError
 from akdbx.persistence import SaveError
 from akdbx.writes import WriteError
 
@@ -29,6 +31,50 @@ ROOT = Path(__file__).resolve().parent.parent
 PASSWORD = 'synthetic master'
 SIGNERS = ['AB' * 32, 'C1' * 32]
 TOTP = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP'
+
+
+CARD = {'name': 'Synthetic Holder', 'number': '4111111111111111', 'month': '09', 'year': '2099', 'csc': '123'}
+NUMBERS = ['4111111111111111', '4111 1111-1111 1111', '4222222222222', '5555555555554444', '2223003122003222', '378282246310005',
+           '6011111111111117', '4111111111111112', '411111111111111', '555555555555444', '3782822463100050', '60111111111', '',
+           '4111x11111111111', '\uff14' * 16, '4' * 129]
+IDENTITY = {'name': 'Élodie Example', 'given-name': 'Élodie', 'additional-name': 'M.', 'family-name': 'Example',
+            'address-line1': '12 Synthetic Avenue', 'address-line2': 'Suite B', 'address-line3': 'Rear', 'address-level2': 'Syn\u200cthetic City',
+            'address-level1': 'Province', 'postal-code': '00042', 'country': 'NZ', 'country-name': 'New Zealand', 'tel': '+49 30 000000',
+            'email': 'synthetic-only@example.test', 'bday': '2001-02-03'}
+PHONES = ['+49 30 000000', '0044 20 0000 0000', '07000 000000', '(020) 0000 0000', '+1 (555) 010-0128', '+44 (0)20 7000 0000',
+          '+44\u00a07000\u2009000000', '+358 40 0000000', '+39 06 0000 0000', '030 000000', '123', 'none']
+CODES = ['49', '44', '1', '39', '358', '999', '+49', '0', '4444', 49]
+
+
+def add_records(vault, groups, chance, wall):
+    """Cards and identities of this program and of others, also with fields that no page can have saved."""
+    for number in range(9):
+        entry = vault.add_entry(chance.choice(groups[:3]), f'card {number}', '', '')
+        entry.title = chance.choice(['Visa', 'Card "x"', 'Ünï card', f'Card {number}'])
+        entry.set_custom_property('akdbx.card', chance.choice(['v1'] * 9 + ['v2', '']))
+        values = dict(CARD, number=chance.choice(NUMBERS[:6] if chance.random() < .9 else NUMBERS))
+        if chance.random() < .2:
+            values[chance.choice(list(values))] = chance.choice(['', '2020', '01', 'x'])
+        for key, value in values.items():
+            if key != 'csc' or chance.random() < .8:
+                entry.set_custom_property('akdbx.card.' + key, value, protect=chance.random() < .97)
+        # A version from the future, and one from this second.
+        if chance.random() < .3:
+            entry.mtime = datetime.fromtimestamp(wall + chance.choice([10 ** 7, 0]), timezone.utc)
+    for number in range(9):
+        entry = vault.add_entry(chance.choice(groups[:3]), f'person {number}', '', '')
+        entry.title = chance.choice(['Shipping', 'Straße', 'Home', f'Person {number}'])
+        entry.set_custom_property('akdbx.identity', chance.choice(['v1'] * 9 + ['v2', '']))
+        for key, value in IDENTITY.items():
+            if chance.random() < .7:
+                if key == 'tel':
+                    value = chance.choice(PHONES)
+                elif chance.random() < .05:
+                    value = chance.choice(['', 'nz', '2001-02-30', '9999-01-01', 'a\u2028b', 'x' * 257])
+                entry.set_custom_property('akdbx.identity.' + key, value, protect=True)
+        # A version from the future, and one from this second.
+        if chance.random() < .3:
+            entry.mtime = datetime.fromtimestamp(wall + chance.choice([10 ** 7, 0]), timezone.utc)
 
 
 def build(path, chance):
@@ -64,13 +110,65 @@ def build(path, chance):
                 entry.set_custom_property(key, value)
         if chance.random() < .3:
             entry.set_custom_property('API_KEY', 'captured', protect=True)
+    wall = float(int(max(entry.mtime for entry in vault.entries).timestamp() + 86500))
+    add_records(vault, groups, chance, wall)
     vault._password = PASSWORD
     vault.password = PASSWORD
     buffer = io.BytesIO()
     vault.save(buffer)
     path.write_bytes(buffer.getvalue())
     path.chmod(0o600)
-    return max(entry.mtime for entry in vault.entries).timestamp() + 86400
+    return wall
+
+
+class Targets:
+    """Routes without a browser: a target is the JSON text of its pin, and a fill answers with what it got."""
+
+    def __init__(self, clock):
+        self.clock = clock
+
+    def capabilities(self):
+        return {}
+
+    def pin(self, request):
+        selector = request.get('selector')
+        if selector == 'slot':
+            raise SlotError('browser slot invalid')
+        if selector == 'field':
+            return {'ok': True, 'target': 't'}
+        raise CardTargetError(selector)
+
+    def consume(self, target):
+        try:
+            return dict(json.loads(target))
+        except (TypeError, ValueError):
+            raise CardTargetError() from None
+
+    def fill(self, pin, value, field, ready, deadline, *, notify_page=False):
+        return {'ok': True, 'filled': field, 'got': value, 'ready': bool(ready()), 'left': round(deadline - self.clock(), 3),
+                'notify_page': notify_page}
+
+    def _close(self, pin):
+        pass
+
+
+def attempt(operation, *arguments):
+    try:
+        return operation(*arguments)
+    except Exception:
+        return None
+
+
+def check_card(card, now):
+    today = datetime.fromtimestamp(now, timezone.utc)
+    brand, errors = cards.problems(card, (today.year, today.month))
+    found = {'brand': brand, 'errors': [list(item) for item in errors.items()]}
+    for name, check in (('new', lambda: cards.check_new(card, now)), ('stored', lambda: cards.validate(card))):
+        try:
+            found[name] = check()
+        except WriteError as exc:
+            found[name] = str(exc)
+    return found
 
 
 class Reference:
@@ -81,6 +179,7 @@ class Reference:
         self.broker = Broker(open_vault_with_password(database, PASSWORD), None, clock=lambda: self.times[0],
                              wall_clock=lambda: self.times[1])
         self.broker.writes.public_base = 'https://node.example:9443'
+        self.broker.card_targets = self.broker.identity_targets = Targets(lambda: self.times[0])
 
     def __call__(self, call):
         writes, do = self.broker.writes, call['do']
@@ -97,9 +196,19 @@ class Reference:
                 return {'ok': False, 'error': str(exc)}
             except Exception:
                 return {'ok': False, 'error': 'other'}
+        if do == 'phone':
+            return [attempt(identities.national_number, call['value'], call['code']),
+                    attempt(identities.international_number, call['value'], call['code']),
+                    attempt(identities.last_digits, call['value'], call['count'])]
+        if do == 'check-card':
+            return check_card(call['card'], call['now'])
         write = writes.by_token(call['token'], call['kind'])
         if write is None:
             return {'no_page': writes.page_state(call['token'], call['kind'])}
+        if do == 'submit-card':
+            return self.broker.cards.submit(write, call['card'], call['confirmed'], call['destination'])
+        if do == 'submit-identity':
+            return self.broker.identities.submit(write, call['values'], call['confirmed'], call['title'])
         if do == 'submit':
             return writes.submit(write, call['password'], call['confirmation'], call['confirmed'],
                                  destination=call['destination'])
@@ -264,6 +373,161 @@ class Script:
             self.pages.append(({'write': 'password'}.get(route, route), token))
 
 
+class Records(Script):
+    """Calls for cards and identities, with some of the others between them."""
+
+    def __init__(self, chance):
+        super().__init__(chance)
+        self.cards, self.people, self.fields, self.asked, self.open, self.next = [], [], {}, None, None, []
+
+    def label(self, records):
+        """The handle, title and group of a found record."""
+        if not records:
+            return {'handle': 'f' * 64, 'metadata': {'title': 'a', 'group': ''}}
+        found = self.chance.choice(records)
+        if self.chance.random() < .9:
+            records.remove(found)
+        metadata = {'title': found['title'], 'group': found['group']}
+        if self.chance.random() < .05:
+            metadata[self.chance.choice(list(metadata))] = self.text()
+        return {'handle': self.odd(found['handle']), 'metadata': self.odd(metadata)}
+
+    def title(self):
+        return self.chance.choice(['Visa', 'Card "x"', 'Shipping', 'Home', 'Fresh', f'New {self.chance.randrange(30)}', 'Straße', ' '])
+
+    def card(self):
+        pick, card = self.chance.choice, dict(CARD)
+        card['number'] = pick(NUMBERS[:7])
+        if card['number'].startswith('37'):
+            card['csc'] = '1234'
+        if self.chance.random() < .4:
+            key = pick(list(card))
+            card[key] = pick({'number': NUMBERS, 'month': ['13', '9', '00', '', '+9', '12'], 'year': ['31', '1931', '2020', '', '2050'],
+                              'csc': ['', '12', '1234', '12a', '123'], 'name': ['', '  ', 'a\tb', 'Zoë 中', 'x' * 129, 'a\u200bb']}[key])
+        return card
+
+    def country(self, values):
+        if self.chance.random() < .3 and 'country' in values:
+            values['country'] = self.chance.choice(['nz', 'N', 'NZL', 'Ñ', ' de ', ''])
+        if self.chance.random() < .3 and 'bday' in values:
+            values['bday'] = self.chance.choice(['', '2001-02-30', '9999-01-01', '0000-01-01', '2001-2-3', ' 2001-02-03'])
+        return values
+
+    def names(self):
+        pick = self.chance.choice
+        return self.odd(pick([['tel'], ['email', 'tel'], ['country', 'bday'], ['bday'], list(IDENTITY), ['street-address'], ['tel', 'tel'],
+                              self.chance.sample(list(IDENTITY), 4)]))
+
+    def times(self):
+        return {'start_deadline': 1.0} if self.chance.random() < .04 else {}
+
+    def record_request(self):
+        pick, chance = self.chance.choice, self.chance
+        about = pick(['card', 'person', 'person'])
+        card = self.label(self.cards if about == 'card' else [])
+        person = self.label(self.people if about == 'person' else [])
+        card_protocol, protocol = {'card_protocol': self.odd(1)}, {'identity_protocol': self.odd(1)}
+        extra = {'valid_minutes': pick([1, 5, 30, 31, 0])} if chance.random() < .2 else {}
+        new = {'metadata': {'title': self.title(), 'group': self.group() if chance.random() < .2 else pick(['', 'Work'])}}
+        card_field = pick([*cards.FILL_FIELDS, 'cc-number', 'cc-csc', 'tel'])
+        form = {'cc-exp': ['MM/YY', 'MM/YYYY', None], 'cc-exp-year': ['YY', 'YYYY', 'MM/YY']}.get(card_field)
+        card_fill = {'field': card_field, **({'format': pick(form)} if form else {'format': 'YY'} if chance.random() < .05 else {}),
+                     'target': self.odd(json.dumps({'field': card_field}))}
+        field = pick([*identities.WEB_FILL_FIELDS, 'tel', 'tel', 'tel', 'tel-national', 'password'])
+        pin, fill = {'field': field if chance.random() < .95 else 'name'}, {}
+        if field == 'tel' and chance.random() < .4:
+            pin['request'] = {'phone_digit': 1, 'of_last': pick([4, 2, 8, 9, 1, 4.0, None])}
+        elif field.startswith('tel') or chance.random() < .05:
+            fill = {'format': pick(['national', 'national', 'international', 'e164']), 'calling_code': pick(CODES)}
+            if chance.random() < .3:
+                del fill['calling_code']
+        if chance.random() < .2:
+            fill['notify_page'] = pick([True, True, False])
+        return pick([
+            {'action': 'create-card', **card_protocol, **new, **extra}, {'action': 'update-card', **card_protocol, **card, **extra},
+            {'action': 'update-card', **card_protocol, **card},
+            *[{'action': 'edit-card', **card_protocol, 'card_edit_protocol': self.odd(1), **card,
+               'name': pick(['Other Holder', 'Synthetic Holder', 'Third', 'a\tb', ' ', 'x' * 129, 1])}] * 2,
+            *[{'action': 'fill-card', **card_protocol, 'handle': card['handle'], **card_fill, **self.times()}] * 3,
+            {'action': pick(['pin-card-target', 'pin-identity-target']), 'card_protocol': 1, 'identity_protocol': self.odd(1),
+             'selector': pick(['field', 'slot', 'field-covered', 'other'])},
+            {'action': 'search-cards', **card_protocol, 'query': self.odd(pick(['', 'VISA', 'ünï', '1111', 'work', 'x' * 501]))},
+        ] if about == 'card' else [
+            {'action': 'create-identity', **protocol, **new, **extra, **pick([{}, {'fields': self.names()}, {'fields': self.names()}])},
+            *[{'action': 'update-identity', **protocol, **person, **extra, 'fields': self.names()}] * 2,
+            *[{'action': 'fill-identity', **protocol, 'handle': person['handle'], 'field': field, 'target': self.odd(json.dumps(pin)),
+               **fill, **self.times()}] * 4,
+            {'action': 'search-identities', **protocol, 'query': pick(['', 'HOME', 'strasse', 'Straße', 'Home']),
+             **pick([{}, {'exact': self.odd(True)}, {'group': self.group()}])},
+        ])
+
+    def call(self):
+        pick, value = self.chance.choice, self.chance.random()
+        if self.next:
+            return self.next.pop()
+        if value < .1:
+            return super().call()
+        if value < .16:
+            text = pick(PHONES) if self.chance.random() < .3 else ''.join(self.chance.choices(
+                ['+44', '+49', '+1', '+39', '00', '0', '0', '(', ')', '(0)', ' ', '\u00a0', '-', '/', '.', '7', '20', '555', '0000', '1234', 'x', '٣'],
+                k=self.chance.randrange(1, 9)))
+            return {'do': 'phone', 'value': text, 'code': pick([None, '44', '49', '1', '39', '33', '999']), 'count': pick([1, 2, 4, 8])}
+        if value < .22:
+            card = dict(self.card(), **pick([{}, {'number': pick(NUMBERS)}, {'number': pick(NUMBERS), 'csc': pick(['', '12', '123', '1234'])}]))
+            return {'do': 'check-card', 'card': card, 'now': pick([1.8e9, 4.1e9, 1922356800.0, 1922400000.0])}
+        if value < .45 and self.pages:
+            page = pick(self.pages[-2:])
+            self.pages.remove(page)
+            kind, token = self.open = page
+            confirmed = self.chance.random() < .95
+            if kind == 'card':
+                chosen = pick([{}, {'title': self.title()}, {'title': self.title()}, {'title': self.title(), 'group': pick(['', 'Work', 'Missing'])}])
+                return {'do': 'submit-card', 'kind': kind, 'token': token, 'card': self.card(), 'confirmed': confirmed, 'destination': chosen}
+            if kind == 'identity':
+                values = self.country({key: pick([IDENTITY[key], IDENTITY[key], '']) for key in self.fields[token]})
+                if self.chance.random() < .05:
+                    values[pick(list(IDENTITY))] = pick(['a\nb', 'x' * 257, 'other'])
+                return {'do': 'submit-identity', 'kind': kind, 'token': token, 'values': values, 'confirmed': confirmed,
+                        'title': pick([None, None, '', self.title(), 'a\tb'])}
+        if not self.cards or not self.people or value < .27:
+            missing = 'search-identities' if self.cards and not self.people else 'search-cards' if self.people else pick(
+                ['search-cards', 'search-identities'])
+            return {'do': 'request', 'request': {'action': missing, 'card_protocol': 1} if missing == 'search-cards' else {
+                'action': missing, 'identity_protocol': 1}}
+        if value < .68:
+            return {'do': 'request', 'request': {'action': pick(['write-status', 'write-status', 'cancel-write']),
+                                                 'write_handle': pick(self.writes[-4:] or ['x'])}}
+        self.asked = self.record_request()
+        return {'do': 'request', 'request': self.asked}
+
+    def read(self, answer):
+        super().read(answer)
+        page, self.open = self.open, None
+        if not isinstance(answer, dict):
+            return
+        if page and not answer.get('ok') and 'no_page' not in answer:
+            # The page stays open after a mistake.
+            self.pages.append(page)
+        if not answer.get('ok'):
+            return
+        if answer.get('entries'):
+            first = answer['entries'][0]
+            if 'brand' in first:
+                self.cards = answer['entries']
+            elif 'username' not in first:
+                self.people = answer['entries']
+            if 'username' not in first:
+                self.entries = []
+        if '/identity?' in answer.get('private_url', ''):
+            chosen = self.asked.get('fields')
+            self.fields[self.pages[-1][1]] = [key for key in identities.SAVE_FIELDS if key in (chosen or identities.FIELDS)]
+        if answer.get('state') == 'saved':
+            self.cards, self.people = [], []
+        if answer.get('state') == 'saved' and self.chance.random() < .9:
+            # Most later saves then have a new second, and do not wait for one.
+            self.next = [{'do': 'clock', 'seconds': 1}]
+
+
 def dump(path):
     """The vault as text without the random numbers of a save. An identifier becomes its place in the file."""
     vault = persistence.open_encrypted(path.read_bytes(), PASSWORD)
@@ -294,11 +558,22 @@ def dump(path):
     return re.sub(r'(<DatabaseName.*?</|<MasterKeyChanged>.*?</|<Generator>.*?</)', '', text).split('<Entry>') + records
 
 
+def results(call, answer):
+    """The names of an answer in the summary."""
+    if call['do'] == 'phone':
+        return ['+'.join(name for name, found in zip(('national', 'international', 'digits'), answer) if found) or 'nothing']
+    if call['do'] == 'check-card':
+        checks = [answer[key] if isinstance(answer[key], str) else 'ok' for key in ('new', 'stored')]
+        return sorted({message for _, message in answer['errors']} | set(checks))
+    return [answer.get('error', 'ok') if isinstance(answer, dict) else str(answer)]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--rounds', type=int, default=10)
     parser.add_argument('--steps', type=int, default=150)
+    parser.add_argument('--only', choices=['logins', 'records'], help='the kind of calls; by default the rounds take turns')
     options = parser.parse_args()
     cargo = shutil.which('cargo') or str(Path.home() / '.cargo/bin/cargo')
     subprocess.run([cargo, 'build', '-q', '-p', 'akdbx', '--example', 'broker_requests'], cwd=ROOT, check=True)
@@ -310,10 +585,11 @@ def main():
             left, right = Path(scratch) / 'left', Path(scratch) / 'right'
             for folder in (left, right):
                 folder.mkdir(mode=0o700)
-            wall = float(int(build(left / 'vault.kdbx', chance) + 100))
+            wall = build(left / 'vault.kdbx', chance)
             shutil.copy2(left / 'vault.kdbx', right / 'vault.kdbx')
             port = Port(tool, right / 'vault.kdbx', wall)
-            script, sides = Script(chance), (Side(Reference(left / 'vault.kdbx', wall)), Side(port))
+            records = options.only == 'records' if options.only else seed % 2 == 0
+            script, sides = (Records if records else Script)(chance), (Side(Reference(left / 'vault.kdbx', wall)), Side(port))
             for step in range(options.steps):
                 call = script.call()
                 expected, found = (json.loads(json.dumps(side(call))) for side in sides)
@@ -322,7 +598,8 @@ def main():
                 assert found == expected, f'seed {seed}, step {step}:\n{call}\nexpected {expected}\nfound    {found}'
                 script.read(expected)
                 action = call['do'] if call['do'] != 'request' else call['request']['action']
-                seen[action, expected.get('error', 'ok') if isinstance(expected, dict) else str(expected)] += 1
+                for result in results(call, expected):
+                    seen[action, result] += 1
             port.close()
             for expected, found in zip(dump(left / 'vault.kdbx'), dump(right / 'vault.kdbx'), strict=True):
                 assert expected == found, f'seed {seed}: the vaults differ\n{expected}\n{found}'

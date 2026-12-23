@@ -13,6 +13,7 @@ pub mod browser_password;
 pub mod browser_slots;
 pub mod card_hit_test;
 pub mod card_processor;
+pub mod cards;
 pub mod cdp_peer;
 pub mod client_trust;
 pub mod clock;
@@ -24,6 +25,7 @@ pub mod fill_log;
 pub mod group_selection;
 pub mod group_tags;
 pub mod hardware_key;
+pub mod identities;
 pub mod import_totp;
 pub mod json;
 #[cfg(target_os = "linux")]

@@ -7,9 +7,11 @@ mod dispatch;
 mod search;
 mod session;
 
+use crate::cards::Cards;
 use crate::clock::Clock;
 use crate::entries::Fields;
 use crate::failure::{Failure, Outcome};
+use crate::identities::Identities;
 use crate::json::Value;
 use crate::persistence::VaultStore;
 use crate::random;
@@ -86,6 +88,8 @@ pub struct Broker {
     pub keyboard_lock: Mutex<()>,
     state: Mutex<State>,
     pub writes: Writes,
+    pub cards: Cards,
+    pub identities: Identities,
 }
 
 impl Broker {
@@ -99,6 +103,8 @@ impl Broker {
             keyboard_lock: Mutex::new(()),
             state: Mutex::new(State { vault: vault.map(Arc::new), ..Default::default() }),
             writes: Writes::default(),
+            cards: Cards::default(),
+            identities: Identities::default(),
         }
     }
 

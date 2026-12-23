@@ -4,7 +4,7 @@ use super::Broker;
 use crate::failure::{Failure, Outcome};
 use crate::json::{Object, Value, json, refused};
 use crate::writes::{self, Writes};
-use crate::{reasons, totp};
+use crate::{cards, identities, reasons, totp};
 
 /// The seconds that a fill may wait for its start.
 pub const FILL_START_TIMEOUT: f64 = 4.0;
@@ -111,6 +111,14 @@ impl Broker {
                 let filled = self.writes.fill(self, &request, &connected);
                 filled.unwrap_or_else(|error: Failure| error.answer("password operation failed"))
             }
+            _ if cards::COMMANDS.contains(&action) => {
+                let _vault = self.lock_vault();
+                self.cards.dispatch(self, &request, &connected)
+            }
+            _ if identities::COMMANDS.contains(&action) => {
+                let _vault = self.lock_vault();
+                self.identities.dispatch(self, &request, &connected)
+            }
             _ => refused("unknown action"),
         }
     }
@@ -130,6 +138,7 @@ impl Broker {
             }
         };
         add(json!({"ok": true, "version": crate::VERSION, "lock_timeout_seconds": self.session.timeout}));
+        add(identities::capabilities());
         add(writes::page_lifetime_capabilities());
         add(writes::sso_capabilities());
         add(writes::passwordless_capabilities());
@@ -139,6 +148,7 @@ impl Broker {
         add(writes::app_approval_capabilities());
         add(writes::entry_organize_capabilities());
         add(writes::entry_edit_capabilities());
+        add(cards::edit_capabilities());
         add(writes::secret_save_capabilities());
         add(totp::capabilities());
         add(writes::generated_capabilities());

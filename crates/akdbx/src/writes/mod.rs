@@ -6,7 +6,9 @@
 //! own, so that a page can ask whether its token is live while a save runs.
 
 mod approvals;
+mod card;
 mod generated;
+mod identity;
 mod login;
 mod organize;
 mod passwordless;
@@ -14,6 +16,7 @@ mod totp;
 mod urls;
 
 pub use approvals::{App, app_approval_capabilities};
+pub use card::{EXPIRED_CARD, FAILED_CARD, STALE_CARD};
 pub use generated::generated_capabilities;
 pub use organize::{entry_edit_capabilities, entry_organize_capabilities};
 pub use passwordless::{passwordless_capabilities, sso_capabilities, sso_note};
@@ -500,9 +503,21 @@ impl Writes {
             write.state = State::Failed;
             write.clear_import();
         });
-        let answer = match save() {
+        self.conclude(broker, &write.handle, invalid, other, save())
+    }
+
+    /// Record how a save ended, tell the subscriptions, and make the answer for the page.
+    fn conclude(
+        &self,
+        broker: &Broker,
+        handle: &str,
+        invalid: &'static str,
+        other: &'static str,
+        result: Outcome<()>,
+    ) -> Value {
+        let answer = match result {
             Ok(()) => {
-                self.update(&write.handle, |write| {
+                self.update(handle, |write| {
                     write.state = State::Saved;
                     write.clear_secrets();
                 });
@@ -510,14 +525,15 @@ impl Writes {
             }
             Err(error) => {
                 let error = error.text(if error == Failure::Invalid { invalid } else { other });
-                self.update(&write.handle, |write| {
+                self.update(handle, |write| {
+                    write.state = State::Failed;
                     write.error = Some(error.clone());
                     write.clear_secrets();
                 });
                 json!({"ok": false, "error": error})
             }
         };
-        self.notify_result(broker, &write.handle);
+        self.notify_result(broker, handle);
         answer
     }
 
