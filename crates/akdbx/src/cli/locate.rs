@@ -7,7 +7,8 @@ use crate::client_trust::{self, TrustError, Trusted};
 use crate::relay::{self, RelayStore};
 use std::path::{Path, PathBuf};
 
-fn trusted() -> Result<Option<Trusted>, TrustError> {
+/// The broker that the administrator set for this user.
+pub fn trusted() -> Result<Option<Trusted>, TrustError> {
     #[cfg(unix)]
     return client_trust::load(crate::runtime::own_uid());
     #[cfg(not(unix))]

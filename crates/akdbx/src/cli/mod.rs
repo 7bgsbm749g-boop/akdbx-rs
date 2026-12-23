@@ -1,13 +1,23 @@
 //! The `akdbx` command line.
 
+mod approvals;
+mod capture;
+pub mod codename;
 pub mod commands;
 mod files;
+mod fill_log;
 mod general;
 mod lifetime;
 mod locate;
+mod native;
 mod output;
+mod pairing;
+mod passkey;
 mod receipt;
+pub mod relay;
 pub mod request;
+mod secret;
+mod write;
 
 use crate::args::{Exit, Matches, Value};
 use crate::page_url::UrlOptions;
@@ -56,7 +66,21 @@ fn run(mut args: Matches) -> Step<i32> {
         broker_uid: args.int("broker_uid").and_then(|uid| uid.try_into().ok()).unwrap_or(u32::MAX),
         unlock_origin: origin.origin,
     };
-    general::run(&args, &client)
+    match command.as_str() {
+        "relay" => relay::run(&args, &client, origin.explicit),
+        "codename" => codename::run(&args, &client),
+        "list-native-fields" | "pin-native-target" => native::run(&args, &client),
+        "subscribe-write" | "write-subscription-status" | "unsubscribe-write" => write::run(&args, &client),
+        "approver" | "approve" => approvals::run(&args, &client),
+        "fill-session" | "fill-log" => fill_log::run(&args, &client),
+        "subscribe-pairing" | "pairing-subscription-status" | "unsubscribe-pairing" => {
+            pairing::run(&args, &client)
+        }
+        "save-secret" => secret::run(&args, &client),
+        "pin-passkey" | "passkey-result" | "commit-passkey" => passkey::run(&args, &client),
+        "capture-secret" | "deliver-secret" | "capture-totp" | "commit-totp" => capture::run(&args, &client),
+        _ => general::run(&args, &client),
+    }
 }
 
 /// Put the address from each `--...-url-file` into its plain option.

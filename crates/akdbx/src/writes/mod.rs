@@ -35,7 +35,7 @@ use zeroize::Zeroizing;
 
 pub const BLANK_ENTRY_PROTOCOL: i64 = 1;
 pub const PAGE_LIFETIME_PROTOCOL: i64 = 1;
-const SECRET_SAVE_PROTOCOL: i64 = 1;
+pub const SECRET_SAVE_PROTOCOL: i64 = 1;
 const MAX_WRITES: usize = 64;
 /// The lifetime of a private save page, in whole minutes.
 pub const PAGE_MINUTES: u64 = 5;
