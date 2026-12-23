@@ -34,14 +34,14 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 pub const BLANK_ENTRY_PROTOCOL: i64 = 1;
-const PAGE_LIFETIME_PROTOCOL: i64 = 1;
+pub const PAGE_LIFETIME_PROTOCOL: i64 = 1;
 const SECRET_SAVE_PROTOCOL: i64 = 1;
 const MAX_WRITES: usize = 64;
 /// The lifetime of a private save page, in whole minutes.
 pub const PAGE_MINUTES: u64 = 5;
 pub const PAGE_MINUTES_MAX: u64 = 30;
 /// A person types a whole login on this page, often on a phone, so it stays open longer.
-const BLANK_ENTRY_MINUTES: u64 = 15;
+pub const BLANK_ENTRY_MINUTES: u64 = 15;
 /// A signed submission stays readable this long after its approval, in seconds.
 const SUBMISSION_KEEP: f64 = 30.0 * 60.0;
 

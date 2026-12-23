@@ -44,10 +44,7 @@ impl RequestError {
     pub fn is_connection(&self) -> bool {
         matches!(
             self,
-            RequestError::NotRunning
-                | RequestError::Closed(_)
-                | RequestError::TimedOut
-                | RequestError::Io(_)
+            RequestError::NotRunning | RequestError::Closed(_) | RequestError::TimedOut | RequestError::Io(_)
         )
     }
 }
@@ -161,25 +158,40 @@ pub fn seconds_for(payload: &Object) -> u64 {
         "commit-passkey" => 240,
         // The broker waits for the extension and then for the vault.
         "pin-passkey" => 35,
-        "merge" | "admit" if has_true(payload, "refresh_target") || has_true(payload, "preserve_conflicts") => {
+        "merge" | "admit"
+            if has_true(payload, "refresh_target") || has_true(payload, "preserve_conflicts") =>
+        {
             480
         }
         "merge" | "admit" => 240,
         "sms-wait" => wait(300).unwrap_or(0) + 10,
         // These look for the targets of frames in other processes first.
-        "pin-card-target" | "pin-identity-target" | "list-password-frames" | "pin-code-target"
+        "pin-card-target"
+        | "pin-identity-target"
+        | "list-password-frames"
+        | "pin-code-target"
         | "sms-add-source" => 15,
         "pin-password-target"
-            if has("frame_origin")
-                || text("route") == Some("extension")
-                || text("mode") == Some("read") =>
+            if has("frame_origin") || text("route") == Some("extension") || text("mode") == Some("read") =>
         {
             15
         }
-        "create-sso-entry" | "create-passwordless-entry" | "add-url" | "remove-url"
-        | "request-cross-site-url" | "move-entry" | "delete-entry" | "edit-entry" | "create-group"
-        | "edit-card" | "commit-password" | "save-secret" | "capture-secret" | "deliver-secret"
-        | "capture-totp" | "commit-totp" => 240,
+        "create-sso-entry"
+        | "create-passwordless-entry"
+        | "add-url"
+        | "remove-url"
+        | "request-cross-site-url"
+        | "move-entry"
+        | "delete-entry"
+        | "edit-entry"
+        | "create-group"
+        | "edit-card"
+        | "commit-password"
+        | "save-secret"
+        | "capture-secret"
+        | "deliver-secret"
+        | "capture-totp"
+        | "commit-totp" => 240,
         _ => 5,
     }
 }
@@ -393,9 +405,9 @@ pub fn check_response(response: &Object, expected: &str) -> Result<()> {
         None | Some(Value::Null) => Ok(()),
         Some(Value::Array(items)) if items.len() <= 4 => {
             for item in items {
-                let Some(item) = item.as_object().filter(|item| {
-                    crate::json::has_only(item, &["browser", "code", "url"])
-                }) else {
+                let Some(item) =
+                    item.as_object().filter(|item| crate::json::has_only(item, &["browser", "code", "url"]))
+                else {
                     return invalid(INVALID);
                 };
                 check_unlock_url(item.get("url"), expected)?;

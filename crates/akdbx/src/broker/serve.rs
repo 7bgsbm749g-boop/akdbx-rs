@@ -147,7 +147,8 @@ fn accept_all(
         }
         let Ok((connection, _)) = listener.accept() else {
             // Without a free descriptor the connection stays in the queue: do not spin.
-            if stop.is_some_and(|stop| wait_readable(&[stop], Some(Duration::from_millis(20))) == Ok(Some(0))) {
+            if stop.is_some_and(|stop| wait_readable(&[stop], Some(Duration::from_millis(20))) == Ok(Some(0)))
+            {
                 return Ok(());
             }
             continue;

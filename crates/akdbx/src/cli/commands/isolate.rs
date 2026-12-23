@@ -59,7 +59,7 @@ pub(super) fn commands() -> Vec<Parser> {
                 Arg::option("--relay-url")
                     .help("relay control URL for the relay registration of the broker account"),
             )
-            .arg(Arg::flag("--ssh-agent").help("the broker also serves its SSH agent"))
+            .arg(Arg::flag("--ssh-agent").undecided().help("the broker also serves its SSH agent"))
             .arg(Arg::off_flag("--no-ssh-agent").dest("ssh_agent"))
             .arg(Arg::option("--secret-sinks").path().metavar("FILE").help(
                 "Windows: the sink configuration of your secret sink helper \

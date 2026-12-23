@@ -38,9 +38,15 @@ mod tests {
 
     #[test]
     fn groups_and_spaces_are_decoded() {
-        for (text, decoded) in
-            [("a+b", "a b"), ("%41%2b", "A+"), ("%", "%"), ("%4", "%4"), ("%zz%41", "%zzA"), ("é%C3%A9", "éé"), ("%ff", "\u{fffd}")]
-        {
+        for (text, decoded) in [
+            ("a+b", "a b"),
+            ("%41%2b", "A+"),
+            ("%", "%"),
+            ("%4", "%4"),
+            ("%zz%41", "%zzA"),
+            ("é%C3%A9", "éé"),
+            ("%ff", "\u{fffd}"),
+        ] {
             assert_eq!(decode(text), decoded);
         }
     }

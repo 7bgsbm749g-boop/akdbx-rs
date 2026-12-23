@@ -213,6 +213,12 @@ impl Arg {
         Arg { count: Count::None, action, default: Some(Value::Flag(false)), ..Arg::option(name) }
     }
 
+    /// The value stays unset without the option.
+    pub fn undecided(mut self) -> Arg {
+        self.default = None;
+        self
+    }
+
     /// An option that sets its value to false.
     pub fn off_flag(name: &str) -> Arg {
         let action = Action::Const(Value::Flag(false));

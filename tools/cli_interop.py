@@ -3,6 +3,7 @@
     PYTHONPATH=PATH_TO_PYTHON_AKDBX/src python tools/cli_interop.py [--count N] [--seed N]
 """
 import argparse
+import difflib
 import contextlib
 import io
 import json
@@ -118,8 +119,11 @@ def main():
                         if isinstance(left, dict) and isinstance(right, dict):
                             left, right = ({k: v for k, v in one.items() if k not in other or other[k] != v} for one, other in [(left, right), (right, left)])
                         if left != right:
-                            print('  expected', left if not isinstance(left, str) else '\n' + left)
-                            print('  found', right if not isinstance(right, str) else '\n' + right)
+                            if isinstance(left, str) and isinstance(right, str):
+                                print(*difflib.unified_diff(left.splitlines(), right.splitlines(), 'expected', 'found', '', '', 1),
+                                      sep='\n')
+                            else:
+                                print('  expected', left, '\n  found', right)
     print(f'{len(found)} commands, {5 * len(helps)} help texts, {len(lines)} command lines, {failures} differences')
     return failures != 0
 

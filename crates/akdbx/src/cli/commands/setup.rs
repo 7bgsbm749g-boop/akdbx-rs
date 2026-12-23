@@ -63,13 +63,17 @@ pub(super) fn commands() -> Vec<Parser> {
                     .help("loopback port of the broker behind a proxy (default 9444)"),
             )
             .arg(Arg::option("--relay-url").help("relay control URL for akdbx relay enable"))
-            .arg(Arg::flag("--start-at-login").help("write the login service or task and enable it"))
+            .arg(
+                Arg::flag("--start-at-login")
+                    .undecided()
+                    .help("write the login service or task and enable it"),
+            )
             .arg(
                 Arg::off_flag("--no-start-at-login")
                     .dest("start_at_login")
                     .help("do not set up a start at login"),
             )
-            .arg(Arg::flag("--ssh-agent").help(
+            .arg(Arg::flag("--ssh-agent").undecided().help(
                 "the login service also serves the vault's SSH keys to ssh and Git (akdbx serve \
                  --ssh-agent; see 'akdbx ssh')",
             ))
@@ -98,6 +102,7 @@ pub(super) fn commands() -> Vec<Parser> {
             .arg(Arg::flag("--no-cdp").help("do not set up the CDP route"))
             .arg(
                 Arg::flag("--capture-host")
+                    .undecided()
                     .help("set up the authenticator capture extension and native host"),
             )
             .arg(Arg::off_flag("--no-capture-host").dest("capture_host"))
@@ -112,7 +117,7 @@ pub(super) fn commands() -> Vec<Parser> {
                 ),
             )
             .arg(Arg::option("--capture-dir").path().help("folder for the unpacked capture extension"))
-            .arg(Arg::flag("--link-skill").help("link the agent skills folders to akdbx's skill"))
+            .arg(Arg::flag("--link-skill").undecided().help("link the agent skills folders to akdbx's skill"))
             .arg(Arg::off_flag("--no-link-skill").dest("link_skill"))
             .arg(
                 Arg::option("--skill-dir")

@@ -93,9 +93,9 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
             line.push(part);
             parts.pop();
         }
-        if let Some(part) = parts.last_mut().filter(|part| part.len() > width) {
+        let room = width - length;
+        if let Some(part) = parts.last_mut().filter(|part| part.len() > width && room > 0) {
             // A word that no line can hold is cut, after a hyphen when it has one.
-            let room = width - length;
             let hyphen = part[..room].iter().rposition(|c| *c == '-');
             let hyphen = hyphen.filter(|end| part[..*end].iter().any(|c| *c != '-'));
             let (first, rest) = part.split_at(hyphen.map_or(room, |end| end + 1));
