@@ -61,8 +61,11 @@ twofish = "0.8"
 uuid = { version = "1", features = ["v4", "v5"] }
 zeroize = { version = "1", features = ["derive"] }
 
+# One program for every role, so its size counts: the crates are optimised as one unit. Panics must unwind,
+# because the broker answers a failed request and goes on.
 [profile.release]
-lto = "thin"
+lto = "fat"
+codegen-units = 1
 strip = "symbols"
 
 # The key derivation is unusable without optimisation, also in tests.
