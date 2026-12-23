@@ -338,7 +338,16 @@ impl Document {
         if !valid_text(text) {
             return Err(XmlError("the XML has a forbidden character"));
         }
-        Parser { data: text, at: 0, document: Document { nodes: Vec::new(), root: NodeId(0) } }.run()
+        Parser::new(text, false).run()
+    }
+
+    /// Parse a document that may use namespaces. A name keeps its prefix, and a declaration stays an
+    /// attribute: the caller decides what they mean. The text has no XML declaration.
+    pub fn parse_with_namespaces(text: &str) -> Result<Document, XmlError> {
+        if !valid_text(text) {
+            return Err(XmlError("the XML has a forbidden character"));
+        }
+        Parser::new(text, true).run()
     }
 
     /// The document as ASCII bytes, with character references for all other text.
@@ -425,6 +434,7 @@ struct Parser<'a> {
     data: &'a str,
     at: usize,
     document: Document,
+    namespaces: bool,
 }
 
 struct Open {
@@ -434,6 +444,11 @@ struct Open {
 }
 
 impl<'a> Parser<'a> {
+    fn new(data: &'a str, namespaces: bool) -> Self {
+        let document = Document { nodes: Vec::new(), root: NodeId(0) };
+        Parser { data, at: 0, document, namespaces }
+    }
+
     fn rest(&self) -> &'a str {
         &self.data[self.at..]
     }
@@ -468,7 +483,8 @@ impl<'a> Parser<'a> {
         }
         // Only the built-in `xml:` prefix has a meaning here. A vault with another namespace is
         // refused, because a copy of a part of it could lose the declaration.
-        if name == "xmlns" || name.contains(':') && !name.starts_with("xml:") {
+        let prefixed = name == "xmlns" || name.contains(':') && !name.starts_with("xml:");
+        if prefixed && !self.namespaces {
             return Err(XmlError("the XML uses a namespace"));
         }
         self.at += length;
@@ -742,6 +758,15 @@ mod tests {
         }
         let deep = "<a>".repeat(MAX_DEPTH + 1);
         assert!(Document::parse(deep.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn namespaces_are_read_only_on_request() {
+        let text = "<a xmlns:x='y' x:b='1'><x:c/></a>";
+        assert!(Document::parse(text.as_bytes()).is_err());
+        let document = Document::parse_with_namespaces(text).unwrap();
+        assert_eq!(document.attribute(document.root(), "xmlns:x"), Some("y"));
+        assert!(document.child(document.root(), "x:c").is_some());
     }
 
     #[test]

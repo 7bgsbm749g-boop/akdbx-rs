@@ -4,7 +4,7 @@ use super::Broker;
 use crate::failure::{Failure, Outcome};
 use crate::json::{Object, Value, json, refused};
 use crate::writes::{self, Writes};
-use crate::{reasons, totp};
+use crate::{processor_list, reasons, ssh_keys, totp};
 
 /// The seconds that a fill may wait for its start.
 pub const FILL_START_TIMEOUT: f64 = 4.0;
@@ -44,6 +44,14 @@ fn write_action(action: &str) -> Option<(WriteAction, &'static str)> {
         "request-cross-site-url" => {
             (Writes::stage_cross_site_url, "cross-site URL request failed; nothing was staged")
         }
+        "request-processor-approval" => {
+            (Writes::stage_processor, "card processor request failed; nothing was staged")
+        }
+        "request-processor-submission" => {
+            (Writes::stage_processor_submission, "card processor request failed; nothing was staged")
+        }
+        "processor-list" => (Writes::processor_list, "card processor list unavailable"),
+        "processor-key" => (Writes::processor_key, "card processor list unavailable"),
         "save-secret" => (Writes::save_secret, "secret save failed; vault update not confirmed"),
         "create-sso-entry" => (Writes::create_sso, "passwordless save failed; vault update not confirmed"),
         "create-passwordless-entry" => {
@@ -111,6 +119,11 @@ impl Broker {
                 let filled = self.writes.fill(self, &request, &connected);
                 filled.unwrap_or_else(|error: Failure| error.answer("password operation failed"))
             }
+            "ssh-list" => self.ssh.list(self, &request),
+            "ssh-generate" => {
+                let _vault = self.lock_vault();
+                self.ssh.generate(self, &request)
+            }
             _ => refused("unknown action"),
         }
     }
@@ -135,12 +148,15 @@ impl Broker {
         add(writes::passwordless_capabilities());
         add(writes::additional_urls_capabilities());
         add(writes::cross_site_url_capabilities());
+        add(processor_list::capabilities());
         add(reasons::capabilities());
         add(writes::app_approval_capabilities());
         add(writes::entry_organize_capabilities());
         add(writes::entry_edit_capabilities());
         add(writes::secret_save_capabilities());
         add(totp::capabilities());
+        add(ssh_keys::capabilities());
+        add(self.ssh.agent_capabilities());
         add(writes::generated_capabilities());
         add(json!({
             "blank_entry_protocol": writes::BLANK_ENTRY_PROTOCOL,

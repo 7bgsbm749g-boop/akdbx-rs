@@ -14,6 +14,7 @@ use crate::json::Value;
 use crate::persistence::VaultStore;
 use crate::random;
 use crate::site_url::Origin;
+use crate::ssh_keys::SshKeys;
 use crate::text;
 use crate::vault_lock::VaultSession;
 use crate::writes::{Kind, Writes};
@@ -86,6 +87,7 @@ pub struct Broker {
     pub keyboard_lock: Mutex<()>,
     state: Mutex<State>,
     pub writes: Writes,
+    pub ssh: SshKeys,
 }
 
 impl Broker {
@@ -99,6 +101,7 @@ impl Broker {
             keyboard_lock: Mutex::new(()),
             state: Mutex::new(State { vault: vault.map(Arc::new), ..Default::default() }),
             writes: Writes::default(),
+            ssh: SshKeys::default(),
         }
     }
 

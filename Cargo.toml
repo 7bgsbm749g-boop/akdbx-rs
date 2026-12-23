@@ -13,6 +13,7 @@ akdbx-kdbx = { path = "crates/kdbx" }
 aes = "0.9"
 aes-gcm = "0.11"
 bcrypt = "0.19"
+bcrypt-pbkdf = "0.11"
 chacha20poly1305 = "0.11"
 ed25519-dalek = { version = "3", features = ["pkcs8", "pem"] }
 hkdf = "0.13"
@@ -38,6 +39,8 @@ x509-parser = "0.18"
 argon2 = { version = "0.6", features = ["parallel"] }
 base64 = "0.23"
 cbc = { version = "0.2", features = ["alloc"] }
+ctr = "0.10"
+des = "0.9"
 chacha20 = { version = "0.10", features = ["cipher"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 flate2 = "1.1"
@@ -45,7 +48,11 @@ getrandom = "0.4"
 hmac = "0.13"
 salsa20 = "0.11"
 indexmap = "2"
+md-5 = "0.11"
+p384 = { version = "0.14", default-features = false, features = ["ecdsa"] }
+p521 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 parking_lot = "0.12"
+pkcs8 = { version = "0.11", features = ["encryption", "3des", "sha1-insecure"] }
 rustix = { version = "1.1", features = ["fs", "net", "process", "thread", "event", "time"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.11"

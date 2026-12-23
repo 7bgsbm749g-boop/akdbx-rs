@@ -6,7 +6,9 @@ use akdbx::clock::Clock;
 use akdbx::entries;
 use akdbx::json::{self, Value, json, refused};
 use akdbx::persistence::VaultStore;
+use akdbx::ssh_agent;
 use akdbx::writes::{App, Kind};
+use akdbx_kdbx::{decode64, encode64};
 use std::io::{BufRead, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -33,20 +35,21 @@ fn page(broker: &Broker, call: &Value, operation: impl FnOnce(&str) -> Value) ->
 
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let [database, password, wall] = &arguments[..] else {
-        panic!("usage: broker_requests DATABASE PASSWORD WALL_CLOCK")
+    let [database, password, wall, submitters] = &arguments[..] else {
+        panic!("usage: broker_requests DATABASE PASSWORD WALL_CLOCK SUBMITTERS")
     };
     let times = Arc::new(Mutex::new((1000.0, wall.parse::<f64>().expect("a time"))));
     let store = VaultStore::new(Path::new(database)).expect("store");
     let vault = store.open(Some(password), None, None).expect("open");
     let (first, second) = (times.clone(), times.clone());
-    let broker = Broker::new(
+    let mut broker = Broker::new(
         Some(OpenVault { vault, store: Some(Arc::new(store)) }),
         3600,
         Clock::new(move || first.lock().expect("clock").0),
         Clock::new(move || second.lock().expect("clock").1),
     );
     broker.writes.set_public_base(Some("https://node.example:9443".to_owned()));
+    broker.writes.submitters = submitters.clone().leak();
     let mut output = std::io::stdout().lock();
     for line in std::io::stdin().lock().lines() {
         let call: Value = serde_json::from_str(&line.expect("a line")).expect("JSON");
@@ -86,6 +89,13 @@ fn main() {
             }),
             "approve" if call["kind"] == "url" => {
                 page(&broker, &call, |handle| broker.writes.approve_cross_site_url(&broker, handle))
+            }
+            "approve" if call["kind"] == "processor" => page(&broker, &call, |handle| {
+                broker.writes.approve_processor(&broker, handle, call["send"] == true)
+            }),
+            "agent" => {
+                let message = decode64(text(&call, "message")).expect("Base64");
+                json!({"reply": encode64(&ssh_agent::answer(&broker, &message))})
             }
             "approve" => page(&broker, &call, |handle| broker.writes.approve_app(&broker, handle)),
             "decline" => {
