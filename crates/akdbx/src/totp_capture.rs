@@ -255,3 +255,100 @@ pub fn commit(broker: &Broker, request: &Object) -> Value {
         json!({"ok": true, "state": "discarded", "metadata": request["metadata"]})
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{Bench, titled};
+    use akdbx_kdbx::NewEntry;
+
+    const OLD: &str = "otpauth://totp/Site:user?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Site";
+
+    fn new_key() -> Zeroizing<String> {
+        parse_setup("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP", "user").unwrap().uri()
+    }
+
+    /// An entry with an authenticator and a pending one.
+    fn bench() -> Bench {
+        Bench::with(|vault| {
+            let root = vault.root_group().unwrap();
+            let fields = NewEntry {
+                title: "Shop",
+                username: "user",
+                password: "test-password",
+                url: Some("https://shop.example"),
+                otp: Some(OLD),
+                ..NewEntry::default()
+            };
+            let entry = vault.add_entry(root, fields);
+            entry.set_field(vault, TOTP_PENDING, &new_key(), Some(true));
+        })
+    }
+
+    fn decide(bench: &Bench, more: Value) -> Value {
+        let found = bench.ask(json!({"action": "search", "query": "shop"}));
+        let entry = &found["entries"][0];
+        let mut request =
+            json!({"action": "commit-totp", "totp_capture_protocol": 1, "handle": entry["handle"]});
+        request["metadata"] = metadata_of(entry);
+        for (key, value) in more.as_object().unwrap() {
+            request[key] = value.clone();
+        }
+        bench.ask(request)
+    }
+
+    fn metadata_of(entry: &Value) -> Value {
+        let keys = ["title", "username", "url", "group"];
+        Value::Object(keys.iter().map(|key| ((*key).to_owned(), entry[*key].clone())).collect())
+    }
+
+    fn fields(bench: &Bench) -> (Option<String>, Option<String>, Option<String>) {
+        let vault = bench.saved();
+        let entry = titled(&vault, "Shop")[0];
+        let field = |name| entry.field(&vault, name).map(str::to_owned);
+        (field(OTP), field(TOTP_PENDING), entry.password(&vault).map(str::to_owned))
+    }
+
+    #[test]
+    fn an_accepted_key_replaces_the_old_one_only_on_request() {
+        let bench = bench();
+        let accept = json!({"decision": "site-accepted"});
+        let refusal = decide(&bench, accept);
+        assert!(refusal["error"].as_str().unwrap().contains("--replace is required"), "{refusal}");
+        assert_eq!(fields(&bench).0.as_deref(), Some(OLD));
+        let saved = decide(&bench, json!({"decision": "site-accepted", "replace": true}));
+        assert_eq!((&saved["state"], &saved["replaced"]), (&json!("saved"), &json!(true)), "{saved}");
+        assert!(!saved.to_string().contains("secret="));
+        assert_eq!(fields(&bench), (Some(new_key().to_string()), None, Some("test-password".into())));
+        let again = decide(&bench, json!({"decision": "discard"}));
+        assert!(again["error"].as_str().unwrap().starts_with("no pending captured authenticator"));
+    }
+
+    #[test]
+    fn a_discarded_key_leaves_the_old_one() {
+        let bench = bench();
+        for wrong in [json!({"decision": "maybe"}), json!({"decision": "discard", "replace": true})] {
+            assert_eq!(
+                decide(&bench, wrong)["error"],
+                "invalid authenticator commit request; nothing changed"
+            );
+        }
+        assert_eq!(decide(&bench, json!({"decision": "discard"}))["state"], "discarded");
+        assert_eq!(fields(&bench), (Some(OLD.to_owned()), None, Some("test-password".into())));
+    }
+
+    #[test]
+    fn only_a_protected_key_in_the_normal_form_is_pending() {
+        for (value, protected) in [(new_key().to_string(), false), ("otpauth://totp/x?secret=A".into(), true)]
+        {
+            let bench = bench();
+            let value: &str = &value;
+            bench.change_open(|vault| {
+                let entry = titled(vault, "Shop")[0];
+                entry.set_field(vault, TOTP_PENDING, value, Some(protected));
+            });
+            let open = bench.broker.vault().unwrap();
+            assert!(read_pending(&open.vault, titled(&open.vault, "Shop")[0]).is_err(), "{protected}");
+        }
+    }
+}

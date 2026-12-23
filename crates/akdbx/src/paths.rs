@@ -87,3 +87,33 @@ pub fn absolute(path: &Path) -> PathBuf {
 pub fn absolute(path: &Path) -> PathBuf {
     path.to_owned()
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clean_path_keeps_its_parts_and_its_root() {
+        for (given, clean_path) in [
+            ("", "."),
+            ("./a//b/./c/", "a/b/c"),
+            ("/", "/"),
+            ("//a", "//a"),
+            ("///a/", "/a"),
+            ("a/../b", "a/../b"),
+        ] {
+            assert_eq!(clean(OsStr::new(given)).as_os_str(), clean_path, "{given:?}");
+        }
+    }
+
+    #[test]
+    fn a_tilde_at_the_start_is_a_home_folder() {
+        let own = home().unwrap();
+        assert_eq!(expand_user(Path::new("~")), own);
+        assert_eq!(expand_user(Path::new("~/a/b")), own.join("a/b"));
+        assert_eq!(expand_user(Path::new("~root/a")), user_home(Some("root")).unwrap().join("a"));
+        for path in ["/~/a", "a/~", "./~", "~no-such-account/a"] {
+            assert_eq!(expand_user(Path::new(path)), Path::new(path));
+        }
+    }
+}

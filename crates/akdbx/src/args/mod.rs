@@ -998,3 +998,6 @@ impl Matches {
         self.values.iter().map(|(name, value)| (name.as_str(), value.as_ref()))
     }
 }
+
+#[cfg(test)]
+mod tests;

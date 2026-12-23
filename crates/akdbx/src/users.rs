@@ -58,3 +58,17 @@ pub fn by(key: Key) -> Option<User> {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_account_is_found_by_its_name_and_its_number() {
+        let root = by(Key::Uid(0)).unwrap();
+        assert_eq!((root.name.as_str(), root.uid, root.gid), ("root", 0, 0));
+        assert_eq!(by(Key::Name("root")), Some(root));
+        assert_eq!(by(Key::Name("no-such-account")), None);
+        assert_eq!(by(Key::Name("a\0b")), None);
+    }
+}

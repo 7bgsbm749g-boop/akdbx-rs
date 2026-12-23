@@ -610,3 +610,50 @@ pub fn run(args: &Matches, origin: &UnlockOrigin, socket: &Path) -> Step<i32> {
     }
     Ok(0)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::commands;
+    use crate::testing::private_folder;
+
+    fn serve_args(more: &[&str]) -> Matches {
+        let words = ["serve", "/v.kdbx"].iter().chain(more).map(OsString::from);
+        commands::parser().parse(words).unwrap_or_else(|exit| panic!("{}", exit.error))
+    }
+
+    #[test]
+    fn each_socket_has_its_own_state() {
+        let (_folder, path) = private_folder();
+        let (first, second) = (path.join("a.sock"), path.join("b.sock"));
+        let args = serve_args(&[]);
+        let state = State::of(&args, &first);
+        assert_eq!(state.notifications, path.join("a.sock.unlock-notifications.json"));
+        let blocked = state.paths.blocked.expect("a file for the block");
+        let name = blocked.file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with("unlock-blocked-") && name.len() == "unlock-blocked-.json".len() + 64);
+        assert_ne!(State::of(&args, &second).paths.blocked, Some(blocked.clone()));
+        // A link to the folder names the same broker.
+        let link = path.join("link");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert_eq!(State::of(&args, &link.join("a.sock")).paths.blocked, Some(blocked));
+    }
+
+    #[test]
+    fn a_chosen_notification_state_moves_the_other_files() {
+        let state = State::of(&serve_args(&["--notification-state", "/n/state.json"]), Path::new("/r/s"));
+        assert_eq!(state.notifications, Path::new("/n/state.json"));
+        assert_eq!(state.paths.blocked, None);
+        assert_eq!(state.sms_sources, Path::new("/n/state.json.sms-sources"));
+        let sources = &["--notification-state", "/n/state.json", "--sms-sources", "/x/sms"];
+        assert_eq!(State::of(&serve_args(sources), Path::new("/r/s")).sms_sources, Path::new("/x/sms"));
+    }
+
+    #[test]
+    fn the_repair_of_a_folder_names_the_folder_that_others_can_replace() {
+        let folder = Path::new("/state/akdbx");
+        let untrusted = |reason| runtime::RuntimeError::UntrustedAncestor(reason, PathBuf::from("/state"));
+        assert_eq!(folder_fix(&untrusted("replaceable by others"), folder), "chmod go-w /state");
+        assert_eq!(folder_fix(&untrusted("owned by another user"), folder), "chmod 700 /state/akdbx");
+    }
+}
