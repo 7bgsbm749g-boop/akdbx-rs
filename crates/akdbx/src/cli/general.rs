@@ -374,7 +374,7 @@ impl Command<'_> {
         }
         if self.is(&["generate-password", "generate-entry"]) {
             save.insert("length".into(), args.int("length").into());
-            save.insert("symbols".into(), args.flag("symbols").into());
+            save.insert("symbols".into(), text(args.text("symbols")));
             if args.flag("single_field") {
                 // An older broker never gets the option, because it does not report it.
                 save.insert("single_field".into(), true.into());

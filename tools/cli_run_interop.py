@@ -128,6 +128,7 @@ def main():
     parser.add_argument('--count', type=int, default=2000)
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--only', help='only commands that match this expression')
+    parser.add_argument('--show-refused', action='store_true', help='print the unchanged cases that do not succeed')
     options = parser.parse_args()
     cargo = shutil.which('cargo') or str(Path.home() / '.cargo/bin/cargo')
     subprocess.run([cargo, 'build', '-q', '-p', 'akdbx', '--bin', 'akdbx'], cwd=ROOT, check=True)
@@ -166,7 +167,8 @@ def main():
                 if chance.random() < .2 and len(words) > 1:
                     del words[chance.randrange(1, len(words))]
             broker.capabilities, broker.answer = capabilities, answer
-            line = ['--socket', str(broker.path), '--unlock-origin', ORIGIN, *words]
+            # The account comes first: an administrator's file on this computer can name another one.
+            line = ['--broker-uid', str(os.getuid()), '--socket', str(broker.path), '--unlock-origin', ORIGIN, *words]
             broker.requests = []
             expected = run_reference(line)
             wanted = comparable(broker.requests)
@@ -174,6 +176,8 @@ def main():
             found = run_other(line)
             got = comparable(broker.requests)
             seen[expected[0]] = seen.get(expected[0], 0) + 1
+            if index < len(cases) and expected[0] != 0 and options.show_refused:
+                print('refused', words, expected)
             if expected[0] == 'crash':
                 crashes += 1  # Only a status that is no success can stand for an unhandled error.
                 same = found[0] != 0 and 'panicked' not in found[2]

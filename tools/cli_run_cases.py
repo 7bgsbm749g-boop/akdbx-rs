@@ -1,5 +1,8 @@
 """Commands and good answers for `cli_run_interop.py`. In an answer `ORIGIN` stands for the unlock origin."""
+from akdbx import target
+
 HANDLE = 'a' * 64
+WINDOW = target.DELIVERY
 META = {'title': 'Site', 'username': 'me', 'url': 'https://site.test', 'group': 'Web'}
 NAMED = ['--title', 'Site', '--username', 'me', '--url', 'https://site.test', '--group', 'Web']
 RECEIPT = {'ok': True, 'state': 'pending', 'write_handle': HANDLE, 'private_url': 'ORIGIN/write?token=' + 'T' * 43,
@@ -35,7 +38,7 @@ CAPABILITIES = {
     'browser_totp_protocol': 1, 'password_purpose_protocol': 1, 'secret_capture_protocol': 1,
     'secret_capture_delivery': 'chromium-dom-read-v1', 'pin_explain_protocol': 1, 'pin_reason_protocol': 1,
     'password_autocomplete_off_protocol': 1, 'target_fill_required': True, 'target_fill_protocol': 1,
-    'target_fill_delivery': 'x11-target-type-v1', 'target_slot_protocol': 1, 'browser_slot_protocol': 1,
+    'target_fill_delivery': WINDOW, 'target_slot_protocol': 1, 'browser_slot_protocol': 1,
     'native_field_protocol': 1, 'native_field_supported': True, 'android_generated_password': True,
     'sso_identity_supported': True, 'sso_identity_protocol': 1, 'sso_auth_methods': ['google', 'github', 'apple'],
     'passwordless_identity_supported': True, 'passwordless_identity_protocol': 1,
@@ -75,7 +78,7 @@ CASES = [
     (['create-entry', '--valid-minutes', '9'], {**RECEIPT, 'expires_in': 540}),
     (['create-entry', *NAMED], RECEIPT),
     (['generate-entry', *NAMED], GENERATED),
-    (['generate-entry', *NAMED, '--single-field', '--length', '30', '--no-symbols'], SINGLE),
+    (['generate-entry', *NAMED, '--single-field', '--length', '30', '--symbols', '!?'], SINGLE),
     (['create-sso-entry', *NAMED, '--auth-method', 'google'], {**SAVED_ENTRY, 'auth_method': 'google'}),
     (['create-passwordless-entry', *NAMED, '--auth-method', 'email_code'], {**SAVED_ENTRY, 'auth_method': 'email_code'}),
     (['update-password', HANDLE, *NAMED, '--valid-minutes', '30'], {**RECEIPT, 'expires_in': 1800}),
@@ -101,9 +104,9 @@ CASES = [
     (['create-group', '--parent', 'A/B', '--name', 'C'], {'ok': True, 'state': 'saved', 'changed': 'created', 'group': 'A/B/C'}),
     (['create-group', '--name', 'C'], {'ok': True, 'state': 'saved', 'changed': 'created', 'group': 'C'}),
     (['pin-target', '--pid', '12', '--window', '0x2A'],
-     {'ok': True, 'target': HANDLE, 'pid': 12, 'window': 42, 'expires_in': 30, 'target_delivery': 'x11-target-type-v1'}),
+     {'ok': True, 'target': HANDLE, 'pid': 12, 'window': 42, 'expires_in': 30, 'target_delivery': WINDOW}),
     (['pin-target', '--pid', '12', '--window', '42', '--browser-slot', 'slot2'],
-     {'ok': True, 'target': HANDLE, 'pid': 12, 'window': 42, 'expires_in': 30, 'target_delivery': 'x11-target-type-v1',
+     {'ok': True, 'target': HANDLE, 'pid': 12, 'window': 42, 'expires_in': 30, 'target_delivery': WINDOW,
       'browser_slot': 'slot2'}),
     (['list-password-frames', '--top-url', 'https://site.test/login'], FRAMES),
     (['list-password-frames', '--top-url', 'https://site.test/login', '--page-id', 'P', '--route', 'extension'],
@@ -126,7 +129,7 @@ CASES = [
      {'ok': True, 'shape': {'target': None}, 'reasons': [], 'frame_origin': 'https://site.test', 'top_origin': 'https://site.test'}),
     (['fill', HANDLE, '--mode', 'password', '--target', HANDLE], FILLED),
     (['fill', HANDLE, '--mode', 'username', '--target', HANDLE],
-     {'ok': True, 'filled': 'username', 'target_delivery': 'x11-target-type-v1'}),
+     {'ok': True, 'filled': 'username', 'target_delivery': WINDOW}),
     (['fill', HANDLE, '--mode', 'login', '--target', HANDLE], {**FILLED, 'filled': 'login', 'target_delivery': 'extension-dom-v1'}),
     (['fill', HANDLE, '--mode', 'password', '--target', HANDLE], {**FILLED, 'target_delivery': 'native-field-v1'}),
     (['fill-generated', HANDLE, '--target', HANDLE, '--target-url', 'https://site.test'], FILLED),
