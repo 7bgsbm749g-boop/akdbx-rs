@@ -487,7 +487,8 @@ def build(number, seed, formats, damage):
         branch.change(rng.randrange(3) if calm else rng.randrange(8))
         if rng.random() < .1:
             branch.archive()
-        while rng.random() < damage:
+        # One kind of damage removes the whole root: nothing is left to damage after it.
+        while branch.root.find('Root') is not None and rng.random() < damage:
             branch.damage()
         branches.append(branch.data())
     return kind, branches
