@@ -117,7 +117,9 @@ pub fn available_modes() -> &'static [&'static str] {
 fn platform_scan() -> Scan {
     #[cfg(target_os = "linux")]
     return Box::new(crate::linux_fields::scan);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    return Box::new(crate::macos_fields::scan);
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     return Box::new(|_| Err(UNAVAILABLE));
 }
 
@@ -187,8 +189,9 @@ impl NativeFields {
 
     pub fn capabilities(&self) -> Value {
         let mut value = json!({});
-        if cfg!(target_os = "macos") {
-            value["native_field_accessibility_granted"] = json!(false);
+        #[cfg(target_os = "macos")]
+        {
+            value["native_field_accessibility_granted"] = json!(crate::macos_fields::accessibility_granted());
         }
         value["native_field_protocol"] = json!(PROTOCOL);
         value["native_field_supported"] = json!(supported());

@@ -4,7 +4,6 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use std::io;
 use std::os::fd::AsFd;
-use std::process::Child;
 use std::time::{Duration, Instant};
 
 /// Wait until one of the descriptors has data or its end, and tell which do. All are false after `time`.
@@ -26,7 +25,8 @@ pub fn readable(descriptors: &[&dyn AsFd], time: Duration) -> io::Result<Vec<boo
 }
 
 /// Wait for the end of a child, at most `time`.
-pub fn wait_child(child: &mut Child, time: Duration) -> bool {
+#[cfg(target_os = "linux")]
+pub fn wait_child(child: &mut std::process::Child, time: Duration) -> bool {
     let deadline = Instant::now() + time;
     loop {
         match child.try_wait() {

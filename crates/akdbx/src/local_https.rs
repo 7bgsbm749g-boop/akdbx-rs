@@ -112,7 +112,7 @@ pub fn local_origin(value: &str, local_port: Option<i64>) -> Result<LocalOrigin,
 ///
 /// The key must be a regular file of this user that no other user can read or write, because only the key proves
 /// the page to a browser or a proxy. The certificate is public.
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(unix)]
 fn checked_file(path: &Path, private: bool) -> io::Result<Zeroizing<Vec<u8>>> {
     use rustix::fs::{FileType, Mode, OFlags};
     let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
@@ -125,6 +125,9 @@ fn checked_file(path: &Path, private: bool) -> io::Result<Zeroizing<Vec<u8>>> {
     if private && (info.st_uid != crate::runtime::own_uid() || info.st_mode & 0o7777 & !0o600 != 0) {
         return refused("TLS key must be this user's file with mode 0600");
     }
+    if private {
+        crate::macos_acl::require_private_acl(std::os::fd::AsFd::as_fd(&file))?;
+    }
     // Room for the whole file, so that no part of a key stays in a smaller buffer.
     let mut data = Zeroizing::new(Vec::with_capacity(info.st_size as usize + 1));
     std::fs::File::from(file).read_to_end(&mut data)?;
@@ -132,7 +135,7 @@ fn checked_file(path: &Path, private: bool) -> io::Result<Zeroizing<Vec<u8>>> {
 }
 
 /// The access lists of the files and of their folders cannot be read here, so no file passes.
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(not(unix))]
 fn checked_file(_path: &Path, _private: bool) -> io::Result<Zeroizing<Vec<u8>>> {
     Err(io::Error::new(
         io::ErrorKind::PermissionDenied,
@@ -480,7 +483,7 @@ pub fn bind_local_page(
     Ok(LoopbackHttpsServer::bind(origin, context)?)
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::relay::fakes::{Authority, wait_until};
@@ -555,6 +558,23 @@ mod tests {
         write(&files.certificate, &chain, 0o664);
         write(&files.key, &key, 0o600);
         files
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_key_that_an_access_list_opens_is_refused() {
+        let files = files();
+        TlsContext::load(&files.certificate, &files.key).unwrap();
+        let chmod = |entry: &str, path: &Path| {
+            let status = std::process::Command::new("/bin/chmod").args(["+a", entry]).arg(path).status();
+            assert!(status.unwrap().success());
+        };
+        // The certificate is public.
+        chmod("everyone allow read", &files.certificate);
+        TlsContext::load(&files.certificate, &files.key).unwrap();
+        chmod("everyone allow read", &files.key);
+        let error = TlsContext::load(&files.certificate, &files.key).err().unwrap();
+        assert_eq!(error.to_string(), "extended allow ACLs are not supported on private macOS paths");
     }
 
     impl Files {

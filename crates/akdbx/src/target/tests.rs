@@ -1,6 +1,7 @@
 use super::*;
 use parking_lot::Mutex;
 use std::cell::{Cell, RefCell};
+#[cfg(target_os = "linux")]
 use std::path::Path;
 use std::sync::Arc;
 
@@ -117,6 +118,7 @@ fn the_number_of_pins_has_a_limit() {
     assert!(pins.pins.is_empty());
 }
 
+#[cfg(target_os = "linux")]
 fn slot_error(result: Result<Value, PinError>) -> String {
     match result {
         Err(PinError::Slot(error)) => error.0,

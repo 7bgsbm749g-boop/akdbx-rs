@@ -145,6 +145,7 @@ fn read_private_file(path: &Path) -> Result<Option<Vec<u8>>> {
     use rustix::fs::{FileType, Mode, OFlags, fstat, open, openat};
     use rustix::io::Errno;
     use std::io::Read;
+    use std::os::fd::AsFd;
 
     let found = |result: std::result::Result<_, Errno>| match result {
         Err(Errno::NOENT) => Ok(None),
@@ -161,8 +162,7 @@ fn read_private_file(path: &Path) -> Result<Option<Vec<u8>>> {
     if ![0, own_uid()].contains(&info.st_uid) || info.st_mode & 0o022 != 0 {
         return refuse("Android device configuration folder is writable by other accounts");
     }
-    #[cfg(target_os = "macos")]
-    crate::macos::require_private_acl(std::os::fd::AsFd::as_fd(&folder))
+    crate::macos_acl::require_private_acl(folder.as_fd())
         .map_err(|_| "Android device configuration folder grants access to other accounts (macOS ACL)")?;
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let Some(file) = found(openat(&folder, name, flags, Mode::empty()))? else { return Ok(None) };
@@ -175,14 +175,11 @@ fn read_private_file(path: &Path) -> Result<Option<Vec<u8>>> {
             "Android device configuration must be a regular file owned by the broker user and not writable by others",
         );
     }
-    #[cfg(target_os = "macos")]
-    {
-        if info.st_nlink != 1 {
-            return refuse("Android device configuration must not have other hard links");
-        }
-        crate::macos::require_private_acl(std::os::fd::AsFd::as_fd(&file))
-            .map_err(|_| "Android device configuration grants access to other accounts (macOS ACL)")?;
+    if cfg!(target_os = "macos") && info.st_nlink != 1 {
+        return refuse("Android device configuration must not have other hard links");
     }
+    crate::macos_acl::require_private_acl(file.as_fd())
+        .map_err(|_| "Android device configuration grants access to other accounts (macOS ACL)")?;
     let mut data = Vec::new();
     std::fs::File::from(file).take(MAX_CONFIG as u64 + 1).read_to_end(&mut data)?;
     Ok(Some(data))

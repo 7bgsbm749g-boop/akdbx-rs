@@ -169,8 +169,7 @@ pub fn read_port_file(folder: std::os::fd::BorrowedFd<'_>, one_link: bool) -> Re
     {
         return Err(TargetError::Unavailable);
     }
-    #[cfg(target_os = "macos")]
-    crate::macos::require_private_acl(std::os::fd::AsFd::as_fd(&file))
+    crate::macos_acl::require_private_acl(std::os::fd::AsFd::as_fd(&file))
         .map_err(|_| TargetError::Unavailable)?;
     let mut data = String::new();
     let read = std::fs::File::from(file).take(MAX_PORT_FILE as u64 + 1).read_to_string(&mut data);

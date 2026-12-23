@@ -114,13 +114,13 @@ fn linux_table(
     if found { Ok(()) } else { Err(PeerError) }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::*;
     use crate::runtime::own_uid;
-    use std::io::Cursor;
     use std::net::{TcpListener, UdpSocket};
 
+    #[cfg(target_os = "linux")]
     fn soon() -> Instant {
         Instant::now() + Duration::from_secs(5)
     }
@@ -147,8 +147,10 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_missing_or_untrusted_kernel_row_refuses() {
+        use std::io::Cursor;
         let uid = own_uid();
         let loopback = format!("{:08X}", u32::from_ne_bytes([127, 0, 0, 1]));
         let (server, client) = (format!("{loopback}:3039"), format!("{loopback}:D431"));

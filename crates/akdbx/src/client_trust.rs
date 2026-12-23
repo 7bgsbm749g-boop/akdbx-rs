@@ -54,7 +54,7 @@ mod unix {
     use rustix::fs::{CWD, FileType, Mode, OFlags};
     use std::fs::File;
     use std::io::{self, Read};
-    use std::os::fd::OwnedFd;
+    use std::os::fd::{AsFd, OwnedFd};
     use std::path::{Path, PathBuf};
 
     /// On macOS `/etc` is a symbolic link, and the check follows none.
@@ -81,6 +81,14 @@ mod unix {
             ))
         };
         let safe = |info: &rustix::fs::Stat| info.st_uid == ROOT && info.st_mode & 0o022 == 0;
+        // An ACL entry could let another user change what the mode protects. A refused folder counts only when the
+        // file is there: without the file, the command line uses the user's own broker.
+        let grant = |fd: &OwnedFd, shown: &Path| {
+            crate::macos_acl::require_private_acl(fd.as_fd())
+                .err()
+                .map(|_| TrustError(format!("{} must have no ACL entry that allows access", shown.display())))
+        };
+        let mut refusal = None;
         let mut current = PathBuf::from("/");
         let mut fd =
             rustix::fs::openat(CWD, "/", flags | OFlags::DIRECTORY, Mode::empty()).map_err(failed)?;
@@ -90,6 +98,7 @@ mod unix {
                 let folder = current.display();
                 return Err(TrustError(format!("{folder} must belong to root and be writable by root only")));
             }
+            refusal = refusal.or_else(|| grant(&fd, &current));
             let kind = if parts.peek().is_some() { OFlags::DIRECTORY } else { OFlags::empty() };
             fd = match rustix::fs::openat(&fd, part, flags | kind, Mode::empty()) {
                 Err(rustix::io::Errno::NOENT) => return Ok(None),
@@ -105,11 +114,10 @@ mod unix {
         if info.st_size as u64 > MAX_SIZE {
             return Err(TrustError(format!("{shown} is too large")));
         }
-        if cfg!(target_os = "macos") {
-            // An entry could let another user change what the mode protects, and the entries cannot be read here.
-            return Err(TrustError(format!("{shown} must have no ACL entry that allows access")));
+        match refusal.or_else(|| grant(&fd, path)) {
+            Some(refusal) => Err(refusal),
+            None => Ok(Some(fd)),
         }
-        Ok(Some(fd))
     }
 
     /// The rule for the origin of each unlock link: the origin with a path and a token added must be a link on
@@ -132,14 +140,11 @@ mod unix {
 
     /// The unlock socket, or with local HTTPS the capture socket, beside a broker socket.
     fn page_socket(socket: &Path) -> PathBuf {
-        let name = socket.file_name().unwrap_or_default();
-        socket.with_file_name(if cfg!(target_os = "macos") {
-            if name.to_str().is_some_and(|name| crate::text::casefold(name) == "u") { "s" } else { "u" }
-        } else if name == "agentic-kdbx.sock" {
-            "agentic-kdbx-unlock.sock"
-        } else {
-            "akdbx-unlock.sock"
-        })
+        if cfg!(target_os = "macos") {
+            return crate::macos::page_socket(socket);
+        }
+        let old = socket.file_name().is_some_and(|name| name == "agentic-kdbx.sock");
+        socket.with_file_name(if old { "agentic-kdbx-unlock.sock" } else { "akdbx-unlock.sock" })
     }
 
     /// Check the content of the trust file of the user with this UID. `path` is only for the messages.
@@ -200,6 +205,14 @@ mod unix {
         File::from(file).take(MAX_SIZE + 1).read_to_end(&mut data).map_err(|error| {
             TrustError(format!("cannot read {} safely: {}", path.display(), strerror(&error)))
         })?;
+        // The command line opens the folder of the broker's socket for search only, which macOS 13 added.
+        #[cfg(target_os = "macos")]
+        if crate::macos::major_version().is_none_or(|version| version < 13) {
+            let path = path.display();
+            return Err(TrustError(format!(
+                "{path}: a broker in its own account on macOS needs macOS 13 or newer"
+            )));
+        }
         parse(&path, uid, &data).map(Some)
     }
 
@@ -311,5 +324,36 @@ mod tests {
             refusal(Path::new("/proc/self/status")),
             "cannot read /proc/self/status safely: Not a directory"
         );
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::unix::open_root_owned;
+    use super::*;
+    use crate::testing::private_folder;
+    use std::path::Path;
+
+    #[test]
+    fn a_trust_file_is_below_the_real_folder_and_names_the_capture_socket() {
+        let path = path_for(501);
+        assert_eq!(path, Path::new("/private/etc/akdbx/client-501.json"));
+        for (socket, capture) in [("/r/s", "/r/u"), ("/r/U", "/r/s")] {
+            let data = format!(r#"{{"version": 1, "broker_uid": 450, "socket": "{socket}"}}"#);
+            assert_eq!(parse(&path, 501, data.as_bytes()).unwrap().capture_socket, Path::new(capture));
+        }
+    }
+
+    #[test]
+    fn only_a_file_that_root_alone_can_change_is_opened() {
+        assert!(open_root_owned(Path::new("/private/etc/akdbx-test-absent/client.json")).unwrap().is_none());
+        assert!(open_root_owned(Path::new("/private/etc/shells")).unwrap().is_some());
+        let refusal = |path: &Path| open_root_owned(path).unwrap_err().to_string();
+        // `/etc` is a symbolic link.
+        assert!(refusal(Path::new("/etc/shells")).starts_with("cannot read /etc/shells safely: "));
+        let (_folder, path) = private_folder();
+        std::fs::write(path.join("client.json"), "{}").unwrap();
+        let error = refusal(&path.join("client.json"));
+        assert!(error.ends_with(" must belong to root and be writable by root only"), "{error}");
     }
 }

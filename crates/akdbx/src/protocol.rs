@@ -39,12 +39,27 @@ impl From<io::Error> for ProtocolError {
 /// A connection whose reads can end at a time.
 pub trait Timed {
     fn read_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
+
+    /// Read bytes. A descriptor that a peer passes with them is closed.
+    fn receive(&mut self, buffer: &mut [u8]) -> io::Result<usize>
+    where
+        Self: Read,
+    {
+        self.read(buffer)
+    }
 }
 
 #[cfg(unix)]
 impl Timed for std::os::unix::net::UnixStream {
     fn read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
         self.set_read_timeout(timeout)
+    }
+
+    /// Linux closes passed descriptors when a plain read takes the bytes. macOS gives them to the process also then,
+    /// so they are received and closed here.
+    #[cfg(not(target_os = "linux"))]
+    fn receive(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        descriptors::receive(self, buffer, &mut Vec::new()).map(|(size, _)| size)
     }
 }
 
@@ -81,7 +96,7 @@ fn read_exact(
         if timeout.is_some() {
             stream.read_timeout(timeout)?;
         }
-        Ok(stream.read(buffer)?)
+        Ok(stream.receive(buffer)?)
     })
 }
 
@@ -126,7 +141,7 @@ fn object(data: &[u8]) -> Result<Object, ProtocolError> {
     }
 }
 
-/// One message. The kernel closes a descriptor that a peer passes with it, because nothing takes it.
+/// One message. A descriptor that a peer passes with it is closed.
 pub fn receive_message(
     stream: &mut (impl Read + Timed),
     deadline: Option<Instant>,
@@ -172,6 +187,36 @@ mod descriptors {
         Ok(())
     }
 
+    /// Read bytes and take the descriptors that came with them. The second result is true when a control message was
+    /// cut or is of another kind.
+    pub(super) fn receive(
+        stream: &UnixStream,
+        buffer: &mut [u8],
+        fds: &mut Vec<OwnedFd>,
+    ) -> io::Result<(usize, bool)> {
+        let mut space = vec![MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(ROOM))];
+        let mut control = RecvAncillaryBuffer::new(&mut space);
+        #[cfg(target_os = "linux")]
+        let flags = RecvFlags::CMSG_CLOEXEC;
+        #[cfg(not(target_os = "linux"))]
+        let flags = RecvFlags::empty();
+        let result = recvmsg(stream, &mut [IoSliceMut::new(buffer)], &mut control, flags)?;
+        let mut unexpected = result.flags.contains(ReturnFlags::CTRUNC);
+        for message in control.drain() {
+            match message {
+                RecvAncillaryMessage::ScmRights(received) => {
+                    for fd in received {
+                        #[cfg(not(target_os = "linux"))]
+                        rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC)?;
+                        fds.push(fd);
+                    }
+                }
+                _ => unexpected = true,
+            }
+        }
+        Ok((result.bytes, unexpected))
+    }
+
     /// One message and at most `max_fds` descriptors. More of them, a cut control message or another kind of
     /// control message refuses the request, and closes every descriptor that came with it.
     pub fn receive_message_with_fds(
@@ -185,32 +230,11 @@ mod descriptors {
                 if timeout.is_some() {
                     stream.set_read_timeout(timeout)?;
                 }
-                let mut space = vec![MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(ROOM))];
-                let mut control = RecvAncillaryBuffer::new(&mut space);
-                #[cfg(target_os = "linux")]
-                let flags = RecvFlags::CMSG_CLOEXEC;
-                #[cfg(not(target_os = "linux"))]
-                let flags = RecvFlags::empty();
-                let result = recvmsg(&*stream, &mut [IoSliceMut::new(buffer)], &mut control, flags)
-                    .map_err(io::Error::from)?;
-                let mut refused = result.flags.contains(ReturnFlags::CTRUNC);
-                for message in control.drain() {
-                    match message {
-                        RecvAncillaryMessage::ScmRights(received) => {
-                            for fd in received {
-                                #[cfg(not(target_os = "linux"))]
-                                rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC)
-                                    .map_err(io::Error::from)?;
-                                fds.push(fd);
-                            }
-                        }
-                        _ => refused = true,
-                    }
-                }
+                let (size, refused) = receive(stream, buffer, &mut fds)?;
                 if refused || fds.len() > max_fds {
                     return Err(ProtocolError::Refused("passed descriptors refused"));
                 }
-                Ok(result.bytes)
+                Ok(size)
             })
         };
         let length = size(&read(4)?)?;
@@ -247,6 +271,17 @@ mod tests {
         }
         drop(left);
         assert_eq!(receive_message(&mut right, None).unwrap_err().to_string(), "connection closed");
+    }
+
+    #[test]
+    fn a_plain_message_closes_a_passed_descriptor() {
+        let (mut left, mut right) = UnixStream::pair().unwrap();
+        let (probe, kept) = UnixStream::pair().unwrap();
+        send_message_with_fds(&mut left, &json!({"a": 1}), &[kept.as_fd()]).unwrap();
+        assert_eq!(receive_message(&mut right, None).unwrap()["a"], 1);
+        drop(kept);
+        probe.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        assert_eq!((&probe).read(&mut [0]).unwrap(), 0);
     }
 
     #[test]

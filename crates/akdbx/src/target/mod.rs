@@ -71,7 +71,8 @@ pub trait Typer: Send + Sync {
     ) -> Result<(), DeliveryError>;
 }
 
-/// The check order of a delivery, for every kind of session.
+/// The check order of a delivery, for every kind of session. macOS has none.
+#[cfg(any(not(target_os = "macos"), test))]
 fn deliver<S: Session>(
     open: impl FnOnce() -> Result<S, TargetError>,
     identity: &S::Identity,
@@ -108,6 +109,7 @@ fn deliver<S: Session>(
     run().map_err(|_| DeliveryError { started })
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 fn require(holds: bool) -> Result<(), TargetError> {
     if holds { Ok(()) } else { Err(TargetError::Unavailable) }
 }

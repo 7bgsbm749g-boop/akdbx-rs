@@ -9,6 +9,7 @@ mod fill_log;
 mod general;
 mod lifetime;
 mod locate;
+mod lock_watch;
 mod native;
 mod output;
 mod pairing;
@@ -30,6 +31,11 @@ use std::io::Write;
 
 /// Run one command and give the status of the process.
 pub fn main(words: impl IntoIterator<Item = OsString>) -> i32 {
+    let words: Vec<OsString> = words.into_iter().collect();
+    #[cfg(target_os = "macos")]
+    if matches!(words.as_slice(), [word] if word == crate::macos_lock_helper::COMMAND) {
+        return crate::macos_lock_helper::run();
+    }
     match commands::parser().parse(words) {
         Ok(args) => finish(run(args)),
         Err(exit) => end(&exit).0,
@@ -81,6 +87,7 @@ fn run(mut args: Matches) -> Step<i32> {
         "save-secret" => secret::run(&args, &client),
         "pin-passkey" | "passkey-result" | "commit-passkey" => passkey::run(&args, &client),
         "capture-secret" | "deliver-secret" | "capture-totp" | "commit-totp" => capture::run(&args, &client),
+        "lock-watch" => Ok(lock_watch::run(&client)),
         _ => general::run(&args, &client),
     }
 }

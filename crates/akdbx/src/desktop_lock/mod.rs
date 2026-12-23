@@ -4,6 +4,8 @@
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod macos;
 
 use crate::vault_lock::VaultSession;
 use parking_lot::{Condvar, Mutex};
@@ -161,9 +163,14 @@ fn sources() -> Vec<Source> {
     linux::sources()
 }
 
-#[cfg(not(target_os = "linux"))]
+/// A broker in its own account runs outside the login session and hears nothing itself.
+#[cfg(target_os = "macos")]
 fn sources() -> Vec<Source> {
-    // A broker in its own account on macOS runs outside the login session and hears nothing itself.
+    if has_lock_watch() { Vec::new() } else { vec![macos::source()] }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn sources() -> Vec<Source> {
     if has_lock_watch() {
         return Vec::new();
     }

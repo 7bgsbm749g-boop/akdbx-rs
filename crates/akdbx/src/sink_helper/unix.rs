@@ -61,15 +61,9 @@ impl Host {
     }
 }
 
-#[cfg(target_os = "macos")]
-fn private_acl(fd: BorrowedFd<'_>) -> bool {
-    crate::macos::require_private_acl(fd).is_ok()
-}
-
 /// The mode bits decide on Linux: with a POSIX access list, the group bits show the most that an entry grants.
-#[cfg(not(target_os = "macos"))]
-fn private_acl(_fd: BorrowedFd<'_>) -> bool {
-    true
+fn private_acl(fd: BorrowedFd<'_>) -> bool {
+    crate::macos_acl::require_private_acl(fd).is_ok()
 }
 
 /// Call a reentrant lookup of the account database with a buffer that grows until the record fits.

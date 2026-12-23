@@ -2,6 +2,7 @@
 
 use super::Broker;
 use crate::json::{Value, refused};
+use crate::lock_watch;
 use crate::protocol::{ProtocolError, receive_message, send_message};
 use crate::runtime::{
     RuntimeError, RuntimeFolder, acquire_lifecycle_lock, anchored_socket_path, listener_mode,
@@ -63,6 +64,10 @@ fn answer(mut connection: UnixStream, broker: &Broker) {
     let deadline = Instant::now() + CONNECTION_TIMEOUT;
     let response = match receive_message(&mut connection, Some(deadline)) {
         Err(_) => connection_error(),
+        Ok(request) if request.get("action").and_then(Value::as_str) == Some(lock_watch::ACTION) => {
+            // The desktop user's session reports its locks over this one connection until it closes.
+            return lock_watch::serve(&mut connection, &request, broker);
+        }
         Ok(request) => {
             let ready = || is_waiting(&connection);
             catch_unwind(AssertUnwindSafe(|| broker.dispatch(&request, Some(&ready))))
@@ -226,6 +231,13 @@ mod tests {
         drop(running.stop);
         running.thread.join().unwrap().unwrap();
         assert!(!running.path.exists());
+    }
+
+    #[test]
+    fn a_lock_watch_goes_to_its_own_handler() {
+        let running = start();
+        let answer = ask(&running.path, &json!({"action": "lock-watch", "lock_watch_protocol": 1}));
+        assert_eq!(answer, refused(lock_watch::REFUSAL));
     }
 
     #[test]
