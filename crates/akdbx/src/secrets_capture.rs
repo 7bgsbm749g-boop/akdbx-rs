@@ -4,6 +4,10 @@
 //! a socket, after the broker proved that root serves it. Answers are receipts; no value ever crosses the
 //! agent's requests, arguments, logs or error messages.
 
+mod captures;
+
+pub use captures::SecretCaptures;
+
 use crate::failure::Outcome;
 use crate::sink_helper::{Config, Sink, SinkError};
 #[cfg(unix)]

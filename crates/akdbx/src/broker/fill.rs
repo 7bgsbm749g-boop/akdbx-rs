@@ -11,13 +11,14 @@ use crate::entries::{
 use crate::extension_route::{self, ExtensionPin, PinKind};
 use crate::failure::{Failure, Outcome, refuse};
 use crate::field_pin::FieldPin;
-use crate::json::{Object, Value, has_only, json, refused};
+use crate::json::{Object, Value, json, refused};
 use crate::native_fields::{self, NativePin};
 use crate::site_url::Origin;
 use crate::target::{Step, WindowPin};
 use crate::target_error::{self, DeliveryError, TargetError};
 use crate::totp::{self, Configuration, MIN_VALIDITY, code_at};
 use crate::totp_capture::read_pending;
+use crate::writes::has_keys;
 use std::time::Duration;
 use zeroize::Zeroizing;
 
@@ -485,10 +486,11 @@ impl Broker {
 
     /// Fill a Google entry into the account sign-in of an Android device in one run.
     pub(super) fn android_google_sign_in(&self, request: &Object, ready: &dyn Fn() -> bool) -> Value {
-        let allowed = ["action", "android_protocol", "device", "handle", "code", "start_deadline"];
+        let allowed = ["android_protocol", "device", "handle", "code", "start_deadline"];
         let with_code = request.get("code").map_or(Some(false), Value::as_bool);
         let protocol = request.get("android_protocol").and_then(Value::as_i64) == Some(1);
-        let (Some(with_code), true) = (with_code, has_only(request, &allowed) && protocol) else {
+        let (Some(with_code), true) = (with_code, has_keys(request, &["action"], &allowed) && protocol)
+        else {
             return target_error::failure(false);
         };
         let start = || -> Outcome<_> { Ok((self.resolve(request.get("handle"))?, start_deadline(request)?)) };
@@ -780,6 +782,26 @@ mod tests {
         let late = code(json!({}));
         assert_eq!((&late["ok"], &late["retry_after"]), (&json!(false), &json!(6)));
         assert_eq!(lab.typed.lock().len(), 1);
+    }
+
+    #[test]
+    fn a_google_sign_in_can_leave_out_its_code() {
+        let lab = lab();
+        let sign_in = |more: Value| {
+            let found = lab.ask(json!({"action": "search", "query": "site"}));
+            let mut request = json!({"action": "android-google-sign-in", "android_protocol": 1, "device": "d",
+                                     "handle": found["entries"][0]["handle"],
+                                     "start_deadline": lab.broker.clock.now() + 4.0});
+            for (key, value) in more.as_object().unwrap() {
+                request[key] = value.clone();
+            }
+            lab.ask(request)
+        };
+        assert_eq!(sign_in(json!({})), origin_mismatch());
+        assert_eq!(sign_in(json!({"code": true})), origin_mismatch());
+        for more in [json!({"code": 1}), json!({"more": 1}), json!({"android_protocol": 2})] {
+            assert_eq!(sign_in(more), target_error::failure(false));
+        }
     }
 
     #[test]

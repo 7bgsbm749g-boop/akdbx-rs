@@ -192,6 +192,13 @@ pub struct VaultStore {
     state: Mutex<StoreState>,
 }
 
+impl StoreState {
+    /// The digest of the key file that opened the vault.
+    pub fn keyfile_digest(&self) -> Option<[u8; 32]> {
+        self.keyfile_digest
+    }
+}
+
 impl VaultStore {
     pub fn new(database: &Path) -> Result<VaultStore> {
         Ok(VaultStore::exact(database.canonicalize()?))

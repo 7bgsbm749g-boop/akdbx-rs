@@ -10,6 +10,7 @@ use crate::browser_password::endpoint::Profile;
 use crate::browser_slots::BrowserSlots;
 use crate::cards::{self, Cards, Route};
 use crate::clock::Clock;
+use crate::desktop_lock::LockEvents;
 use crate::extension_route::{ExtensionHub, FillRoute, RoutedTargets, Routes};
 use crate::fill_approvals::FillApprovals;
 use crate::fill_log::FillLog;
@@ -22,6 +23,8 @@ use crate::notifications::{
 };
 use crate::passkey_window::PasskeyWindow;
 use crate::passkeys::PasskeyManager;
+use crate::secrets_capture::SecretCaptures;
+use crate::sink_helper;
 use crate::sms::SmsInbox;
 use crate::ssh_keys::SshKeys;
 use crate::target::{self, WindowRoute};
@@ -30,7 +33,7 @@ use crate::writes::{self, Writes};
 use parking_lot::{Mutex, ReentrantMutex};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, OnceLock, Weak};
 
 pub struct Settings {
@@ -49,6 +52,8 @@ pub struct Settings {
     pub state_paths: StatePaths,
     pub sms_sources: Option<PathBuf>,
     pub android_devices: Option<PathBuf>,
+    /// Where a saved secret may be delivered.
+    pub sinks: sink_helper::Config,
     /// How windows get their keys. `None` takes the way of this system.
     pub windows: Option<Box<dyn WindowRoute>>,
     /// The route of a fill in a browser whose request names none.
@@ -69,6 +74,7 @@ impl Default for Settings {
             state_paths: StatePaths::default(),
             sms_sources: None,
             android_devices: None,
+            sinks: sink_helper::Config::default(),
             windows: None,
             fill_route: FillRoute::default(),
         }
@@ -208,7 +214,11 @@ impl Broker {
             passkeys: PasskeyManager::default(),
             passkey_window: PasskeyWindow::default(),
             ssh: SshKeys::default(),
+            lock_events: LockEvents::default(),
+            restoring: AtomicBool::new(false),
             merges: MergeManager::new(Arc::new(owner.clone())),
+            secrets: SecretCaptures::new(settings.sinks),
+            relay: OnceLock::new(),
             sms,
             link: OnceLock::new(),
             locks: AtomicU64::new(0),
@@ -242,6 +252,15 @@ impl Broker {
         let _vault = self.lock_vault();
         let state = self.writes.state_of(handle).filter(|state| *state != writes::State::Pending);
         publish(state.map_or("expired", |state| state.name()));
+    }
+
+    /// Save the waiting subscriptions and stop their deliveries, each as far as it can.
+    pub fn close_notifications(&self) {
+        let _ = self.unlock_notifications.close();
+        let _ = self.card_save_notifications.close();
+        let _ = self.write_notifications.close();
+        let _ = self.pairing_notifications.close();
+        let _ = self.sms_notifications.close();
     }
 
     /// Send the notices that a restart held back. Call this only when the broker's socket listens. A notice about

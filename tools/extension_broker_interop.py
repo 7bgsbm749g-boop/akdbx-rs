@@ -508,7 +508,7 @@ class Scenario:
             request['capture_protocol'] = 1
             if chance.random() < .9:
                 request['selector'] = '#secret'
-            if chance.random() < .6:
+            if chance.random() < .3:
                 request['read_kind'] = 'qr'
         elif mode == 'login':
             request['username_selector'] = '#user'
@@ -550,6 +550,23 @@ class Scenario:
         capture = dict(action='capture-totp', totp_capture_protocol=1, handle=entry['handle'], metadata=metadata, target=target)
         if 'read_kind' in request:
             capture['read_kind'] = 'qr'
+        self.request(self.spoil(capture, .08))
+
+    def capture_secret(self):
+        """Save a shown secret in an entry or in a new record."""
+        chance = self.chance
+        _, request, target = self.take(('read',))
+        capture = dict(action='capture-secret', capture_protocol=1, target=target, field=chance.choice(['client_secret'] * 8 + ['api_key', 'Password', '1x']))
+        if chance.random() < .4:
+            capture.update(create=True, metadata=dict(title=f'Record {chance.randrange(9)}', username='key', url=chance.choice([KEYS, KEYS, KEYS, LOGIN]), group='Web'))
+        else:
+            entry = self.entry('Keys' if chance.random() < .85 else None)
+            if entry is None:
+                return
+            capture.update(handle=entry['handle'], metadata={key: entry.get(key) for key in ('title', 'username', 'url', 'group')})
+            if chance.random() < .6:
+                capture['replace'] = True
+        self.clock(1)
         self.request(self.spoil(capture, .08))
 
     def pin_element(self):
@@ -771,7 +788,7 @@ class Scenario:
             self.popup(wait, 'passkey-window:' + number, website, browser=browser)
 
     def run(self, steps):
-        weights = {self.frames: 2, self.pin_password: 8, self.fill_password: 7, self.capture: 2, self.pin_element: 10, self.fill_element: 9, self.list: 4,
+        weights = {self.frames: 2, self.pin_password: 8, self.fill_password: 7, self.capture: 2, self.capture_secret: 4, self.pin_element: 10, self.fill_element: 9, self.list: 4,
                    self.release: 9, self.restore: 1, self.text: 2, self.state: 1, self.pin_passkey: 4, self.passkey: 5, self.commit: 3, self.window: 6}
         for _ in range(steps):
             step = self.chance.choices(list(weights), list(weights.values()))[0]

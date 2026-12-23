@@ -59,6 +59,14 @@ impl FieldPin {
         }
     }
 
+    /// The page of a pin that the browser extension made.
+    pub fn top_url(&self) -> Option<&str> {
+        match self {
+            FieldPin::Extension(pin) => Some(&pin.top_url),
+            _ => None,
+        }
+    }
+
     /// The name of the way in which a value leaves the field.
     pub fn read_delivery(&self) -> &'static str {
         match self {

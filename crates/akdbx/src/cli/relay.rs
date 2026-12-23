@@ -19,7 +19,7 @@ use std::sync::LazyLock;
 static ORIGIN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^https://[a-z0-9.-]{1,253}(:[0-9]{1,5})?$").expect("a valid expression"));
 /// What a new origin needs from the user of a browser extension.
-const EXTENSION_FOLLOWS: &str = "A browser extension at version 0.3.0 or later follows the new origin by itself \
+pub(super) const EXTENSION_FOLLOWS: &str = "A browser extension at version 0.3.0 or later follows the new origin by itself \
                                  at its next connection: no rebuild, no reload. An older extension needs akdbx \
                                  extension build again and a reload.";
 const EXPLICIT_ORIGIN: &str = "--unlock-origin or AKDBX_UNLOCK_ORIGIN is set: serve and the CLI use that origin, \

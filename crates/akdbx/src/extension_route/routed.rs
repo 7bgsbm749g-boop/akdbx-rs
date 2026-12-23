@@ -8,6 +8,7 @@ use crate::broker::Broker;
 use crate::browser_slots::{PinError, refuse_extension};
 use crate::card_processor::CheckoutKind;
 use crate::cards;
+use crate::devtools_handoff::offered;
 use crate::field_targets::{FieldPin, FieldTargets, Fill, PinContext};
 use crate::json::{Object, Value, json};
 use crate::native_fields::{NativeFields, NativePin};
@@ -157,7 +158,7 @@ pub struct Routes<C: FieldTargets>(pub Arc<RoutedTargets<C>>);
 impl<C: FieldTargets + 'static> cards::Targets for Routes<C> {
     fn pin(&self, broker: &Broker, request: &Object) -> Result<Value, cards::PinRefusal> {
         let approved = || broker.approved_processors();
-        let context = PinContext { approved: &approved, passed: None };
+        let context = PinContext { approved: &approved, passed: offered() };
         self.0.pin(request, context).map_err(|error| match error {
             PinError::Slot(error) => cards::PinRefusal::Slot(error.0),
             PinError::Target(error) => cards::PinRefusal::Check(error.reason()),

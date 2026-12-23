@@ -17,11 +17,12 @@ use crate::broker::{Broker, EntryRef};
 use crate::cards;
 use crate::clock::Clock;
 use crate::entries::{is_card, is_identity};
-use crate::json::{Object, Value, has_only, json, refused};
+use crate::json::{Object, Value, json, refused};
 use crate::notifications::UnlockNotifications;
 use crate::page_html;
 use crate::quick_unlock::{Assertion, PublicKey, b64u, page_origin, unb64u};
 use crate::random;
+use crate::writes::has_keys;
 use indexmap::IndexMap;
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
@@ -495,7 +496,7 @@ impl FillApprovals {
         let minutes = minutes.filter(|minutes| (1..=MAX_MINUTES).contains(minutes));
         let label = request.get("label").map_or(Some(""), Value::as_str);
         let label = label.filter(|label| label.chars().count() <= MAX_LABEL);
-        let known = has_only(request, &["action", "handles", "minutes", "label"]);
+        let known = has_keys(request, &["action"], &["handles", "minutes", "label"]);
         let (Some(handles), Some(minutes), Some(label), true) = (handles, minutes, label, known) else {
             return refused(format!(
                 "name 1 to {MAX_ENTRIES} handles, 1 to {MAX_MINUTES} minutes and a label of at most {MAX_LABEL} \

@@ -1,9 +1,11 @@
 //! The broker's local socket: one request and one answer for each connection.
 
 use super::Broker;
+use crate::devtools_handoff::{self, PassedDevTools};
 use crate::extension_route::SocketHost;
-use crate::json::{Value, refused};
-use crate::protocol::{ProtocolError, receive_message, send_message};
+use crate::json::{Object, Value, refused};
+use crate::lock_watch;
+use crate::protocol::{ProtocolError, receive_message, receive_message_with_fds, send_message};
 use crate::runtime::{
     RuntimeError, RuntimeFolder, acquire_lifecycle_lock, anchored_socket_path, listener_mode,
     open_runtime_folder, peer_allowed, peer_uid, remove_stale_socket, serves_another_user, socket_identity,
@@ -22,6 +24,13 @@ use std::time::{Duration, Instant};
 
 pub const CONNECTION_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_WORKERS: usize = 16;
+
+/// A request brings at most one browser connection.
+const MAX_PASSED: usize = 1;
+
+fn has_action(request: &Object, action: &str) -> bool {
+    request.get("action").is_some_and(|found| found == action)
+}
 
 fn connection_error() -> Value {
     refused("request failed")
@@ -48,33 +57,51 @@ fn is_waiting(connection: &UnixStream) -> bool {
     matches!(wait_readable(&[connection.as_fd()], Some(Duration::ZERO)), Ok(None))
 }
 
+/// Read one request, with the browser connection that the desktop user of a broker in its own account may pass.
+fn receive(
+    connection: &mut UnixStream,
+    takes_connection: bool,
+    default_route: &str,
+) -> Option<(Object, Option<PassedDevTools>)> {
+    let deadline = Some(Instant::now() + CONNECTION_TIMEOUT);
+    if !takes_connection {
+        return Some((receive_message(connection, deadline).ok()?, None));
+    }
+    let (request, mut sockets) = receive_message_with_fds(connection, deadline, MAX_PASSED).ok()?;
+    devtools_handoff::accept(request, &mut sockets, default_route).ok()
+}
+
 /// Answer one connection. A failure here never stops the listener.
 fn answer(mut connection: UnixStream, broker: &Arc<Broker>) {
     // Any local user can reach the socket of a broker in its own account. Only the user that it serves and
     // its own account get a byte read.
-    let checks_peer = cfg!(target_os = "macos") || serves_another_user();
-    if checks_peer && !peer_uid(&connection).is_ok_and(peer_allowed) {
-        return;
+    let mut takes_connection = false;
+    if cfg!(target_os = "macos") || serves_another_user() {
+        let Some(peer) = peer_uid(&connection).ok().filter(|uid| peer_allowed(*uid)) else { return };
+        takes_connection = devtools_handoff::accepts_from(peer);
     }
     if connection.set_read_timeout(Some(CONNECTION_TIMEOUT)).is_err()
         || connection.set_write_timeout(Some(CONNECTION_TIMEOUT)).is_err()
     {
         return;
     }
-    let deadline = Instant::now() + CONNECTION_TIMEOUT;
-    let response = match receive_message(&mut connection, Some(deadline)) {
-        Err(_) => connection_error(),
-        Ok(request) if request.get("action").is_some_and(|action| action == "extension-attach") => {
-            // The host of a browser extension keeps its connection, and the route sends its own answers.
+    let response = match receive(&mut connection, takes_connection, broker.default_route()) {
+        None => connection_error(),
+        // The host of a browser extension keeps its connection, and the route sends its own answers.
+        Some((request, None)) if has_action(&request, "extension-attach") => {
             if let Ok(connection) = SocketHost::new(connection) {
                 broker.extension.attach(broker, Box::new(connection), &request);
             }
             return;
         }
-        Ok(request) => {
+        // The desktop user's session reports its screen locks over one long connection.
+        Some((request, None)) if has_action(&request, lock_watch::ACTION) => {
+            return lock_watch::serve(&mut connection, &request, &**broker);
+        }
+        Some((request, devtools)) => {
             let ready = || is_waiting(&connection);
-            catch_unwind(AssertUnwindSafe(|| broker.dispatch(&request, Some(&ready))))
-                .unwrap_or_else(|_| connection_error())
+            let serve = || devtools_handoff::offer(devtools, || broker.dispatch(&request, Some(&ready)));
+            catch_unwind(AssertUnwindSafe(serve)).unwrap_or_else(|_| connection_error())
         }
     };
     if let Err(ProtocolError::Refused(_)) = send_message(&mut connection, &response) {
@@ -133,10 +160,15 @@ pub fn serve(path: &Path, broker: &Arc<Broker>, stop: Option<BorrowedFd<'_>>) ->
     let workers = Arc::new(Workers::default());
     let result = chmodat(folder, name, Mode::from_raw_mode(listener_mode() as _), AtFlags::empty())
         .map_err(RuntimeError::from)
-        .and_then(|()| accept_all(&listener, broker, stop, &workers));
+        .and_then(|()| {
+            broker.resume_notifications();
+            accept_all(&listener, broker, stop, &workers)
+        });
     drop(listener);
     // A connection of a browser extension has no end of its own.
     broker.extension.close();
+    broker.native.close();
+    broker.close_notifications();
     workers.wait();
     unlink_socket_if_same(folder, name, identity)?;
     result

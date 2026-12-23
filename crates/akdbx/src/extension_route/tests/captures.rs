@@ -291,3 +291,75 @@ fn the_controls_of_the_api_page_come_sealed_for_this_question() {
         assert_eq!(controls, known.then(|| json!({"state": "synthetic"})));
     }
 }
+
+/// Save the value of a read pin in the entry of this title.
+fn capture_in(lab: &Lab, pin: &Value, title: &str, field: &str) -> Value {
+    let found = lab.bench.ask(json!({"action": "search", "query": title}))["entries"][0].clone();
+    let metadata: Object = ["title", "username", "url", "group"]
+        .map(|key| (key.to_owned(), found[key].clone()))
+        .into_iter()
+        .collect();
+    lab.bench.ask(json!({"action": "capture-secret", "capture_protocol": 1, "target": pin["target"],
+                         "field": field, "handle": found["handle"], "metadata": metadata}))
+}
+
+fn saved(lab: &Lab, title: &str, field: &str) -> Option<String> {
+    let open = lab.bench.broker.vault().unwrap();
+    let entry = crate::versions::active_entries(&open.vault)
+        .into_iter()
+        .find(|entry| entry.title(&open.vault) == Some(title))?;
+    entry.is_protected(&open.vault, field).then(|| entry.field(&open.vault, field).map(str::to_owned))?
+}
+
+#[test]
+fn a_shown_secret_goes_into_the_entry_of_its_site_only() {
+    let (lab, browser) = shown(SECRET);
+    lab.add(|vault| login(vault, "Other site", USERNAME, PASSWORD, "https://other.example.net/"));
+    lab.bench.wait(1.0);
+    let pin = read_pin(&lab, &browser, "TOP", json!({}));
+    let refused = capture_in(&lab, &pin, "Other site", "client_secret");
+    assert!(refused["error"].as_str().unwrap().starts_with("secret capture refused: "), "{refused}");
+    assert_eq!((saved(&lab, "Other site", "client_secret"), browser.called("read")), (None, 0));
+
+    let pin = read_pin(&lab, &browser, "TOP", json!({}));
+    let answer = capture_in(&lab, &pin, "Login", "client_secret");
+    assert_eq!((&answer["state"], &answer["length"]), (&json!("saved"), &json!(SECRET.len())), "{answer}");
+    assert_eq!(answer["capture_delivery"], CAPTURE_DELIVERY);
+    assert!(!answer.to_string().contains(SECRET));
+    assert_eq!(saved(&lab, "Login", "client_secret").as_deref(), Some(SECRET));
+    assert_eq!(capture_in(&lab, &pin, "Login", "client_secret")["ok"], false);
+}
+
+#[test]
+fn a_code_in_a_picture_is_no_secret_field() {
+    let (lab, browser) = shown(QR);
+    let pin = read_pin(&lab, &browser, "TOP", json!({"read_kind": "qr"}));
+    assert_eq!(pin["ok"], true);
+    assert_eq!(capture_in(&lab, &pin, "Login", "client_secret")["ok"], false);
+    assert_eq!(browser.called("read"), 0);
+}
+
+#[test]
+fn the_key_of_the_registrar_goes_from_its_page_into_its_own_field() {
+    use crate::namecheap::{DASHBOARD, FIELD, ORIGIN, OWNER};
+    let key = "0123456789abcdef".repeat(2);
+    let lab = Lab::empty();
+    lab.add(|vault| login(vault, "Registrar", "synthetic_user", PASSWORD, ORIGIN));
+    lab.bench.wait(1.0);
+    let browser = lab.attach(&[(4, vec![page("TOP", DASHBOARD)])]);
+    browser.model().secret = Some(key.clone());
+    let request = json!({"action": "namecheap-page", "page_id": browser.page(4), "frame_id": "TOP",
+                         "top_url": DASHBOARD, "pin_key": true});
+    let pin = lab.bench.ask(request.clone());
+    assert_eq!(pin["ok"], true, "{pin}");
+    assert_eq!(capture_in(&lab, &pin, "Registrar", "client_secret")["ok"], false);
+    let pin = lab.bench.ask(request.clone());
+    let answer = capture_in(&lab, &pin, "Registrar", FIELD);
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(saved(&lab, "Registrar", FIELD), Some(key));
+    assert_eq!(saved(&lab, "Registrar", OWNER).as_deref(), Some("synthetic_user"));
+
+    // Without focus the page gives a reason, not a pin.
+    browser.model().pin_reason = Some(json!("no-focus"));
+    assert_eq!(lab.bench.ask(request), json!({"ok": false, "reason": "page-inactive"}));
+}

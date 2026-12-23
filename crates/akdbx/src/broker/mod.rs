@@ -16,14 +16,16 @@ pub mod settings;
 mod sms;
 
 use crate::android_route::AndroidTargets;
+use crate::broker_identity::Identity;
 use crate::browser_card::BrowserCards;
 use crate::browser_code::BrowserCodes;
 use crate::browser_identity::BrowserIdentities;
 use crate::browser_password::BrowserPasswords;
 use crate::cards::Cards;
 use crate::clock::Clock;
+use crate::desktop_lock::{LockEvents, Lockable};
 use crate::entries::Fields;
-use crate::extension_route::{ExtensionHub, RoutedTargets};
+use crate::extension_route::{Digest, ExtensionHub, RoutedTargets};
 use crate::failure::{Failure, Outcome};
 use crate::fill_approvals::FillApprovals;
 use crate::fill_log::{FillLog, Note};
@@ -36,13 +38,16 @@ use crate::notifications::{
 };
 use crate::passkey_window::PasskeyWindow;
 use crate::passkeys::PasskeyManager;
-use crate::persistence::VaultStore;
+use crate::persistence::{OpenError, VaultStore};
 use crate::random;
+use crate::relay::RelayClient;
+use crate::secrets_capture::SecretCaptures;
 use crate::site_url::Origin;
 use crate::sms::SmsInbox;
 use crate::ssh_keys::SshKeys;
 use crate::target::WindowRoute;
 use crate::text;
+use crate::unlock_keys::UnlockKeys;
 use crate::vault_lock::VaultSession;
 use crate::writes::{Kind, Writes};
 use akdbx_kdbx::{Entry, Vault};
@@ -51,8 +56,8 @@ use link::UnlockLink;
 use parking_lot::{Mutex, ReentrantMutex, ReentrantMutexGuard};
 pub use settings::Settings;
 use std::cell::RefCell;
-use std::path::PathBuf;
-use std::sync::atomic::AtomicU64;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -155,9 +160,69 @@ pub struct Broker {
     pub passkey_window: PasskeyWindow,
     pub ssh: SshKeys,
     pub merges: MergeManager,
+    pub secrets: SecretCaptures,
+    /// The client that brings the relay's connections to the private pages.
+    relay: OnceLock<Arc<RelayClient>>,
+    /// The sources of lock events, and whether this broker hears them.
+    pub lock_events: LockEvents,
+    /// The session of an earlier broker is opened in the background: a locked status is not final.
+    restoring: AtomicBool,
+}
+
+/// Open a vault file with the password, the configured key file and the keys of the page.
+pub fn open_vault(
+    database: &Path,
+    password: Option<&str>,
+    keyfile: Option<&Path>,
+    keys: Option<&UnlockKeys>,
+) -> Result<OpenVault, OpenError> {
+    let store = VaultStore::new(database)?;
+    let vault = store.open(password, keyfile, keys)?;
+    Ok(OpenVault { vault: Arc::new(vault), store: Some(Arc::new(store)) })
+}
+
+impl Lockable for Broker {
+    fn lock(&self) {
+        Broker::lock(self);
+    }
+
+    fn lock_if_due(&self) {
+        Broker::lock_if_due(self);
+    }
+
+    fn session(&self) -> &VaultSession {
+        &self.session
+    }
+
+    fn lock_events(&self) -> &LockEvents {
+        &self.lock_events
+    }
 }
 
 impl Broker {
+    pub fn is_restoring(&self) -> bool {
+        self.restoring.load(Ordering::SeqCst)
+    }
+
+    pub fn set_restoring(&self, restoring: bool) {
+        self.restoring.store(restoring, Ordering::SeqCst);
+    }
+
+    /// The signed origin that the paired browser extensions follow.
+    pub fn set_identity(&self, identity: Identity) {
+        self.extension.set_identity(self, Some(Arc::new(identity)));
+    }
+
+    /// The route of the pins that name none.
+    pub fn default_route(&self) -> &str {
+        self.extension.default_route.name()
+    }
+
+    /// The digests of the keys of the paired browser extensions.
+    pub fn approved_extensions(&self) -> Vec<Digest> {
+        self.extension.approved()
+    }
+
     pub fn lock_vault(&self) -> ReentrantMutexGuard<'_, ()> {
         self.vault_lock.lock()
     }
@@ -272,8 +337,14 @@ impl Broker {
             self.fill_approvals.set_vault(link.quick.vault());
             self.state.lock().unlock_url = Some(link.url());
             self.writes.set_public_base(Some(base));
+            self.merges.set_database(Some(link.database.clone()));
             link
         })
+    }
+
+    /// Report the state of this relay client in the broker's status.
+    pub fn set_relay(&self, client: Arc<RelayClient>) {
+        let _ = self.relay.set(client);
     }
 
     pub fn link(&self) -> Option<&UnlockLink> {

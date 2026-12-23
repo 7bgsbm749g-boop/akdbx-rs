@@ -4,6 +4,7 @@ use super::Broker;
 use crate::android_route::{AndroidPin, Mode};
 use crate::browser_card::BrowserPin;
 use crate::browser_slots;
+use crate::devtools_handoff::offered;
 use crate::extension_route::RoutedPin;
 use crate::field_targets::{FieldPin, FieldTargets, Fill, PinContext};
 use crate::json::{Object, Value, json};
@@ -113,7 +114,7 @@ impl SmsBroker for Broker {
 
     fn pin_code_target(&self, request: &Object) -> Result<Value, PinError> {
         let approved = || self.approved_processors();
-        let context = PinContext { approved: &approved, passed: None };
+        let context = PinContext { approved: &approved, passed: offered() };
         self.code_targets.pin(request, context).map_err(|error| match error {
             browser_slots::PinError::Slot(error) => PinError::Slot(error.0),
             browser_slots::PinError::Target(error) => {
