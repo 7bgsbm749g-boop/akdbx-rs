@@ -94,7 +94,8 @@ pub fn state_directory(name: &str) -> Option<PathBuf> {
 }
 
 /// Linux and macOS: a 0700 folder of this user below folders that no other user can replace, with files of
-/// mode 0600 opened without following symbolic links. A file that fails the checks is refused, never repaired.
+/// mode 0600 opened without following symbolic links. Windows: a folder and files that only this user, SYSTEM and
+/// administrators can open. A file that fails the checks is refused, never repaired.
 #[derive(Clone, Debug)]
 pub struct PrivateFolder {
     pub directory: PathBuf,
@@ -105,6 +106,8 @@ pub struct PrivateFolder {
 pub struct Held {
     #[cfg(unix)]
     _lock: std::os::fd::OwnedFd,
+    #[cfg(windows)]
+    _lock: std::os::windows::io::OwnedHandle,
 }
 
 impl Held {
@@ -265,10 +268,15 @@ mod unix {
     }
 }
 
-/// Without the access-control calls of the platform, no folder can be proven private: refuse each use.
-#[cfg(not(unix))]
-mod other {
+#[cfg(windows)]
+mod windows {
     use super::*;
+    use crate::windows::files::{
+        ensure_private_folder, exclusive, parent, read_private_optional, replace_private,
+    };
+    use crate::windows::handle::is_busy;
+
+    const PRIVATE_FILE: &str = "must be a file that only this user and SYSTEM can open";
 
     impl PrivateFolder {
         pub fn new(directory: &Path) -> Self {
@@ -277,27 +285,55 @@ mod other {
             }
         }
 
-        fn unavailable<T>(&self) -> Result<T, FolderError> {
-            Err(FolderError::Refused(format!(
-                "{} must be a folder that only this user, SYSTEM and administrators can access",
-                self.directory.display()
-            )))
+        /// Check the folder. With `create`, make it and the one above it when they are missing.
+        fn open(&self, create: bool) -> Result<(), FolderError> {
+            let above = if create { ensure_private_folder(parent(&self.directory)) } else { Ok(()) };
+            above.and_then(|()| ensure_private_folder(&self.directory)).map_err(|_| {
+                FolderError::Refused(format!(
+                    "{} must be a folder that only this user, SYSTEM and administrators can access",
+                    self.directory.display()
+                ))
+            })
         }
 
-        pub(super) fn read_checked(&self, _name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, FolderError> {
-            self.unavailable()
+        pub(super) fn read_checked(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, FolderError> {
+            self.open(false)?;
+            match read_private_optional(&self.path(name), MAX_FILE as u64) {
+                Ok(data) => Ok(data.map(Zeroizing::new)),
+                Err(_) => self.refused(name, PRIVATE_FILE),
+            }
         }
 
-        pub fn write(&self, _name: &str, _data: &[u8]) -> Result<(), FolderError> {
-            self.unavailable()
+        /// Replace a file at once: a private temporary file, then a rename.
+        pub fn write(&self, name: &str, data: &[u8]) -> Result<(), FolderError> {
+            self.open(true)?;
+            replace_private(&self.path(name), data, true)
+                .or_else(|_| self.refused(name, "could not be saved"))
         }
 
-        pub fn remove(&self, _names: &[&str]) -> Result<(), FolderError> {
-            if self.exists()? { self.unavailable() } else { Ok(()) }
+        /// Delete files by their fixed names, without reading them. A missing file is fine.
+        pub fn remove(&self, names: &[&str]) -> Result<(), FolderError> {
+            if !self.exists()? {
+                return Ok(());
+            }
+            self.open(false)?;
+            for name in names {
+                match std::fs::remove_file(self.path(name)) {
+                    Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+                    _ => {}
+                }
+            }
+            Ok(())
         }
 
+        /// Hold the folder's lock file open with no sharing, which every logon session sees.
         pub fn lock(&self) -> Result<Held, LockError> {
-            self.unavailable().map_err(LockError::Folder)
+            self.open(true).map_err(LockError::Folder)?;
+            match exclusive(&self.path(LOCK_NAME)) {
+                Ok(lock) => Ok(Held { _lock: lock }),
+                Err(error) if is_busy(&error) => Err(LockError::Busy),
+                Err(_) => self.refused(LOCK_NAME, PRIVATE_FILE).map_err(LockError::Folder),
+            }
         }
     }
 }

@@ -3,6 +3,7 @@
 
 use crate::browser_password::cdp::{Cdp, Limits, Result};
 use crate::browser_password::endpoint::{Endpoint, Profile, open};
+#[cfg(unix)]
 use crate::target_error::TargetError;
 use std::path::Path;
 use std::time::Duration;
@@ -32,10 +33,10 @@ pub fn browser_endpoint(profile: &Path, writers: &[u32]) -> Result<Endpoint> {
     parse_port_file(&data).ok_or(TargetError::Unavailable)
 }
 
-/// The process that owns the port file is not known here, so no profile passes.
-#[cfg(not(unix))]
-pub fn browser_endpoint(_profile: &Path, _writers: &[u32]) -> Result<Endpoint> {
-    Err(TargetError::Unavailable)
+/// Windows has one rule for the profile of every pin.
+#[cfg(windows)]
+pub fn browser_endpoint(profile: &Path, writers: &[u32]) -> Result<Endpoint> {
+    crate::browser_password::endpoint::endpoint(profile, writers)
 }
 
 /// Exactly two lines: a port and the path of the browser's own WebSocket.

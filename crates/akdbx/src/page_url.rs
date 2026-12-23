@@ -55,49 +55,20 @@ fn read_file(path: &Path, limit: usize) -> Result<Vec<u8>, UrlFileError> {
 }
 
 #[cfg(windows)]
-fn read_file(_path: &Path, _limit: usize) -> Result<Vec<u8>, UrlFileError> {
-    refused("could not read it as a private Windows file")
-}
-
-/// A leading `~` or `~user` as that user's home folder.
-fn expand_home(path: &Path) -> Option<PathBuf> {
-    let mut parts = path.components();
-    let Some(user) = parts.next().and_then(|part| part.as_os_str().to_str()?.strip_prefix('~')) else {
-        return Some(path.to_owned());
-    };
-    let home = if user.is_empty() { std::env::home_dir()? } else { home_of(user)? };
-    Some(home.join(parts.as_path()))
-}
-
-#[cfg(unix)]
-fn home_of(user: &str) -> Option<PathBuf> {
-    use std::ffi::{CStr, CString, OsStr};
-    use std::os::unix::ffi::OsStrExt;
-
-    let user = CString::new(user).ok()?;
-    let mut buffer = vec![0; 16 * 1024];
-    let mut entry = std::mem::MaybeUninit::<libc::passwd>::uninit();
-    let mut found = std::ptr::null_mut();
-    // SAFETY: every pointer is valid for the call, and the buffer has the given size.
-    let status = unsafe {
-        libc::getpwnam_r(user.as_ptr(), entry.as_mut_ptr(), buffer.as_mut_ptr(), buffer.len(), &mut found)
-    };
-    if status != 0 || found.is_null() {
-        return None;
+fn read_file(path: &Path, limit: usize) -> Result<Vec<u8>, UrlFileError> {
+    match crate::windows::files::read_private(path, limit as u64 + 2) {
+        Ok((data, _)) => Ok(data),
+        Err(_) => refused("could not read it as a private Windows file"),
     }
-    // SAFETY: the call succeeded, so `found` points to `entry`, and its folder is a string in `buffer`.
-    let folder = unsafe { CStr::from_ptr((*found).pw_dir) };
-    Some(PathBuf::from(OsStr::from_bytes(folder.to_bytes())))
-}
-
-#[cfg(not(unix))]
-fn home_of(_user: &str) -> Option<PathBuf> {
-    None
 }
 
 /// The one URL line of a private file, without its final line break.
 pub fn read(path: &Path, limit: usize) -> Result<String, UrlFileError> {
-    let Some(path) = expand_home(path) else { return refused(NOT_OPENED) };
+    let path = crate::paths::expand_user(path);
+    if path.as_os_str().as_encoded_bytes().starts_with(b"~") {
+        // That user has no home folder.
+        return refused(NOT_OPENED);
+    }
     let data = read_file(&path, limit)?;
     if data.starts_with(b"\xef\xbb\xbf") {
         return refused("it must be UTF-8 without a byte order mark");

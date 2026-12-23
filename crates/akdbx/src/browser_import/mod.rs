@@ -5,7 +5,8 @@
 //! browser, its profile or the running broker without a call.
 //!
 //! On Linux and macOS the host sends one request to the Unix socket of the private pages, and checks the account of
-//! the broker at the other end.
+//! the broker at the other end. On Windows it writes one message to the capture pipe of the broker, whose server must
+//! run as this user in this desktop session.
 
 #[cfg(unix)]
 mod unix;
@@ -17,7 +18,10 @@ pub use unix::{
     InstallOptions, Places, capture, config_path, install_host, load_config, registration_matches,
 };
 #[cfg(windows)]
-pub use windows::{InstallOptions, capture, config_path, install_host, load_config, uninstall_host};
+pub use windows::{
+    CHROMIUM_BROWSERS, InstallOptions, Places, capture, config_path, install_host, load_config,
+    uninstall_host,
+};
 
 use crate::json::{self, Object, Value, json};
 use crate::site_url::UrlParts;
@@ -95,7 +99,10 @@ pub enum Browser {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trusted {
     /// The account of the broker.
+    #[cfg(not(windows))]
     pub broker_uid: u32,
+    #[cfg(windows)]
+    pub broker_sid: String,
     pub origin: Option<String>,
     pub capture_socket: Option<PathBuf>,
 }
@@ -297,10 +304,10 @@ pub fn command_result(result: &Result<()>) -> (i32, String) {
 
 /// Write the browser extension to a new folder. A folder that exists is never replaced.
 pub fn build_extension(destination: &Path, browser: Browser) -> Result<()> {
-    let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(destination)?;
+    std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700).create(destination)?;
+    #[cfg(windows)]
+    fs::create_dir(destination)?;
     for (name, data) in EXTENSION_FILES {
         fs::write(destination.join(name), data)?;
     }

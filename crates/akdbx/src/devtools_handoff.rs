@@ -21,9 +21,11 @@ use crate::cdp_peer;
 use crate::json::{Object, Value, json};
 use crate::target_error::TargetError;
 use parking_lot::Mutex;
+use std::cell::RefCell;
 use std::fmt;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[cfg(unix)]
 pub type PassedSocket = std::os::fd::OwnedFd;
@@ -355,6 +357,31 @@ impl fmt::Debug for PassedDevTools {
     }
 }
 
+thread_local! {
+    /// The connection of the request that this thread serves.
+    static OFFERED: RefCell<Option<Arc<PassedDevTools>>> = const { RefCell::new(None) };
+}
+
+/// Serve a request with the browser connection that came with it. Without a pin that takes it, it closes at the
+/// end of the request.
+pub fn offer<T>(passed: Option<PassedDevTools>, serve: impl FnOnce() -> T) -> T {
+    struct Offer(Option<Arc<PassedDevTools>>);
+    impl Drop for Offer {
+        fn drop(&mut self) {
+            if let Some(passed) = OFFERED.replace(self.0.take()) {
+                passed.close();
+            }
+        }
+    }
+    let _offer = Offer(OFFERED.replace(passed.map(Arc::new)));
+    serve()
+}
+
+/// The browser connection of the request that this thread serves.
+pub fn offered() -> Option<Arc<dyn LiveBrowser>> {
+    OFFERED.with_borrow(|passed| passed.clone()).map(|passed| passed as _)
+}
+
 // ----- the command line's side
 
 /// There is no browser connection to pass. The text is the refusal to print; nothing was sent.
@@ -392,10 +419,11 @@ pub fn other_account(broker_uid: Option<u32>) -> bool {
     broker_uid.is_some_and(|uid| uid != crate::runtime::own_uid())
 }
 
-/// The administrator's file that names the broker's account cannot be read here, so no request passes one.
+/// The broker runs in another account when the administrator's file names one. With a file that cannot be used, the
+/// request itself refuses.
 #[cfg(windows)]
 pub fn other_account(_broker_uid: Option<u32>) -> bool {
-    false
+    crate::client_trust::broker_sid().is_ok_and(|sid| sid.is_some())
 }
 
 /// The Chrome profile for a request: the slot below the broker's root, else the profile that the broker names.

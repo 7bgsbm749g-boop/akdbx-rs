@@ -12,6 +12,10 @@ use std::io;
 mod unix;
 #[cfg(unix)]
 pub use unix::{FileIdentity, Snapshot, StoreState, VaultStore, read_merge_receipt, write_file};
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::{FileIdentity, Snapshot, StoreState, VaultStore};
 
 #[derive(Debug)]
 pub enum SaveError {

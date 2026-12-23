@@ -16,9 +16,30 @@
 //! desktop user can point the command line at another broker. When the file is there, it decides the broker UID,
 //! the socket and the unlock origin, and only an explicit option changes them. The command line still checks on
 //! each connection that the peer of the socket is the broker UID.
+//!
+//! On Windows an administrator writes `%ProgramFiles%\akdbx\trust\client-SID.json` for the desktop user with that
+//! SID:
+//!
+//! ```json
+//! {"version": 1, "broker_sid": "S-1-5-21-1-2-3-1005", "pipe": "\\\\.\\pipe\\akdbx-alice",
+//!  "unlock_origin": "https://box.example.ts.net"}
+//! ```
+//!
+//! The file and every folder above it must belong to the system or administrators, and no other account may change
+//! them. The capture pipe has the name of the pipe with `-capture` at its end. The command line checks on each
+//! connection that the broker account owns the pipe.
 
+use crate::json::{Object, Value};
+use crate::relay::is_bare_origin;
+use crate::site_url::UrlParts;
 use std::fmt;
 use std::path::PathBuf;
+
+#[path = "client_trust/windows.rs"]
+pub mod windows;
+
+const VERSION: u64 = 1;
+const MAX_SIZE: u64 = 4096;
 
 /// The trust file exists but is not safe or not valid. The command line refuses to guess.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,22 +56,58 @@ impl std::error::Error for TrustError {}
 /// The broker that the administrator set for a user.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Trusted {
+    #[cfg(not(windows))]
     pub broker_uid: u32,
+    #[cfg(windows)]
+    pub broker_sid: String,
     pub socket: PathBuf,
     pub unlock_origin: Option<String>,
     pub capture_socket: PathBuf,
 }
+
+/// The rule for the origin of each unlock link: the origin with a path and a token added must be a link on
+/// that origin.
+fn is_unlock_origin(origin: &str) -> bool {
+    let link = format!("{}/totp?token=configuration-check", origin.trim_end_matches('/'));
+    let (Ok(origin), Ok(link)) = (UrlParts::parse(origin), UrlParts::parse(&link)) else { return false };
+    let (Ok(port), Ok(link_port)) = (origin.port(), link.port()) else { return false };
+    let host = origin.hostname().unwrap_or_default();
+    origin.scheme == "https"
+        && !host.is_empty()
+        && is_bare_origin(&origin)
+        && link.scheme == "https"
+        && !link.has_userinfo()
+        && link.hostname().unwrap_or_default() == host
+        && link_port.unwrap_or(443) == port.unwrap_or(443)
+        && link.query == "token=configuration-check"
+        && link.fragment.is_empty()
+}
+
+/// The unlock origin of the trust file, when it has one.
+fn unlock_origin(path: &std::path::Display<'_>, value: &Object) -> Result<Option<String>, TrustError> {
+    match value.get("unlock_origin") {
+        None | Some(Value::Null) => Ok(None),
+        Some(origin) => match origin.as_str().filter(|origin| is_unlock_origin(origin)) {
+            Some(origin) => Ok(Some(origin.to_owned())),
+            None => Err(TrustError(format!(
+                "{path}: unlock_origin must be an https origin without path, query or credentials"
+            ))),
+        },
+    }
+}
+
+#[cfg(windows)]
+pub use windows::{broker_sid, load};
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use unix::{load, native_host_broker_uid, parse, path_for};
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix {
-    use super::{TrustError, Trusted};
+    use super::{MAX_SIZE, TrustError, Trusted, VERSION, unlock_origin};
     use crate::json::Value;
-    use crate::relay::{equals, is_bare_origin, strerror};
+    use crate::relay::{equals, strerror};
     use crate::runtime::own_uid;
-    use crate::site_url::UrlParts;
     use rustix::fs::{CWD, FileType, Mode, OFlags};
     use std::fs::File;
     use std::io::{self, Read};
@@ -60,8 +117,6 @@ mod unix {
     /// On macOS `/etc` is a symbolic link, and the check follows none.
     pub(super) const TRUST_DIR: &str =
         if cfg!(target_os = "macos") { "/private/etc/akdbx" } else { "/etc/akdbx" };
-    const VERSION: u64 = 1;
-    const MAX_SIZE: u64 = 4096;
     const ROOT: u32 = 0;
 
     pub fn path_for(uid: u32) -> PathBuf {
@@ -112,24 +167,6 @@ mod unix {
         Ok(Some(fd))
     }
 
-    /// The rule for the origin of each unlock link: the origin with a path and a token added must be a link on
-    /// that origin.
-    fn is_unlock_origin(origin: &str) -> bool {
-        let link = format!("{}/totp?token=configuration-check", origin.trim_end_matches('/'));
-        let (Ok(origin), Ok(link)) = (UrlParts::parse(origin), UrlParts::parse(&link)) else { return false };
-        let (Ok(port), Ok(link_port)) = (origin.port(), link.port()) else { return false };
-        let host = origin.hostname().unwrap_or_default();
-        origin.scheme == "https"
-            && !host.is_empty()
-            && is_bare_origin(&origin)
-            && link.scheme == "https"
-            && !link.has_userinfo()
-            && link.hostname().unwrap_or_default() == host
-            && link_port.unwrap_or(443) == port.unwrap_or(443)
-            && link.query == "token=configuration-check"
-            && link.fragment.is_empty()
-    }
-
     /// The unlock socket, or with local HTTPS the capture socket, beside a broker socket.
     fn page_socket(socket: &Path) -> PathBuf {
         let name = socket.file_name().unwrap_or_default();
@@ -178,17 +215,7 @@ mod unix {
             None | Some(Value::Null) => page_socket(&broker_socket),
             Some(_) => socket("capture_socket")?,
         };
-        let unlock_origin = match value.get("unlock_origin") {
-            None | Some(Value::Null) => None,
-            Some(origin) => {
-                let origin = origin.as_str().filter(|origin| is_unlock_origin(origin)).ok_or_else(|| {
-                    TrustError(format!(
-                        "{path}: unlock_origin must be an https origin without path, query or credentials"
-                    ))
-                })?;
-                Some(origin.to_owned())
-            }
-        };
+        let unlock_origin = unlock_origin(&path, value)?;
         Ok(Trusted { broker_uid, socket: broker_socket, unlock_origin, capture_socket })
     }
 
@@ -210,13 +237,6 @@ mod unix {
         let own = own_uid();
         Ok(load(own)?.map_or(own, |trusted| trusted.broker_uid))
     }
-}
-
-/// On Windows the trust file is under Program Files. Its folder and access lists cannot be read here, and there is
-/// never a fallback to a broker of this user, because the file may exist.
-#[cfg(windows)]
-pub fn load() -> Result<Option<Trusted>, TrustError> {
-    Err(TrustError("cannot find the trust file of this user under Program Files".to_owned()))
 }
 
 #[cfg(all(test, target_os = "linux"))]

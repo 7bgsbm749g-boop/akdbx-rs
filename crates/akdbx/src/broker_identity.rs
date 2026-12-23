@@ -319,6 +319,13 @@ pub fn file_name(socket: &Path) -> std::io::Result<String> {
     Ok(name_of(real_path(socket)?.as_os_str().as_bytes()))
 }
 
+/// The identity file of the broker at this pipe.
+#[cfg(windows)]
+pub fn file_name(socket: &Path) -> std::io::Result<String> {
+    let own = crate::windows::pipe::own_pipe()?;
+    Ok(pipe_file_name(&socket.to_string_lossy(), &own.to_string_lossy()))
+}
+
 /// The identity file of the broker at this Windows pipe.
 ///
 /// The name of the default pipe holds the logon session, which changes at each sign-in. The default broker keeps

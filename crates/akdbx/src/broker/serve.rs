@@ -1,14 +1,13 @@
 //! The broker's local socket: one request and one answer for each connection.
 
 use super::Broker;
-use crate::json::{Value, refused};
+use super::workers::{CONNECTION_TIMEOUT, Workers, connection_error};
 use crate::protocol::{ProtocolError, receive_message, send_message};
 use crate::runtime::{
     RuntimeError, RuntimeFolder, acquire_lifecycle_lock, anchored_socket_path, listener_mode,
     open_runtime_folder, peer_allowed, peer_uid, remove_stale_socket, serves_another_user, socket_identity,
     unlink_socket_if_same,
 };
-use parking_lot::{Condvar, Mutex};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{AtFlags, Mode, chmodat};
 use rustix::io::Errno;
@@ -18,13 +17,6 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-pub const CONNECTION_TIMEOUT: Duration = Duration::from_secs(1);
-const MAX_WORKERS: usize = 16;
-
-fn connection_error() -> Value {
-    refused("request failed")
-}
 
 /// Wait until something can be read from one of these, or the time is over. Return which one it is.
 fn wait_readable(sources: &[BorrowedFd<'_>], timeout: Option<Duration>) -> Result<Option<usize>, Errno> {
@@ -74,40 +66,6 @@ fn answer(mut connection: UnixStream, broker: &Broker) {
     }
 }
 
-/// The running connections.
-#[derive(Default)]
-struct Workers {
-    count: Mutex<usize>,
-    ended: Condvar,
-}
-
-/// One place among the workers, free again when the worker ends in any way.
-struct Place(Arc<Workers>);
-
-impl Workers {
-    fn enter(self: &Arc<Self>) -> Option<Place> {
-        let mut count = self.count.lock();
-        (*count < MAX_WORKERS).then(|| {
-            *count += 1;
-            Place(self.clone())
-        })
-    }
-
-    /// Let the running connections end, for a limited time.
-    fn wait(&self) {
-        let deadline = Instant::now() + CONNECTION_TIMEOUT + Duration::from_millis(200);
-        let mut count = self.count.lock();
-        while *count > 0 && !self.ended.wait_until(&mut count, deadline).timed_out() {}
-    }
-}
-
-impl Drop for Place {
-    fn drop(&mut self) {
-        *self.0.count.lock() -= 1;
-        self.0.ended.notify_all();
-    }
-}
-
 /// Listen on a socket below a private folder until `stop` can be read or its other end closes.
 pub fn serve(path: &Path, broker: &Arc<Broker>, stop: Option<BorrowedFd<'_>>) -> Result<(), RuntimeError> {
     let path = crate::runtime::absolute(path)?;
@@ -153,25 +111,20 @@ fn accept_all(
             }
             continue;
         };
-        // Beyond the limit a connection is closed without an answer.
-        let Some(place) = workers.enter() else { continue };
         if connection.set_nonblocking(false).is_err() {
             continue;
         }
         let broker = broker.clone();
-        let work = move || {
-            let _place = place;
-            answer(connection, &broker);
-        };
-        // A thread that cannot start drops the connection and its place.
-        let _ = std::thread::Builder::new().name("request".to_owned()).spawn(work);
+        workers.start(move || answer(connection, &broker));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::broker::workers::MAX_WORKERS;
     use crate::clock::Clock;
+    use crate::json::Value;
     use crate::json::json;
     use crate::testing::private_folder;
     use std::io::{Read, Write};

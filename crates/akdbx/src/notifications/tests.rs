@@ -3,9 +3,8 @@ use super::pairing::PairingNotifications;
 use super::sms::SmsNotifications;
 use super::write::WriteNotifications;
 use super::*;
-use crate::testing::private_folder;
+use crate::testing::{create_private_folder, is_private, private_folder, share, write_private};
 use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::Path;
 use std::sync::mpsc;
 use std::time::Instant;
@@ -226,7 +225,7 @@ fn waits_survive_a_restart_with_the_same_event() {
         fs::read_to_string(&path).unwrap(),
         format!(r#"[{{"id": "{key}", "url": "{URL}", "event_id": "{event_id}", "attempts": 0}}]"#)
     );
-    assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+    assert!(is_private(&path));
     events.close().unwrap();
     let (options, sent) = recording(Some(path.clone()));
     let events = unlock(options);
@@ -252,44 +251,54 @@ fn untrusted_state_is_refused() {
         json!([row]).to_string()
     };
     let open = || UnlockNotifications::new(recording(Some(path.clone())).0, StatePaths::default());
-    for (text, mode) in [
-        ("bad".to_owned(), 0o600),
-        ("{}".to_owned(), 0o600),
-        ("[1]".to_owned(), 0o600),
-        ("[]".to_owned(), 0o644),
-        ("x".repeat(MAX_STATE_FILE + 1), 0o600),
-        (row(json!({"id": "A".repeat(32)})), 0o600),
-        (row(json!({"attempts": 4})), 0o600),
-        (row(json!({"attempts": true})), 0o600),
-        (row(json!({"url": "http://a.example/"})), 0o600),
-        (row(json!({"blocked_events": 1})), 0o600),
+    for (text, is_shared) in [
+        ("bad".to_owned(), false),
+        ("{}".to_owned(), false),
+        ("[1]".to_owned(), false),
+        ("[]".to_owned(), true),
+        ("x".repeat(MAX_STATE_FILE + 1), false),
+        (row(json!({"id": "A".repeat(32)})), false),
+        (row(json!({"attempts": 4})), false),
+        (row(json!({"attempts": true})), false),
+        (row(json!({"url": "http://a.example/"})), false),
+        (row(json!({"blocked_events": 1})), false),
     ] {
-        fs::write(&path, &text).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        write_private(&path, text.as_bytes());
+        if is_shared {
+            share(&path);
+        }
         assert!(open().is_err(), "{}", &text[..text.len().min(80)]);
     }
-    fs::write(&path, row(json!({}))).unwrap();
+    fs::remove_file(&path).unwrap();
+    write_private(&path, row(json!({})).as_bytes());
     assert_eq!(state(&open().unwrap(), &id), "subscribed");
     fs::remove_file(&path).unwrap();
-    symlink(root.join("missing"), &path).unwrap();
-    assert!(open().is_err());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(root.join("missing"), &path).unwrap();
+        assert!(open().is_err());
+    }
 }
 
 #[test]
 fn a_subscription_that_cannot_be_saved_is_not_registered() {
     let (_folder, path) = state_file();
     let events = unlock(recording(Some(path.clone())).0);
-    fs::create_dir_all(&path).unwrap();
-    fs::set_permissions(path.parent().unwrap(), fs::Permissions::from_mode(0o700)).unwrap();
+    // On Windows the folder comes with the first saved event.
+    if !path.parent().unwrap().exists() {
+        create_private_folder(path.parent().unwrap());
+    }
+    fs::create_dir(&path).unwrap();
     let answer = events.subscribe(&request(URL, json!({})), false, None, None).unwrap();
     assert_eq!(answer["error"], "notification could not be saved; subscription not registered");
     assert!(events.shared.inner.lock().items.is_empty());
     // A folder that others can open is an error of the broker, not a refusal of this request.
-    fs::set_permissions(path.parent().unwrap(), fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(matches!(
-        events.subscribe(&request(URL, json!({})), false, None, None),
-        Err(StateError::Folder(_))
-    ));
+    #[cfg(unix)]
+    {
+        share(path.parent().unwrap());
+        let answer = events.subscribe(&request(URL, json!({})), false, None, None);
+        assert!(matches!(answer, Err(StateError::Folder(_))));
+    }
 }
 
 #[test]
@@ -443,7 +452,7 @@ fn a_restart_keeps_the_result_or_reports_an_interruption() {
         let text = fs::read_to_string(&path).unwrap();
         assert!(!text.contains(&handle));
         let copy = path.with_file_name("copy.json");
-        fs::copy(&path, &copy).unwrap();
+        write_private(&copy, &fs::read(&path).unwrap());
         let event_id = saved(&copy)[0]["event_id"].clone();
         drop(release);
         let (options, sent) = recording(Some(copy.clone()));
@@ -604,9 +613,10 @@ fn the_state_files_lie_beside_the_block() {
             "notify.json.unlock-blocked"
         ]
     );
-    // The folders above a persistent file are made too.
+    // The folders above a persistent file are made too; on Windows only the last one.
+    let deep = if cfg!(windows) { "a" } else { "a/b/c" };
     assert_eq!(
-        names(None, Some(root.join("a/b/c/unlock-blocked-broker.sock"))),
+        names(None, Some(root.join(deep).join("unlock-blocked-broker.sock"))),
         [
             "fill-approvals-broker.sock",
             "quick-unlock-broker.sock",
@@ -623,13 +633,9 @@ fn the_state_files_lie_beside_the_block() {
 fn damaged_and_untrusted_state_files_are_refused() {
     let (_folder, root) = private_folder();
     let folder = root.join("state");
-    fs::create_dir(&folder).unwrap();
-    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    create_private_folder(&folder);
     let events = unlock(recording(Some(folder.join("n"))).0);
-    let write = |name: &str, text: &str| {
-        fs::write(folder.join(name), text).unwrap();
-        fs::set_permissions(folder.join(name), fs::Permissions::from_mode(0o600)).unwrap();
-    };
+    let write = |name: &str, text: &str| write_private(&folder.join(name), text.as_bytes());
     for text in ["bad", "[]", "{}", r#"{"blocked": 1}"#, r#"{"blocked": true, "more": 1}"#] {
         write("n.unlock-blocked", text);
         assert_eq!(events.load_unlock_blocked().unwrap_err().to_string(), "invalid unlock block state");
@@ -642,14 +648,17 @@ fn damaged_and_untrusted_state_files_are_refused() {
     assert_eq!(events.load_key_setup_hidden().unwrap_err().to_string(), "invalid security key offer state");
     let large = Object::from_iter([("a".to_owned(), json!("a".repeat(MAX_STATE_FILE)))]);
     assert!(events.save_fill_approvals(&large).is_err());
-    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(events.load_quick_unlock().unwrap_err().to_string(), "invalid quick unlock state");
-    assert_eq!(
-        events.save_quick_unlock(&[]).unwrap_err().to_string(),
-        "the quick unlock state folder cannot be trusted"
-    );
-    assert!(events.unlock_block_folder_problem().unwrap().to_string().contains("must have mode 0700"));
-    assert!(!events.quick_unlock_available());
+    #[cfg(unix)]
+    {
+        share(&folder);
+        assert_eq!(events.load_quick_unlock().unwrap_err().to_string(), "invalid quick unlock state");
+        assert_eq!(
+            events.save_quick_unlock(&[]).unwrap_err().to_string(),
+            "the quick unlock state folder cannot be trusted"
+        );
+        assert!(events.unlock_block_folder_problem().unwrap().to_string().contains("must have mode 0700"));
+        assert!(!events.quick_unlock_available());
+    }
 }
 
 #[test]
@@ -664,8 +673,7 @@ fn setups_of_older_session_files_move_to_one_file() {
     // Files that an older broker left for two sessions, one with another case, and one of another pipe.
     let old = |name: &str, records: Value| {
         let path = root.join(name);
-        fs::write(&path, json!({"records": records}).to_string()).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        write_private(&path, json!({"records": records}).to_string().as_bytes());
         path
     };
     let first = old("notifications-akdbx-S-1-5-1.json.quick-unlock", json!([setup("1"), {"damaged": 1}]));

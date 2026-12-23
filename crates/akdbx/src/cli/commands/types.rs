@@ -65,5 +65,9 @@ pub fn identity_fields(value: &OsStr) -> Result<Value, Refusal> {
 /// The broker's socket or pipe. On Unix it is one absolute path with `~` expanded, because the commands that
 /// setup writes run from another folder.
 pub fn socket(value: &OsStr) -> Result<Value, Refusal> {
+    if cfg!(windows) {
+        // The name of a pipe stays as it is.
+        return Ok(Value::Path(value.into()));
+    }
     Ok(Value::Path(paths::absolute(&paths::expand_user(&paths::clean(value)))))
 }

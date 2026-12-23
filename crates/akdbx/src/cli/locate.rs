@@ -2,10 +2,14 @@
 
 use super::output::{Step, Stop, stop, warn};
 use super::request::DEFAULT_UNLOCK_ORIGIN;
-use crate::args::{self, Matches, Value, repr};
+#[cfg(unix)]
+use crate::args::{self, repr};
+use crate::args::{Matches, Value};
 use crate::client_trust::{self, TrustError, Trusted};
 use crate::relay::{self, RelayStore};
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 
 /// The broker that the administrator set for this user.
 pub fn trusted() -> Result<Option<Trusted>, TrustError> {
@@ -136,10 +140,13 @@ pub fn default_socket() -> Result<PathBuf, Option<TrustError>> {
     Ok(first_present([&canonical, &legacy])?.unwrap_or(&canonical).to_owned())
 }
 
-/// The default pipe has the logon session in its name, which this build cannot read.
+/// The pipe of the user's broker, which has the logon session in its name.
 #[cfg(windows)]
 pub fn default_socket() -> Result<PathBuf, Option<TrustError>> {
-    trusted().map_err(Some)?.map(|trusted| trusted.socket).ok_or(None)
+    match trusted().map_err(Some)? {
+        Some(trusted) => Ok(trusted.socket),
+        None => crate::windows::pipe::own_pipe().map_err(|_| None),
+    }
 }
 
 /// The present name of the socket and the one of old releases, which stays in use during an upgrade.
@@ -149,7 +156,7 @@ fn candidates(runtime: &Path) -> [PathBuf; 2] {
 }
 
 #[cfg(not(windows))]
-fn first_present<'a>(paths: [&'a PathBuf; 2]) -> Result<Option<&'a PathBuf>, Option<TrustError>> {
+fn first_present(paths: [&PathBuf; 2]) -> Result<Option<&PathBuf>, Option<TrustError>> {
     for path in paths {
         match path.symlink_metadata() {
             Ok(_) => return Ok(Some(path)),

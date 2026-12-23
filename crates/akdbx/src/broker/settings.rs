@@ -209,6 +209,15 @@ impl Broker {
         publish(state.map_or("expired", |state| state.name()));
     }
 
+    /// Save the waiting subscriptions and stop their deliveries, each as far as it can.
+    pub fn close_notifications(&self) {
+        let _ = self.unlock_notifications.close();
+        let _ = self.card_save_notifications.close();
+        let _ = self.write_notifications.close();
+        let _ = self.pairing_notifications.close();
+        let _ = self.sms_notifications.close();
+    }
+
     /// Send the notices that a restart held back. Call this only when the broker's socket listens. A notice about
     /// a blocked link was lost with the restart, so the waiting subscriptions get it again.
     pub fn resume_notifications(&self) {

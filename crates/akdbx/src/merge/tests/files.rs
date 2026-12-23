@@ -1,7 +1,8 @@
 //! The transaction: copies, receipts, races, faults and the adoption of a changed vault.
 
 use super::*;
-use std::os::unix::fs::symlink;
+#[cfg(unix)]
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::sync::mpsc;
 use std::thread;
 
@@ -28,11 +29,11 @@ fn a_merge_is_previewed_saved_and_repeated() {
     assert_eq!(fs::read(bundle.join("candidate.kdbx")).unwrap(), fs::read(&case.target).unwrap());
     for item in fs::read_dir(&bundle).unwrap() {
         let path = item.unwrap().path();
-        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o7777, 0o600);
+        assert!(is_private(&path));
         let data = String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned();
         assert!(!data.contains(MASTER) && !data.contains(SECRET));
     }
-    assert_eq!(fs::metadata(&bundle).unwrap().permissions().mode() & 0o7777, 0o700);
+    assert!(is_private(&bundle));
     let before = case.bytes();
     let again = case.merge(json!({}));
     assert!(state(&again) == "unchanged" && again["changed"] == false, "{again:?}");
@@ -45,6 +46,7 @@ fn a_merge_is_previewed_saved_and_repeated() {
     assert_private(&result);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_source_folder_can_be_read_only() {
     if rustix::process::geteuid().is_root() {
@@ -55,11 +57,12 @@ fn a_source_folder_can_be_read_only() {
     fs::create_dir(&folder).unwrap();
     let source = folder.join("source.kdbx");
     fs::copy(&case.source, &source).unwrap();
-    fs::set_permissions(&source, Permissions::from_mode(0o400)).unwrap();
-    fs::set_permissions(&folder, Permissions::from_mode(0o500)).unwrap();
+    let limit = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    limit(&source, 0o400);
+    limit(&folder, 0o500);
     let result = case.merge(json!({"check": true, "source": source.to_str()}));
     let count = fs::read_dir(&folder).unwrap().count();
-    fs::set_permissions(&folder, Permissions::from_mode(0o700)).unwrap();
+    limit(&folder, 0o700);
     assert!(state(&result) == "checked" && count == 1, "{result:?}");
 }
 
@@ -68,12 +71,15 @@ fn an_invalid_source_preserves_the_target() {
     for damage in [
         "different-key",
         "invalid-file",
+        #[cfg(unix)]
         "symlink",
         "hardlink",
         "same-file",
+        #[cfg(unix)]
         "symlink-parent",
         "unsafe-parent",
         "missing",
+        #[cfg(unix)]
         "fifo",
         "relative",
         "parent-part",
@@ -86,12 +92,14 @@ fn an_invalid_source_preserves_the_target() {
                 save(&source, &mut vault);
             }
             "invalid-file" => write(&source, b"synthetic invalid encrypted input"),
+            #[cfg(unix)]
             "symlink" => {
                 fs::rename(&source, case.folder.join("real.kdbx")).unwrap();
                 symlink(case.folder.join("real.kdbx"), &source).unwrap();
             }
             "hardlink" => fs::hard_link(&source, case.folder.join("link.kdbx")).unwrap(),
             "same-file" => source = case.target.clone(),
+            #[cfg(unix)]
             "symlink-parent" => {
                 symlink(&case.folder, case.folder.join("link")).unwrap();
                 source = case.folder.join("link/source.kdbx");
@@ -99,17 +107,22 @@ fn an_invalid_source_preserves_the_target() {
             "unsafe-parent" => {
                 let folder = case.folder.join("unsafe");
                 fs::create_dir(&folder).unwrap();
-                fs::set_permissions(&folder, Permissions::from_mode(0o777)).unwrap();
+                share_with_writers(&folder);
                 fs::copy(&source, folder.join("source.kdbx")).unwrap();
                 source = folder.join("source.kdbx");
             }
             "missing" => fs::remove_file(&source).unwrap(),
+            #[cfg(unix)]
             "fifo" => {
                 fs::remove_file(&source).unwrap();
                 fifo(&source);
             }
             "relative" => source = "source.kdbx".into(),
+            // Windows resolves such a path by its text, before it opens a folder.
+            #[cfg(unix)]
             _ => source = case.folder.join("vault/absent/../../source.kdbx"),
+            #[cfg(windows)]
+            _ => continue,
         }
         let before = fs::read(&case.target).unwrap();
         let result = case.merge(json!({"source": source.to_str()}));
@@ -119,6 +132,7 @@ fn an_invalid_source_preserves_the_target() {
     }
 }
 
+#[cfg(unix)]
 pub(super) fn fifo(path: &Path) {
     let mode = rustix::fs::Mode::from_raw_mode(0o600);
     rustix::fs::mknodat(rustix::fs::CWD, path, rustix::fs::FileType::Fifo, mode, 0).unwrap();
@@ -205,14 +219,9 @@ fn a_fault_never_claims_success_or_leaks() {
 #[test]
 fn only_one_operation_runs() {
     let case = Case::pair();
-    let lock = fs::File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(case.target.with_file_name(".target.kdbx.akdbx.lock"))
-        .unwrap();
-    fs::set_permissions(case.target.with_file_name(".target.kdbx.akdbx.lock"), Permissions::from_mode(0o600))
-        .unwrap();
+    let path = case.target.with_file_name(".target.kdbx.akdbx.lock");
+    write(&path, b"");
+    let lock = fs::File::options().write(true).open(&path).unwrap();
     lock.lock().unwrap();
     assert_eq!(error(&case.merge(json!({}))), "vault write busy; merge not started");
     drop(lock);
@@ -323,8 +332,10 @@ fn a_request_with_a_wrong_option_starts_nothing() {
         assert_eq!((ok(&result), error(&result)), (false, message));
         assert_eq!(result.len(), 2);
     }
-    let names = fs::read_dir(case.target.parent().unwrap()).unwrap().count();
-    assert_eq!(names, 1);
+    let names = fs::read_dir(case.target.parent().unwrap()).unwrap().map(|name| name.unwrap().file_name());
+    let made =
+        names.filter(|name| *name != "target.kdbx" && !name.to_string_lossy().ends_with(".akdbx.lock"));
+    assert_eq!(made.count(), 0);
     case.open.store().require_recovery();
     assert_eq!(error(&case.merge(json!({}))), "merge unavailable; require safe writable vault");
     assert_eq!(case.open.manager.capabilities()["merge_available"], false);
@@ -532,8 +543,7 @@ fn an_incomplete_earlier_receipt_blocks_a_refresh() {
         let (case, _) = three_branches();
         let operation = operation();
         let folder = case.target.with_file_name(format!(".target.kdbx.akdbx-merge-{operation}"));
-        fs::create_dir(&folder).unwrap();
-        fs::set_permissions(&folder, Permissions::from_mode(0o700)).unwrap();
+        create_private_folder(&folder);
         match earlier {
             "missing" => {}
             "invalid" => write(&folder.join("receipt.json"), b"synthetic invalid receipt"),
@@ -565,6 +575,7 @@ fn an_ambiguous_edit_of_the_open_vault_stops_before_the_engine() {
     assert!(state(&result) == "failed" && error(&result).contains("same-second"), "{result:?}");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_pipe_in_place_of_the_vault_does_not_block_its_adoption() {
     let case = Case::pair();

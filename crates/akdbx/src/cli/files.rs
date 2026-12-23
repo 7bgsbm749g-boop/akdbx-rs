@@ -26,8 +26,11 @@ pub fn read_webhook_url(path: &Path) -> Option<String> {
     valid_webhook_url(url).then(|| url.to_owned())
 }
 
-/// The access list of a Windows file cannot be checked in this build.
-#[cfg(not(unix))]
-pub fn read_webhook_url(_path: &Path) -> Option<String> {
-    None
+/// The callback URL in a private file. `None` for any other file or content.
+#[cfg(windows)]
+pub fn read_webhook_url(path: &Path) -> Option<String> {
+    let (data, _) = crate::windows::files::read_private(path, 4096).ok()?;
+    let content = String::from_utf8(data).ok()?;
+    let url = text::strip(&content);
+    valid_webhook_url(url).then(|| url.to_owned())
 }

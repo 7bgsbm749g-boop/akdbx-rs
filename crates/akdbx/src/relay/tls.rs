@@ -329,6 +329,10 @@ mod tests {
 
     #[test]
     fn an_abort_wakes_a_reader_and_a_writer() {
+        #[cfg(windows)]
+        if crate::testing::is_wine() {
+            return;
+        }
         let (near, far) = pair(Duration::from_secs(60));
         let reader = {
             let near = near.clone();

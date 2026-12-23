@@ -19,7 +19,6 @@ use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::{BufRead, Write, stdin, stdout};
-use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -39,6 +38,16 @@ fn list<'a>(request: &'a Value, name: &str) -> &'a [Value] {
 
 fn object(value: &Value) -> &Object {
     value.as_object().expect("an object")
+}
+
+#[cfg(unix)]
+fn path(data: Vec<u8>) -> OsString {
+    std::os::unix::ffi::OsStringExt::from_vec(data)
+}
+
+#[cfg(windows)]
+fn path(data: Vec<u8>) -> OsString {
+    String::from_utf8(data).expect("a path").into()
 }
 
 fn setup(config: &Configuration, times: &[Value]) -> Value {
@@ -279,7 +288,7 @@ fn main() {
             "events" => events(&request).unwrap_or(json!("refused")),
             "quick" => quick(&request, &mut setups),
             "vault_id" => {
-                json!(vault_id(Some(Path::new(&OsString::from_vec(bytes(&request, "path"))))))
+                json!(vault_id(Some(Path::new(&path(bytes(&request, "path"))))))
             }
             "hardware" => hardware(&request),
             operation => panic!("unknown operation {operation}"),

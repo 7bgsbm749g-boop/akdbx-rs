@@ -65,6 +65,13 @@ pub struct Snapshot {
     pub sha256: [u8; 32],
 }
 
+impl Snapshot {
+    /// The device and the number of the file: the same for every name of it.
+    pub fn place(&self) -> (u64, u64) {
+        (self.file.0, self.file.1)
+    }
+}
+
 fn kind(info: &Stat) -> u32 {
     info.st_mode as u32 & 0o170000
 }

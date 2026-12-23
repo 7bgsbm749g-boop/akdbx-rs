@@ -654,6 +654,7 @@ pub(crate) mod tests {
     use crate::random;
     use crate::testing::private_folder;
 
+    #[cfg(unix)]
     pub(crate) fn store(folder: &Path, items: &[(&[u8], &[u8])], comparator: &str) {
         write_fresh(folder, items.iter().copied(), comparator, BATCH_BYTES).unwrap();
     }

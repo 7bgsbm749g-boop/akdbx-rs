@@ -3,6 +3,8 @@
 //! Nothing here uses global input, the clipboard, grabs or changes of the keyboard mapping. After the first key,
 //! a failure is uncertain and nothing tries again.
 
+#[cfg(windows)]
+pub mod windows;
 #[cfg(target_os = "linux")]
 pub mod x11;
 
@@ -248,10 +250,10 @@ impl<T: Typer> WindowRoute for Windows<T> {
 }
 
 /// A system without keys for one window. Every pin refuses.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 struct NoWindows;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 impl WindowRoute for NoWindows {
     fn pin(&self, _request: &Object) -> Result<Value, PinError> {
         Err(TargetError::Unavailable.into())
@@ -268,7 +270,9 @@ impl WindowRoute for NoWindows {
 pub fn platform(clock: Clock, slots: Option<BrowserSlots>) -> Box<dyn WindowRoute> {
     #[cfg(target_os = "linux")]
     return Box::new(Windows::new(x11::X11Typer::default(), clock, slots));
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    return Box::new(Windows::new(windows::WindowsTyper::default(), clock, slots));
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = (clock, slots);
         Box::new(NoWindows)

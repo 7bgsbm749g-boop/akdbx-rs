@@ -11,7 +11,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use std::fmt;
 use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -131,8 +131,21 @@ fn checked_file(path: &Path, private: bool) -> io::Result<Zeroizing<Vec<u8>>> {
     Ok(data)
 }
 
+/// Read one PEM file that only this user and the system can open, below folders that nobody else can replace.
+#[cfg(windows)]
+fn checked_file(path: &Path, _private: bool) -> io::Result<Zeroizing<Vec<u8>>> {
+    use crate::windows::files::{Checked, checked, parent, trusted_folder};
+    let path = std::path::absolute(path)?;
+    let _folder = trusted_folder(parent(&path))?;
+    let mut file = std::fs::File::from(checked(&path, Checked::default())?);
+    // Room for the whole file, so that no part of a key stays in a smaller buffer.
+    let mut data = Zeroizing::new(Vec::with_capacity(file.metadata()?.len() as usize + 1));
+    file.read_to_end(&mut data)?;
+    Ok(data)
+}
+
 /// The access lists of the files and of their folders cannot be read here, so no file passes.
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
 fn checked_file(_path: &Path, _private: bool) -> io::Result<Zeroizing<Vec<u8>>> {
     Err(io::Error::new(
         io::ErrorKind::PermissionDenied,
@@ -310,15 +323,25 @@ pub struct LoopbackHttpsServer {
     on_shutdown: Option<Box<dyn FnOnce() + Send + Sync>>,
 }
 
+#[cfg(unix)]
+fn listen(port: u16) -> io::Result<TcpListener> {
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))?;
+    // A second call only sets the length of the queue.
+    rustix::net::listen(&listener, MAX_CONNECTIONS as i32)?;
+    Ok(listener)
+}
+
+#[cfg(windows)]
+fn listen(port: u16) -> io::Result<TcpListener> {
+    crate::windows::socket::listen_exclusive(port, MAX_CONNECTIONS as i32)
+}
+
 impl LoopbackHttpsServer {
     /// Listen on the port. Connections wait until [`LoopbackHttpsServer::start`].
     ///
     /// An address of closed connections can be used again at once, but never one with a listener.
     pub fn bind(origin: LocalOrigin, context: TlsContext) -> io::Result<Self> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, origin.port))?;
-        // A second call only sets the length of the queue.
-        #[cfg(unix)]
-        rustix::net::listen(&listener, MAX_CONNECTIONS as i32)?;
+        let listener = listen(origin.port)?;
         Ok(LoopbackHttpsServer {
             origin: origin.origin,
             address: listener.local_addr()?,
@@ -648,7 +671,7 @@ mod tests {
         let echo = Arc::new(Echo::default());
         server.start(echo.clone()).unwrap();
         let port = server.port();
-        assert_eq!(server.address.ip(), Ipv4Addr::LOCALHOST);
+        assert_eq!(server.address.ip(), std::net::Ipv4Addr::LOCALHOST);
         assert_eq!(files.ask(port).unwrap(), b"x");
         let mut plain = TcpStream::connect(("127.0.0.1", port)).unwrap();
         plain.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();

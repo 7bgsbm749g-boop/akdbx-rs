@@ -93,6 +93,11 @@ pub mod unlock_keys;
 pub mod users;
 pub mod vault_lock;
 pub mod versions;
+pub mod windows;
+#[cfg(windows)]
+pub mod windows_fields;
+#[cfg(windows)]
+mod windows_uia;
 pub mod writes;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -4,6 +4,8 @@
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(windows)]
+mod windows;
 
 use crate::vault_lock::VaultSession;
 use parking_lot::{Condvar, Mutex};
@@ -149,11 +151,9 @@ struct Source {
 }
 
 /// True for a broker that the desktop user's `akdbx lock-watch` tells about the session's locks.
+#[cfg(unix)]
 fn has_lock_watch() -> bool {
-    #[cfg(unix)]
-    return crate::lock_watch::applies();
-    #[cfg(not(unix))]
-    return false;
+    crate::lock_watch::applies()
 }
 
 #[cfg(target_os = "linux")]
@@ -161,14 +161,18 @@ fn sources() -> Vec<Source> {
     linux::sources()
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+fn sources() -> Vec<Source> {
+    windows::sources()
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 fn sources() -> Vec<Source> {
     // A broker in its own account on macOS runs outside the login session and hears nothing itself.
     if has_lock_watch() {
         return Vec::new();
     }
-    let name = if cfg!(windows) { "windows" } else { "macos" };
-    vec![Source { name, listen: Box::new(|_| Err(io::ErrorKind::Unsupported.into())) }]
+    vec![Source { name: "macos", listen: Box::new(|_| Err(io::ErrorKind::Unsupported.into())) }]
 }
 
 fn run(source: &Source, broker: &dyn Lockable, stop: &Stop, retry: Duration) {

@@ -117,7 +117,9 @@ pub fn available_modes() -> &'static [&'static str] {
 fn platform_scan() -> Scan {
     #[cfg(target_os = "linux")]
     return Box::new(crate::linux_fields::scan);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    return Box::new(crate::windows_fields::scan);
+    #[cfg(not(any(target_os = "linux", windows)))]
     return Box::new(|_| Err(UNAVAILABLE));
 }
 

@@ -152,22 +152,52 @@ mod unix {
     }
 }
 
-/// Without the checks of a private folder no file is trusted: a broker then keeps its state only in memory.
-#[cfg(not(unix))]
-pub(super) fn load(path: &Path, _parents: bool) -> Result<Option<Value>, StateError> {
-    if !path.is_absolute() || path.file_name().is_none() {
-        return Err(StateError::Invalid("invalid notification state path"));
-    }
-    match path.parent() {
-        Some(folder) if folder.exists() => Err(StateError::Invalid("invalid notification state")),
-        _ => Ok(None),
-    }
-}
+#[cfg(windows)]
+pub(super) use windows::{load, write};
 
-#[cfg(not(unix))]
-pub(super) fn write(path: &Path, _: &Value, create: bool, _parents: bool) -> Result<(), StateError> {
-    if !create && !path.exists() {
-        return Ok(());
+#[cfg(windows)]
+mod windows {
+    use super::*;
+    use crate::json;
+    use crate::windows::files::{ensure_private_folder, parent, read_private_optional, replace_private};
+
+    const NOT_SAVED: &str = "notification state could not be saved";
+
+    fn folder(path: &Path) -> Result<&Path, StateError> {
+        if !path.is_absolute() || path.file_name().is_none() {
+            return Err(StateError::Invalid("invalid notification state path"));
+        }
+        Ok(parent(path))
     }
-    Err(StateError::Io(io::Error::other("notification state could not be saved")))
+
+    /// The saved value, or `None` when the file does not exist. A broker that saved nothing leaves no folder.
+    pub fn load(path: &Path, _parents: bool) -> Result<Option<Value>, StateError> {
+        let folder = folder(path)?;
+        if !folder.exists() {
+            return Ok(None);
+        }
+        let read =
+            ensure_private_folder(folder).and_then(|()| read_private_optional(path, MAX_STATE_FILE as u64));
+        match read {
+            Ok(data) => data.map(|data| parse(&data)).transpose(),
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                Err(StateError::Invalid("Windows private file exceeds the input budget"))
+            }
+            Err(_) => Err(StateError::Invalid("invalid notification state")),
+        }
+    }
+
+    /// Replace one private state file. Without `create`, a missing file stays missing. A failure keeps the previous
+    /// complete file.
+    pub fn write(path: &Path, value: &Value, create: bool, _parents: bool) -> Result<(), StateError> {
+        if !create && !path.exists() {
+            return Ok(());
+        }
+        let not_saved = || io::Error::other(NOT_SAVED);
+        let folder = folder(path).map_err(|_| not_saved())?;
+        ensure_private_folder(folder)
+            .and_then(|()| replace_private(path, json::spaced(value).as_bytes(), true))
+            .map_err(|error| if error.raw_os_error().is_some() { not_saved() } else { error })?;
+        Ok(())
+    }
 }

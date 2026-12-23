@@ -12,6 +12,11 @@ pub fn monotonic() -> f64 {
     now.tv_sec as f64 + now.tv_nsec as f64 / 1e9
 }
 
+#[cfg(windows)]
+pub fn monotonic() -> f64 {
+    crate::windows::process::uptime()
+}
+
 /// Seconds since 1970.
 pub fn wall() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |time| time.as_secs_f64())

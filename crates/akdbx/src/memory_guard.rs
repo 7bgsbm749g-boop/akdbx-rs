@@ -18,10 +18,10 @@ pub fn block_memory_reads() -> io::Result<()> {
     }
 }
 
-/// The access list of the process and of each thread cannot be set here, and the broker must not start without it.
+/// The access lists of the process and of each thread, also of a later one, keep other programs of this user out.
 #[cfg(windows)]
 pub fn block_memory_reads() -> io::Result<()> {
-    Err(io::Error::new(io::ErrorKind::Unsupported, "the memory of this process cannot be protected"))
+    crate::windows::process::protect()
 }
 
 /// The system already refuses such reads.

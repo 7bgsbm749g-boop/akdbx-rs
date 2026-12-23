@@ -59,6 +59,7 @@ subtle = "2"
 tempfile = "3"
 twofish = "0.8"
 uuid = { version = "1", features = ["v4", "v5"] }
+windows = "0.101"
 zeroize = { version = "1", features = ["derive"] }
 
 [profile.release]

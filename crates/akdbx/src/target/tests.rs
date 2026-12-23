@@ -1,7 +1,6 @@
 use super::*;
 use parking_lot::Mutex;
 use std::cell::{Cell, RefCell};
-use std::path::Path;
 use std::sync::Arc;
 
 const PIN: (u32, u64) = (123, 456);
@@ -85,6 +84,7 @@ fn a_pin_request_is_exact() {
         ("pid", json!(-5)),
         ("pid", json!(1.0)),
         ("window", json!(1)),
+        #[cfg(not(windows))]
         ("window", json!(1u64 << 32)),
         ("window", json!("456")),
         ("target_protocol", json!(true)),
@@ -117,6 +117,7 @@ fn the_number_of_pins_has_a_limit() {
     assert!(pins.pins.is_empty());
 }
 
+#[cfg(target_os = "linux")]
 fn slot_error(result: Result<Value, PinError>) -> String {
     match result {
         Err(PinError::Slot(error)) => error.0,
@@ -130,7 +131,7 @@ struct SlotChrome(std::process::Child);
 
 #[cfg(target_os = "linux")]
 impl SlotChrome {
-    fn start(profile: &Path) -> Self {
+    fn start(profile: &std::path::Path) -> Self {
         use std::io::Read;
         let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
         let mut child = std::process::Command::new("sh")

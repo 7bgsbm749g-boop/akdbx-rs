@@ -47,6 +47,8 @@ fn answer(call: &[Value]) -> Value {
             Ok(statement) => statement,
             Err(error) => json!({"error": error.to_string()}),
         },
+        // The trust file of Windows has other members; `windows_rules` checks it.
+        #[cfg(unix)]
         "trust" => match akdbx::client_trust::parse(Path::new("/etc/x.json"), 1000, arg(1).as_bytes()) {
             Ok(t) => json!([t.broker_uid, t.socket.to_str(), t.unlock_origin, t.capture_socket.to_str()]),
             Err(error) => json!({"error": error.to_string()}),

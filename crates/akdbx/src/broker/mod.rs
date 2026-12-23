@@ -11,9 +11,13 @@ mod merges;
 mod search;
 #[cfg(unix)]
 pub mod serve;
+#[cfg(windows)]
+#[path = "serve_windows.rs"]
+pub mod serve;
 mod session;
 pub mod settings;
 mod sms;
+mod workers;
 
 use crate::android_route::AndroidTargets;
 use crate::browser_password::BrowserPasswords;
@@ -145,6 +149,11 @@ pub struct Broker {
 impl Broker {
     pub fn lock_vault(&self) -> ReentrantMutexGuard<'_, ()> {
         self.vault_lock.lock()
+    }
+
+    /// The route of the pins that name none.
+    pub fn default_route(&self) -> &str {
+        "cdp"
     }
 
     pub fn try_lock_vault(&self) -> Option<ReentrantMutexGuard<'_, ()>> {

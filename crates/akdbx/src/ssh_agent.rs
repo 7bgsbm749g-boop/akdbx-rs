@@ -13,15 +13,18 @@ use crate::json::{Value, json};
 use crate::ssh_keys::wire::{Reader, put, strings};
 use std::ffi::OsStr;
 use std::fmt;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::Duration;
 
 pub const PROTOCOL: i64 = 1;
 pub const MAX_MESSAGE: usize = 256 * 1024;
-#[cfg(unix)]
 const MAX_CONNECTIONS: usize = 16;
-#[cfg(unix)]
-const IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 const FAILURE: u8 = 5;
 const REQUEST_IDENTITIES: u8 = 11;
@@ -32,8 +35,13 @@ const SIGN_RESPONSE: u8 = 14;
 /// A socket path on macOS has little room, so the name is short there.
 const SOCKET_NAME: &str = if cfg!(target_os = "macos") { "ssh" } else { "akdbx-ssh.sock" };
 
-/// The agent endpoint beside the broker's socket.
+/// The agent endpoint beside the broker's socket; on Windows a pipe with the name of the broker's and an ending.
 pub fn default_endpoint(broker_socket: &Path) -> PathBuf {
+    if cfg!(windows) {
+        let pipe = crate::windows::names::agent_pipe(broker_socket.to_str().unwrap_or_default());
+        // A name that is no broker pipe is refused when the agent starts.
+        return pipe.map_or_else(|_| broker_socket.to_owned(), PathBuf::from);
+    }
     broker_socket.with_file_name(SOCKET_NAME)
 }
 
@@ -97,6 +105,61 @@ impl fmt::Display for AgentError {
 
 impl std::error::Error for AgentError {}
 
+/// The end of a connection's slot, also when its thread panics.
+struct Slot(Arc<AtomicUsize>);
+
+impl Slot {
+    fn take(used: &Arc<AtomicUsize>) -> Option<Slot> {
+        let slot = Slot(used.clone());
+        // The guard returns the slot also when there was none.
+        (used.fetch_add(1, Ordering::SeqCst) < MAX_CONNECTIONS).then_some(slot)
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Answer the requests of one client until it closes the connection or is idle for too long.
+fn converse(mut connection: impl Read + Write, broker: &Broker, stopped: &AtomicBool) -> io::Result<()> {
+    while !stopped.load(Ordering::SeqCst) {
+        let mut length = [0; 4];
+        connection.read_exact(&mut length)?;
+        let length = u32::from_be_bytes(length) as usize;
+        if length == 0 || length > MAX_MESSAGE {
+            break;
+        }
+        let mut message = vec![0; length];
+        connection.read_exact(&mut message)?;
+        connection.write_all(&answer(broker, &message))?;
+    }
+    Ok(())
+}
+
+/// Serve a client on its own thread. Beyond the limit the connection closes.
+fn start_client(
+    connection: impl Read + Write + Send + 'static,
+    broker: &Arc<Broker>,
+    stopped: &Arc<AtomicBool>,
+    used: &Arc<AtomicUsize>,
+) {
+    let Some(slot) = Slot::take(used) else { return };
+    let (broker, stopped) = (broker.clone(), stopped.clone());
+    let run = move || {
+        let _slot = slot;
+        // The end of a connection is no error of the agent.
+        let _ = converse(connection, &broker, &stopped);
+    };
+    // Without a thread the closure ends here: it closes the connection and frees the slot.
+    let _ = thread::Builder::new().name("akdbx-ssh-client".into()).spawn(run);
+}
+
+#[cfg(unix)]
+const START_TIMEOUT: Duration = Duration::from_secs(5);
+const STOP_TIMEOUT: Duration = Duration::from_secs(2);
+
 #[cfg(unix)]
 pub use server::AgentServer;
 
@@ -110,51 +173,9 @@ mod server {
     };
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
     use rustix::fs::{AtFlags, Mode, chmodat};
-    use std::io::{self, Read, Write};
     use std::os::fd::{AsFd, OwnedFd};
     use std::os::unix::net::{UnixListener, UnixStream};
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::mpsc::{self, Receiver, SyncSender};
-    use std::thread;
-    use std::time::Duration;
-
-    const START_TIMEOUT: Duration = Duration::from_secs(5);
-    const STOP_TIMEOUT: Duration = Duration::from_secs(2);
-
-    /// The end of a connection's slot, also when its thread panics.
-    struct Slot(Arc<AtomicUsize>);
-
-    impl Slot {
-        fn take(used: &Arc<AtomicUsize>) -> Option<Slot> {
-            let slot = Slot(used.clone());
-            // The guard returns the slot also when there was none.
-            (used.fetch_add(1, Ordering::SeqCst) < MAX_CONNECTIONS).then_some(slot)
-        }
-    }
-
-    impl Drop for Slot {
-        fn drop(&mut self) {
-            self.0.fetch_sub(1, Ordering::SeqCst);
-        }
-    }
-
-    /// Answer the requests of one client until it closes the connection or is idle for too long.
-    fn serve(mut connection: UnixStream, broker: &Broker, stopped: &AtomicBool) -> io::Result<()> {
-        connection.set_read_timeout(Some(IDLE_TIMEOUT))?;
-        connection.set_write_timeout(Some(IDLE_TIMEOUT))?;
-        while !stopped.load(Ordering::SeqCst) {
-            let mut length = [0; 4];
-            connection.read_exact(&mut length)?;
-            let length = u32::from_be_bytes(length) as usize;
-            if length == 0 || length > MAX_MESSAGE {
-                break;
-            }
-            let mut message = vec![0; length];
-            connection.read_exact(&mut message)?;
-            connection.write_all(&answer(broker, &message))?;
-        }
-        Ok(())
-    }
+    use std::sync::mpsc::SyncSender;
 
     /// The listening socket with its folder and its lock. The end of it removes the socket.
     struct Endpoint {
@@ -199,15 +220,11 @@ mod server {
         if !peer_uid(&connection).is_ok_and(peer_allowed) || connection.set_nonblocking(false).is_err() {
             return;
         }
-        let Some(slot) = Slot::take(used) else { return };
-        let (broker, stopped) = (broker.clone(), stopped.clone());
-        let run = move || {
-            let _slot = slot;
-            // The end of a connection is no error of the agent.
-            let _ = serve(connection, &broker, &stopped);
-        };
-        // Without a thread the closure ends here: it closes the connection and frees the slot.
-        let _ = thread::Builder::new().name("akdbx-ssh-client".into()).spawn(run);
+        if connection.set_read_timeout(Some(IDLE_TIMEOUT)).is_ok()
+            && connection.set_write_timeout(Some(IDLE_TIMEOUT)).is_ok()
+        {
+            start_client(connection, broker, stopped, used);
+        }
     }
 
     /// Runs the agent endpoint on a thread until [`AgentServer::stop`].
@@ -286,17 +303,93 @@ mod server {
     }
 }
 
-/// Only Unix has the endpoint.
-#[cfg(not(unix))]
-pub struct AgentServer;
+#[cfg(windows)]
+pub use pipe_server::AgentServer;
 
-#[cfg(not(unix))]
-impl AgentServer {
-    pub fn start(_endpoint: &Path, _broker: Arc<Broker>) -> Result<AgentServer, AgentError> {
-        Err(AgentError(Some("the SSH agent is not available on this system".into())))
+#[cfg(windows)]
+mod pipe_server {
+    use super::*;
+    use crate::runtime::client_sid;
+    use crate::windows::handle::Event;
+    use crate::windows::names::pipe_name;
+    use crate::windows::pipe::Listener;
+    use crate::windows::rules::AGENT_CLIENT_ACCESS;
+
+    /// Runs the agent endpoint on a thread until [`AgentServer::stop`].
+    pub struct AgentServer {
+        stopped: Arc<AtomicBool>,
+        /// Ends the wait for a client.
+        stop: Arc<Event>,
+        done: Receiver<()>,
+        running: bool,
     }
 
-    pub fn stop(&mut self) {}
+    impl AgentServer {
+        pub fn start(endpoint: &Path, broker: Arc<Broker>) -> Result<AgentServer, AgentError> {
+            let failed = |error: io::Error| AgentError(Some(error.to_string()));
+            let name = pipe_name(endpoint.to_str().unwrap_or_default())
+                .map_err(|message| AgentError(Some(message.to_owned())))?;
+            // The desktop user of a broker in its own account gets the rights that an SSH client asks for.
+            let listener = Listener::with(name, client_sid(), AGENT_CLIENT_ACCESS).map_err(failed)?;
+            let stop = Arc::new(Event::new().map_err(failed)?);
+            let stopped = Arc::new(AtomicBool::new(false));
+            let (ended, done) = mpsc::sync_channel::<()>(1);
+            let server = AgentServer { stopped: stopped.clone(), stop: stop.clone(), done, running: true };
+            let run = move || {
+                let _ended = ended;
+                let used = Arc::new(AtomicUsize::new(0));
+                let _ = listener.accept(Some(&stop), |connection| {
+                    connection.set_timeout(Some(IDLE_TIMEOUT));
+                    start_client(connection, &broker, &stopped, &used);
+                });
+            };
+            thread::Builder::new().name("akdbx-ssh-agent".into()).spawn(run).map_err(failed)?;
+            Ok(server)
+        }
+
+        /// Close the endpoint. A client that is connected gets at most the reply to its present request.
+        pub fn stop(&mut self) {
+            self.stopped.store(true, Ordering::SeqCst);
+            self.stop.set();
+            if std::mem::take(&mut self.running) {
+                // The thread sends nothing: its end closes the channel.
+                let _ = self.done.recv_timeout(STOP_TIMEOUT);
+            }
+        }
+    }
+
+    impl Drop for AgentServer {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::testing::{Bench, is_wine};
+        use crate::windows::pipe::connect;
+        use std::io::{Read, Write};
+
+        #[test]
+        fn the_pipe_offers_the_keys_until_it_stops() {
+            let test = Bench::with(crate::ssh_keys::tests::vault_with_keys);
+            let name = format!(r"\\.\pipe\akdbx-test-{}", crate::random::hex(16));
+            let mut server = AgentServer::start(Path::new(&name), test.broker.clone()).unwrap();
+            assert!(is_wine() || AgentServer::start(Path::new(&name), test.broker.clone()).is_err());
+            let mut client = connect(&name, None).unwrap();
+            for _ in 0..2 {
+                client.write_all(&[0, 0, 0, 1, REQUEST_IDENTITIES]).unwrap();
+                let mut size = [0; 4];
+                client.read_exact(&mut size).unwrap();
+                let mut reply = vec![0; u32::from_be_bytes(size) as usize];
+                client.read_exact(&mut reply).unwrap();
+                assert_eq!(reply[..5], [IDENTITIES_ANSWER, 0, 0, 0, 3]);
+            }
+            server.stop();
+            assert!(connect(&name, None).is_err());
+        }
+    }
 }
 
 #[cfg(all(test, unix))]
