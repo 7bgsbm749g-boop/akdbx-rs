@@ -128,6 +128,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "akdbx-launchers"
+version = "0.102.6"
+
+[[package]]
 name = "android_system_properties"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"

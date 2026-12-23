@@ -1,0 +1,11 @@
+[package]
+name = "akdbx-launchers"
+description = "Small programs that start akdbx as the private-import tool or as the browser's native messaging host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[test]]
+name = "programs"
+harness = false

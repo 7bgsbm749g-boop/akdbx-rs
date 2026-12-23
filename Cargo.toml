@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kdbx", "crates/akdbx"]
+members = ["crates/kdbx", "crates/akdbx", "crates/launchers"]
 
 [workspace.package]
 version = "0.102.6"
