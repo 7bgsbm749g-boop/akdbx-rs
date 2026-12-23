@@ -44,6 +44,7 @@ pub mod page_shape;
 pub mod page_url;
 pub mod password_frames;
 pub mod paths;
+pub mod percent;
 pub mod persistence;
 #[cfg(target_os = "linux")]
 pub mod posix_acl;
