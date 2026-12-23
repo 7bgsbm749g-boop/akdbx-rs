@@ -1,11 +1,11 @@
 //! Native controls: list and pin them. Only opaque identifiers and flags are printed.
 
-use super::general::own_account;
 use super::output::Stop;
 use super::output::{Step, answer, answer_line, refuse};
 use super::receipt::{Fields, has_at_most, is_hex};
 use super::request::{Failed, Requests};
 use crate::args::Matches;
+use crate::devtools_handoff;
 use crate::json::{Object, Value, has_only, json};
 use crate::native_fields::{ACCESSIBILITY_ERROR, DELIVERY, PROTOCOL, TTL};
 use crate::target_error;
@@ -28,7 +28,7 @@ fn exchange(args: &Matches, broker: &dyn Requests) -> Result<Object, Failed> {
         || !capabilities.is_true("native_field_supported")
         || capabilities.string("native_field_delivery") != Some(DELIVERY)
     {
-        if own_account(&capabilities) {
+        if devtools_handoff::own_account(&capabilities) {
             // Such a broker has no native route, and a newer release does not change that.
             let refusal = json!({"ok": false, "error": OWN_ACCOUNT, "delivery": "not-started"});
             return Err(Stop(answer_line(&refusal)).into());

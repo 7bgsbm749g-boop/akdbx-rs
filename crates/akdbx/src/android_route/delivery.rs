@@ -8,6 +8,8 @@ use super::answers::{Context, Field};
 use super::devtools::PageFields;
 use super::pins::{DeviceLink, Target};
 use super::*;
+use crate::browser_card;
+use crate::native_fields::NOTIFY_PAGE_REFUSED;
 use crate::random;
 use crate::target_error::{self, DeliveryError};
 use subtle::ConstantTimeEq;
@@ -149,23 +151,6 @@ fn prove(
     } else {
         Err(TargetError::Unavailable)
     }
-}
-
-fn structured_failure(started: bool, mode: Mode) -> Value {
-    let kind = mode.name();
-    let error = if started {
-        format!("{kind} fill outcome uncertain; do not retry automatically")
-    } else {
-        format!("{kind} fill not started: target unavailable, changed or unsupported; pin again")
-    };
-    json!({"ok": false, "delivery": if started { "uncertain" } else { "not-started" }, "error": error})
-}
-
-/// The answer when a caller asks for the page's own events on a field that has no page.
-fn notify_page_refused() -> Value {
-    json!({"ok": false, "delivery": "not-started",
-           "error": "identity fill not started: --notify-page needs a web page, and an app field has none; pin again \
-                     and fill without --notify-page"})
 }
 
 impl AndroidTargets {
@@ -378,10 +363,10 @@ impl AndroidTargets {
             _ => None,
         };
         if wanted != Some(field) {
-            return structured_failure(false, mode);
+            return browser_card::failure(false, mode.name());
         }
         if !pin.is_page() && notify_page && mode == Mode::Identity {
-            return notify_page_refused();
+            return json!({"ok": false, "delivery": "not-started", "error": NOTIFY_PAGE_REFUSED});
         }
         let delivery = pin.delivery();
         let filled = if pin.is_page() {
@@ -399,7 +384,7 @@ impl AndroidTargets {
                 json!({"ok": true, "filled": field, key: delivery})
             }
             Err(DeliveryError { started }) if mode == Mode::Sms => target_error::failure(started),
-            Err(DeliveryError { started }) => structured_failure(started, mode),
+            Err(DeliveryError { started }) => browser_card::failure(started, mode.name()),
         }
     }
 

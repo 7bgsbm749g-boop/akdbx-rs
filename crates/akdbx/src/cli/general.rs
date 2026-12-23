@@ -13,8 +13,9 @@ use crate::json::{Object, Value, has_only, json};
 use crate::native_fields::DELIVERY as NATIVE_DELIVERY;
 use crate::target_error::DELIVERY as WINDOW_DELIVERY;
 use crate::writes::{BLANK_ENTRY_MINUTES, BLANK_ENTRY_PROTOCOL};
-use crate::{browser_slots, clock, page_shape, password_frames, paths, reasons};
+use crate::{browser_slots, clock, devtools_handoff, page_shape, password_frames, paths, reasons};
 use std::cell::{Cell, OnceCell};
+use std::net::TcpStream;
 use uuid::Uuid;
 
 pub const METADATA: [&str; 4] = ["title", "username", "url", "group"];
@@ -382,8 +383,13 @@ impl Command<'_> {
 
     fn exchange(&self, payload: &mut Object) -> Result<Object, Failed> {
         self.check_broker(payload)?;
+        #[cfg(target_os = "linux")]
+        if self.name == "lock" && devtools_handoff::other_account(self.broker_uid()) {
+            return Ok(super::restart::lock(self.broker, payload)?);
+        }
+        let handoff = self.browser_connection(payload)?;
         let mut mark_sent = || self.sent.set(true);
-        let mut call = Call { before_send: Some(&mut mark_sent), ..Default::default() };
+        let mut call = Call { before_send: Some(&mut mark_sent), handoff, ..Default::default() };
         if self.fills() {
             // The checks before do not use up the short time to start.
             payload.insert("start_deadline".into(), (clock::monotonic() + FILL_START).into());
@@ -392,6 +398,29 @@ impl Command<'_> {
                 self.capabilities()?.is_true("android_devices_configured").then_some(ANDROID_REPLY);
         }
         Ok(self.broker.call(payload.clone(), call)?)
+    }
+
+    fn broker_uid(&self) -> Option<u32> {
+        // A UID outside the system's range matches no account.
+        self.args.int("broker_uid").map(|uid| uid.try_into().unwrap_or(u32::MAX))
+    }
+
+    /// The connection to Chrome that a browser pin passes to a broker in its own account.
+    fn browser_connection(&self, payload: &mut Object) -> Result<Option<TcpStream>, Failed> {
+        let uid = self.broker_uid();
+        if !devtools_handoff::ACTIONS.contains(&self.name) || !devtools_handoff::other_account(uid) {
+            return Ok(None);
+        }
+        let broker = self.capabilities()?;
+        let route = match self.name {
+            "capture-page-shape" => "cdp",
+            "pin-password-target" if self.args.word("mode") == "read" => self.read_route(broker),
+            _ => self.pin_route(broker),
+        };
+        match devtools_handoff::client_handoff(uid, broker, payload, route) {
+            Ok(connection) => Ok(connection),
+            Err(error) => Ok(refuse(error.to_string())?),
+        }
     }
 
     fn check_broker(&self, payload: &mut Object) -> Result<(), Failed> {
@@ -550,10 +579,8 @@ impl Command<'_> {
         };
         let Some(slot) = slot else { return Ok(()) };
         if self.name == "pin-target" {
-            if own_account(broker) {
-                refuse(
-                    "autofill not started: window pins are not available with a broker in its own account",
-                )?;
+            if devtools_handoff::own_account(broker) {
+                refuse(devtools_handoff::WINDOW_REFUSAL)?;
             }
             if broker.number("target_slot_protocol") != Some(1) {
                 refuse(
@@ -629,7 +656,7 @@ impl Command<'_> {
 
     /// Windows: the broker cannot deliver a password to a page, a device or a native field.
     fn lacks_password_browser(&self, broker: &Object) -> bool {
-        let refuses_cdp = broker.is_true("broker_own_account") && !is_integer(broker, "cdp_handoff_protocol");
+        let refuses_cdp = devtools_handoff::broker_refuses_cdp(broker);
         let android = self.name == "fill-generated"
             && broker.is_true("android_generated_password")
             && broker.is_true("android_devices_configured");
@@ -1210,15 +1237,6 @@ fn add_all(payload: &mut Object, fields: Value) {
     payload.extend(object(fields));
 }
 
-pub fn is_integer(broker: &Object, name: &str) -> bool {
-    broker.get(name).is_some_and(|value| value.is_i64() || value.is_u64())
-}
-
-/// The broker runs in its own account. Only such a broker names one of these.
-pub fn own_account(broker: &Object) -> bool {
-    is_integer(broker, "cdp_handoff_protocol") || broker.is_true("broker_own_account")
-}
-
 fn reads_in_extension(broker: &Object) -> bool {
     broker.number("extension_capture_protocol") == Some(1)
         && broker.string("extension_capture_delivery") == Some(capture::EXTENSION_DELIVERY)
@@ -1288,4 +1306,78 @@ fn is_frame_list(response: &Object) -> bool {
         && response.string("frame_policy") == Some(password_frames::POLICY)
         && response["truncated"].is_boolean()
         && response.items("frames").is_some_and(|frames| frames.len() <= 64 && frames.iter().all(is_frame))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::browser_password::fake::{DevTools, PATH, TOP};
+    use crate::testing::private_folder;
+    use std::cell::RefCell;
+    use std::path::Path;
+
+    /// A broker that gives its status and refuses every other request.
+    struct Scripted {
+        status: Object,
+        requests: RefCell<Vec<(Object, Option<u16>)>>,
+    }
+
+    impl Requests for Scripted {
+        fn call(&self, payload: Object, call: Call<'_>) -> Result<Object, RequestError> {
+            if payload["action"] == "ping" {
+                return Ok(self.status.clone());
+            }
+            let port = call.handoff.map(|socket| socket.peer_addr().unwrap().port());
+            self.requests.borrow_mut().push((payload, port));
+            Ok(object(json!({"ok": false, "error": devtools_handoff::MISSING})))
+        }
+    }
+
+    fn sent(uid: u32, status: Value, words: &[&str]) -> Vec<(Object, Option<u16>)> {
+        let uid = uid.to_string();
+        let line = ["--broker-uid", &uid].into_iter().chain(words.iter().copied());
+        let args = crate::cli::commands::parser().parse(line.map(Into::into)).unwrap();
+        let broker = Scripted { status: object(status), requests: RefCell::default() };
+        let _ = run(&args, &broker);
+        broker.requests.into_inner()
+    }
+
+    fn status(profile: &Path) -> Value {
+        let profile = profile.to_str().unwrap();
+        json!({"ok": true, "password_frame_protocol": 1, "password_frame_policy": password_frames::POLICY,
+               "default_fill_route": "cdp", "cdp_handoff_protocol": 1,
+               "cdp_handoff_profiles": {"list-password-frames": profile}})
+    }
+
+    #[test]
+    fn a_broker_in_another_account_gets_a_browser_connection() {
+        let (_keep, profile) = private_folder();
+        let chrome = DevTools::new(|mut connection| {
+            let _ = std::io::copy(&mut connection, &mut std::io::sink());
+        });
+        chrome.publish(&profile);
+        let own = crate::runtime::own_uid();
+        let words = ["list-password-frames", "--top-url", TOP];
+        let plain = json!({"action": "list-password-frames", "password_protocol": 1, "frame_protocol": 1,
+                           "top_url": TOP});
+        let found = sent(own + 1000, status(&profile), &words);
+        let mut expected = plain.clone();
+        expected.as_object_mut().unwrap().extend(object(json!({"route": "cdp", "devtools_path": PATH})));
+        assert_eq!(found, [(object(expected), Some(chrome.port))]);
+        // A broker of this user connects to the browser itself.
+        assert_eq!(sent(own, status(&profile), &words), [(object(plain), None)]);
+        // Without a safe profile, nothing goes out.
+        assert_eq!(sent(own + 1000, status(&profile.join("missing")), &words), []);
+        assert_eq!(*chrome.accepted.lock(), 1);
+    }
+
+    #[test]
+    fn a_lock_goes_to_a_broker_in_another_account() {
+        let found = sent(crate::runtime::own_uid() + 1000, json!({"ok": true}), &["lock"]);
+        assert_eq!(found, [(object(json!({"action": "lock"})), None)]);
+    }
+}
+
+pub fn is_integer(broker: &Object, name: &str) -> bool {
+    broker.get(name).is_some_and(|value| value.is_i64() || value.is_u64())
 }

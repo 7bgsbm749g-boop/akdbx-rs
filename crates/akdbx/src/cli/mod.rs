@@ -16,6 +16,8 @@ mod passkey;
 mod receipt;
 pub mod relay;
 pub mod request;
+#[cfg(target_os = "linux")]
+mod restart;
 mod secret;
 mod write;
 

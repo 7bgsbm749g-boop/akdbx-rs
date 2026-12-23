@@ -4,9 +4,11 @@
 //! enabled plain input with any autocomplete value. The browser extension has the same script, so both routes
 //! apply the same rules.
 
-use crate::card_processor::PIN_SCRIPT;
+use crate::browser_card::{BrowserFields, FieldKind, PinRequest};
+use crate::card_processor::{CheckoutKind, PIN_SCRIPT};
 use crate::field_rules::replace_once;
-use crate::json::{Object, json};
+use crate::json::{Object, Value, json};
+use crate::native_fields;
 use std::sync::LazyLock;
 
 pub const DELIVERY: &str = "cdp-code-element-v1";
@@ -59,3 +61,26 @@ pub fn capabilities(configured: bool, native: bool) -> Object {
         ("code_delivery".to_owned(), json!(DELIVERY)),
     ])
 }
+
+/// A verification code, or the webhook address of a message source.
+#[derive(Debug)]
+pub struct CodeFields;
+
+impl FieldKind for CodeFields {
+    const KIND: CheckoutKind = CheckoutKind::Code;
+    const DELIVERY: &'static str = DELIVERY;
+
+    fn takes(field: &str) -> bool {
+        FIELDS.contains(&field)
+    }
+
+    fn script(_request: &PinRequest) -> (&'static str, Vec<Value>) {
+        (&CODE_PIN_SCRIPT, PIN_EXTRA.map(Value::from).to_vec())
+    }
+
+    fn capabilities(configured: bool) -> Object {
+        capabilities(configured, native_fields::supported())
+    }
+}
+
+pub type BrowserCodes = BrowserFields<CodeFields>;
