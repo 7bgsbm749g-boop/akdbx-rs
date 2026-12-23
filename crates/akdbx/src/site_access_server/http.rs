@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use icu_properties::props::GeneralCategory;
 
-use super::headers::{Headers, LONGEST_LINE, MOST_HEADERS, Problem, latin1, read_line};
+use super::headers::{Headers, LONGEST_LINE, MOST_HEADERS, Problem, latin1, read_line, whole_number};
 use super::limits::Kind;
 use super::{App, Fault, MAX_BODY, RateLimiter, Store, ZERO, refused};
 use crate::VERSION;
@@ -17,7 +17,7 @@ use crate::clock::Clock;
 use crate::json::{self, Value, json};
 use crate::site_access as schema;
 use crate::site_url::UrlParts;
-use crate::text::{category, is_space, strip, words};
+use crate::text::{category, strip, words};
 
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:8775";
 
@@ -216,24 +216,6 @@ impl Request {
 
 fn is_timeout(error: &io::Error) -> bool {
     matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
-}
-
-/// A whole number with an optional sign, and single underscores between digits. A number that does not fit is
-/// the largest or smallest one.
-fn whole_number(text: &str) -> Option<i64> {
-    let text = text.trim_matches(is_space);
-    let (negative, digits) = match text.strip_prefix(['-', '+']) {
-        Some(digits) => (text.starts_with('-'), digits),
-        None => (false, text),
-    };
-    let groups =
-        digits.split('_').all(|group| !group.is_empty() && group.bytes().all(|b| b.is_ascii_digit()));
-    // Longer numbers are not converted.
-    if !groups || digits.len() > 4300 {
-        return None;
-    }
-    let number = digits.replace('_', "").parse().unwrap_or(i64::MAX);
-    Some(if negative { -number } else { number })
 }
 
 /// The JSON of a body, where no object has two `action` keys: a decoder drops one of them.

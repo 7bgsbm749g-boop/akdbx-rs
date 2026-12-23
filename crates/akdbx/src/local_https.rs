@@ -3,9 +3,11 @@
 //! The broker ends TLS itself on 127.0.0.1. The page checks `Host` and `Origin` against one configured origin
 //! and trusts no identity header of a proxy.
 
-use crate::relay::{Event, is_bare_origin, is_dns_name};
+use crate::relay::{is_bare_origin, is_dns_name};
 use crate::site_url::{UrlParts, is_ip};
-use parking_lot::{Condvar, Mutex};
+pub use crate::web::{Connection, ConnectionHandler, MAX_CONNECTIONS, REQUEST_IO_TIMEOUT};
+use crate::web::{Deadline, Gate};
+use parking_lot::Mutex;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
@@ -14,20 +16,11 @@ use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use x509_parser::prelude::{FromDer, X509Certificate};
 use zeroize::Zeroizing;
 
-/// Connections that are served at one time. As many more wait in the system's queue.
-pub const MAX_CONNECTIONS: usize = 8;
-/// The longest wait of one read or write.
-pub const REQUEST_IO_TIMEOUT: Duration = Duration::from_secs(5);
-/// The life of a connection, unless its handler extends it. A peer that sends one byte before each read timeout
-/// cannot hold a connection longer.
-pub const CONNECTION_TIMEOUT: Duration = Duration::from_secs(15);
-const IDLE_INTERVAL: Duration = Duration::from_millis(500);
 const LOWEST_PORT: i64 = 1024;
 
 /// The private page cannot be served.
@@ -37,6 +30,9 @@ pub enum LocalPageError {
     Invalid(&'static str),
     /// A certificate file was refused, or the port is not free.
     Io(io::Error),
+    /// The socket for captured setups cannot be served.
+    #[cfg(unix)]
+    Runtime(crate::runtime::RuntimeError),
 }
 
 impl fmt::Display for LocalPageError {
@@ -44,6 +40,8 @@ impl fmt::Display for LocalPageError {
         match self {
             LocalPageError::Invalid(message) => f.write_str(message),
             LocalPageError::Io(error) => error.fmt(f),
+            #[cfg(unix)]
+            LocalPageError::Runtime(error) => error.fmt(f),
         }
     }
 }
@@ -173,77 +171,34 @@ impl TlsContext {
     }
 }
 
-/// The end of one connection's life. Its handler can only move it later.
-#[derive(Debug)]
-struct Deadline {
-    /// `None` after the connection ended.
-    end: Mutex<Option<Instant>>,
-    ended: Condvar,
-}
-
-impl Deadline {
-    fn finish(&self) {
-        *self.end.lock() = None;
-        self.ended.notify_all();
-    }
-
-    /// Wait until the end. False when the connection ended earlier.
-    fn passed(&self) -> bool {
-        let mut end = self.end.lock();
-        while let Some(until) = *end {
-            if Instant::now() >= until {
-                *end = None;
-                return true;
-            }
-            self.ended.wait_until(&mut end, until);
-        }
-        false
-    }
-
-    fn extend(&self, time: Duration) {
-        if let Some(end) = &mut *self.end.lock() {
-            let now = Instant::now();
-            if now < *end {
-                *end = (*end).max(now + time);
-            }
-        }
-    }
-
-    fn expired(&self) -> bool {
-        self.end.lock().is_none_or(|end| Instant::now() >= end)
-    }
-}
-
 /// One connection to the page, after its TLS handshake.
-pub struct Connection {
+struct TlsConnection {
     stream: StreamOwned<ServerConnection, TcpStream>,
     context: Arc<TlsContext>,
     deadline: Arc<Deadline>,
 }
 
-impl Connection {
-    /// The public key (DER) of the certificate that this connection uses.
-    pub fn public_key(&self) -> &[u8] {
-        &self.context.public_key
-    }
-
-    /// Give the handler at least this much more time. An expired connection stays expired.
-    pub fn extend(&self, time: Duration) {
+impl Connection for TlsConnection {
+    fn extend(&self, time: Duration) {
         self.deadline.extend(time);
     }
 
-    pub fn expired(&self) -> bool {
+    fn expired(&self) -> bool {
         self.deadline.expired()
+    }
+
+    fn public_key(&self) -> Option<&[u8]> {
+        Some(&self.context.public_key)
     }
 }
 
-impl Read for Connection {
+impl Read for TlsConnection {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         self.stream.read(buffer)
     }
 }
 
-impl Write for Connection {
+impl Write for TlsConnection {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         self.stream.write(data)
     }
@@ -253,50 +208,9 @@ impl Write for Connection {
     }
 }
 
-/// Serves the pages on the connections of a [`LoopbackHttpsServer`].
-pub trait ConnectionHandler: Send + Sync + 'static {
-    /// Serve one connection. It closes after the call. Each connection has its own thread.
-    fn handle(&self, connection: &mut Connection);
-
-    /// Called every half second, to discard what has expired also when no request arrives.
-    fn idle(&self) {}
-}
-
-/// Reserved before a connection is accepted, so that no more than [`MAX_CONNECTIONS`] are open.
-struct Slot(Arc<Shared>);
-
-impl Drop for Slot {
-    fn drop(&mut self) {
-        *self.0.active.lock() -= 1;
-        self.0.freed.notify_one();
-    }
-}
-
 struct Shared {
     context: Mutex<Arc<TlsContext>>,
-    active: Mutex<usize>,
-    freed: Condvar,
-    stopped: AtomicBool,
-    stop: Event,
-}
-
-impl Shared {
-    fn stopped(&self) -> bool {
-        self.stopped.load(Ordering::SeqCst)
-    }
-
-    /// `None` after the stop.
-    fn slot(self: &Arc<Self>) -> Option<Slot> {
-        let mut active = self.active.lock();
-        while *active >= MAX_CONNECTIONS && !self.stopped() {
-            self.freed.wait(&mut active);
-        }
-        if self.stopped() {
-            return None;
-        }
-        *active += 1;
-        Some(Slot(self.clone()))
-    }
+    gate: Arc<Gate>,
 }
 
 /// Serves the private pages with TLS on 127.0.0.1. It stops when it is dropped.
@@ -324,13 +238,7 @@ impl LoopbackHttpsServer {
             address: listener.local_addr()?,
             listener: Some(listener),
             accepting: None,
-            shared: Arc::new(Shared {
-                context: Mutex::new(Arc::new(context)),
-                active: Mutex::new(0),
-                freed: Condvar::new(),
-                stopped: AtomicBool::new(false),
-                stop: Event::default(),
-            }),
+            shared: Arc::new(Shared { context: Mutex::new(Arc::new(context)), gate: Arc::default() }),
             on_shutdown: None,
         })
     }
@@ -353,13 +261,7 @@ impl LoopbackHttpsServer {
                 .name("akdbx-web-unlock".to_owned())
                 .spawn(move || accept_connections(&listener, &shared, &handler))?,
         );
-        let shared = self.shared.clone();
-        thread::Builder::new().name("akdbx-web-idle".to_owned()).spawn(move || {
-            while !shared.stop.wait(IDLE_INTERVAL) {
-                idle.idle();
-            }
-        })?;
-        Ok(())
+        self.shared.gate.run_idle(idle)
     }
 
     /// Serve a renewed certificate without a restart.
@@ -381,13 +283,7 @@ impl LoopbackHttpsServer {
 
     /// Accept no more connections and free the port. The open ones finish on their own threads.
     pub fn shutdown(&mut self) {
-        {
-            // The lock keeps the change from falling between a check and the wait of `Shared::slot`.
-            let _active = self.shared.active.lock();
-            self.shared.stopped.store(true, Ordering::SeqCst);
-            self.shared.freed.notify_all();
-        }
-        self.shared.stop.set();
+        self.shared.gate.stop();
         self.listener = None;
         if let Some(thread) = self.accepting.take() {
             // A connection of its own wakes a thread that waits for one.
@@ -407,21 +303,18 @@ impl Drop for LoopbackHttpsServer {
 }
 
 fn accept_connections(listener: &TcpListener, shared: &Arc<Shared>, handler: &Arc<dyn ConnectionHandler>) {
-    while let Some(slot) = shared.slot() {
+    while let Some(slot) = shared.gate.slot() {
         let tcp = match listener.accept() {
-            _ if shared.stopped() => break,
+            _ if shared.gate.stopped() => break,
             Ok((tcp, _)) => tcp,
             Err(_) => {
-                // Without free file descriptors the next call fails at once too.
                 drop(slot);
-                shared.stop.wait(Duration::from_millis(50));
+                shared.gate.pause();
                 continue;
             }
         };
         let (context, handler) = (shared.context.lock().clone(), handler.clone());
-        // Without a thread the connection and its slot are dropped.
-        let _ = thread::Builder::new().name("akdbx-web-request".to_owned()).spawn(move || {
-            let _slot = slot;
+        Gate::serve(slot, move || {
             // An abandoned or expired connection is normal, and an error could hold data of an untrusted peer.
             let _ = serve(tcp, context, &*handler);
         });
@@ -430,25 +323,18 @@ fn accept_connections(listener: &TcpListener, shared: &Arc<Shared>, handler: &Ar
 
 /// The handshake runs here and not in the accepting thread, so a slow peer holds up only its own slot.
 fn serve(tcp: TcpStream, context: Arc<TlsContext>, handler: &dyn ConnectionHandler) -> io::Result<()> {
-    /// Ends the watch and the connection, also after a panic.
-    struct End(Arc<Deadline>, TcpStream);
+    /// Ends the connection, also after a panic.
+    struct End(TcpStream);
     impl Drop for End {
         fn drop(&mut self) {
-            self.0.finish();
-            let _ = self.1.shutdown(Shutdown::Write);
+            let _ = self.0.shutdown(Shutdown::Write);
         }
     }
 
-    let deadline = Arc::new(Deadline {
-        end: Mutex::new(Some(Instant::now() + CONNECTION_TIMEOUT)),
-        ended: Condvar::new(),
-    });
-    let _end = End(deadline.clone(), tcp.try_clone()?);
-    let (watched, socket) = (deadline.clone(), tcp.try_clone()?);
-    thread::Builder::new().name("akdbx-web-deadline".to_owned()).spawn(move || {
-        if watched.passed() {
-            let _ = socket.shutdown(Shutdown::Both);
-        }
+    let _end = End(tcp.try_clone()?);
+    let socket = tcp.try_clone()?;
+    let watched = Deadline::watch(move || {
+        let _ = socket.shutdown(Shutdown::Both);
     })?;
     tcp.set_read_timeout(Some(REQUEST_IO_TIMEOUT))?;
     tcp.set_write_timeout(Some(REQUEST_IO_TIMEOUT))?;
@@ -457,7 +343,7 @@ fn serve(tcp: TcpStream, context: Arc<TlsContext>, handler: &dyn ConnectionHandl
     while stream.conn.is_handshaking() {
         stream.conn.complete_io(&mut stream.sock)?;
     }
-    let mut connection = Connection { stream, context, deadline };
+    let mut connection = TlsConnection { stream, context, deadline: watched.0.clone() };
     handler.handle(&mut connection);
     connection.stream.conn.send_close_notify();
     connection.stream.flush()
@@ -488,7 +374,8 @@ mod tests {
     use rustls::ClientConnection;
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Instant;
     use tempfile::TempDir;
 
     #[test]
@@ -589,7 +476,7 @@ mod tests {
     }
 
     impl ConnectionHandler for Echo {
-        fn handle(&self, connection: &mut Connection) {
+        fn handle(&self, connection: &mut dyn Connection) {
             self.waiting.fetch_add(1, Ordering::SeqCst);
             let mut byte = [0];
             if connection.read_exact(&mut byte).is_ok() {
@@ -697,29 +584,5 @@ mod tests {
         let start = Instant::now();
         server.shutdown();
         assert!(start.elapsed() < Duration::from_secs(2));
-    }
-
-    #[test]
-    fn a_deadline_only_moves_later_and_never_comes_back() {
-        let deadline = Arc::new(Deadline {
-            end: Mutex::new(Some(Instant::now() + Duration::from_millis(100))),
-            ended: Condvar::new(),
-        });
-        let start = Instant::now();
-        let watch = {
-            let deadline = deadline.clone();
-            thread::spawn(move || (deadline.passed(), start.elapsed()))
-        };
-        deadline.extend(Duration::from_millis(1));
-        deadline.extend(Duration::from_millis(300));
-        assert!(!deadline.expired());
-        let (passed, waited) = watch.join().unwrap();
-        assert!(passed && waited >= Duration::from_millis(300), "{waited:?}");
-        deadline.extend(Duration::from_secs(60));
-        assert!(deadline.expired());
-        let finished =
-            Deadline { end: Mutex::new(Some(start + Duration::from_secs(60))), ended: Condvar::new() };
-        finished.finish();
-        assert!(!finished.passed() && finished.expired());
     }
 }

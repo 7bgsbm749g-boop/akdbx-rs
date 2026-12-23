@@ -9,11 +9,13 @@
 use super::Broker;
 use super::dispatch::UNLOCK_LINK_MAX_FAILURES as MAX_FAILURES;
 use crate::clock::Clock;
+use crate::fill_approvals::{APPROVE_ROUTE, APPROVER_ROUTE, SETUP_ROUTE};
 use crate::notifications::UnlockNotifications;
 use crate::page_results::PageResults;
 use crate::quick_unlock::{QuickUnlock, vault_id};
 use crate::random;
 use crate::site_url::UrlParts;
+use crate::writes::Kind;
 use parking_lot::{Mutex, MutexGuard};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -22,6 +24,22 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use subtle::ConstantTimeEq;
 
 const TOKEN_BYTES: usize = 32;
+/// The longest token that a page is asked about.
+const LONGEST_TOKEN: usize = 128;
+
+/// The kind of write whose token a save or approval page carries.
+fn write_kind(path: &str) -> Option<Kind> {
+    Some(match path {
+        "/write" => Kind::Password,
+        "/totp" | "/totp/import" => Kind::Totp,
+        "/card" => Kind::Card,
+        "/identity" => Kind::Identity,
+        "/url" => Kind::Url,
+        "/processor" => Kind::Processor,
+        "/app" => Kind::App,
+        _ => return None,
+    })
+}
 
 /// The state of an attempt or of a request with its token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,6 +173,23 @@ impl UnlockLink {
         same_text(token, &self.token.lock().token)
     }
 
+    /// Whether the broker made this token for this page and it still works.
+    ///
+    /// Only a request with such a token keeps its reply, so requests with invented tokens cannot push real replies
+    /// out of their store. This waits for no lock that slow work holds. Pages of other components have their own
+    /// check.
+    pub fn issued(&self, broker: &Broker, path: &str, token: &str) -> bool {
+        if token.is_empty() || token.chars().count() > LONGEST_TOKEN {
+            return false;
+        }
+        match path {
+            "/" => self.token_matches(token),
+            "/quick-unlock" => self.quick.issued(token),
+            APPROVER_ROUTE | SETUP_ROUTE | APPROVE_ROUTE => broker.fill_approvals.issued(path, token),
+            _ => write_kind(path).is_some_and(|kind| broker.writes.issued(token, kind)),
+        }
+    }
+
     /// Check the token of a request, the block and the lock state together. A caller builds its answer from the
     /// token that it got, so an old token never learns of a new one.
     pub fn request_status(&self, broker: &Broker, token: &str) -> LinkStatus {
@@ -191,12 +226,13 @@ impl UnlockLink {
     /// Check an attempt again when its turn comes. One that is not ready is over.
     pub fn attempt_status(&self, broker: &Broker, attempt: Attempt, token: &str) -> LinkStatus {
         let mut state = self.token.lock();
-        let status = if self.is_blocked() {
+        // An unlock before this one replaced the token, and the page of this attempt still gets its result.
+        let status = if !broker.locked() {
+            LinkStatus::Unlocked
+        } else if self.is_blocked() {
             LinkStatus::Blocked
         } else if !state.pending.contains(&attempt) || !same_text(token, &state.token) {
             LinkStatus::Invalid
-        } else if !broker.locked() {
-            LinkStatus::Unlocked
         } else {
             return LinkStatus::Ready;
         };

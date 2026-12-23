@@ -13,7 +13,7 @@ use akdbx::relay::{
 };
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject;
-use std::io::{BufRead, BufReader, Read, Write, stdin};
+use std::io::{BufRead, BufReader, Read, stdin};
 use std::net::TcpListener;
 use std::path::Path;
 use std::sync::Arc;
@@ -95,7 +95,7 @@ fn answer(call: &[Value]) -> Value {
 struct Repeat;
 
 impl ConnectionHandler for Repeat {
-    fn handle(&self, connection: &mut Connection) {
+    fn handle(&self, connection: &mut dyn Connection) {
         let mut reader = BufReader::new(connection);
         let (mut first, mut length) = (String::new(), 0);
         let _ = reader.read_line(&mut first);

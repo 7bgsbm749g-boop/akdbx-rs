@@ -208,6 +208,11 @@ impl Write {
         self.password.is_some()
     }
 
+    /// The new authenticator key takes the place of a saved one.
+    pub fn replaces_totp(&self) -> bool {
+        self.replace
+    }
+
     fn clear_secrets(&mut self) {
         self.password = None;
         self.fill_refs.clear();
@@ -341,7 +346,7 @@ impl Writes {
     }
 
     /// Remove the writes whose time is over, and tell the pages' subscriptions.
-    fn prune(&self, broker: &Broker) {
+    pub fn prune(&self, broker: &Broker) {
         let now = broker.clock.now();
         let mut ended = Vec::new();
         self.store.lock().operations.retain(|_, write| {
