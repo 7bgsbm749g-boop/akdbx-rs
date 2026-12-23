@@ -33,7 +33,7 @@ There is no free-text field, so a record cannot carry personal data or an
 instruction to an agent. The site is the one value a contributor spells: it
 must have a known public suffix and a first label of at most 32 characters
 and 3 hyphens. A new message, vendor or launch flag needs a new code
-in `site_access.py` (and a server update); until then agents use `other`.
+in `crates/akdbx/src/site_access` (and a server update); until then agents use `other`.
 
 Setups group by their environment (every group except `behaviour`) and
 their sign-in route: `setup_id` is the first 16 hex characters of the
@@ -145,10 +145,10 @@ public answers never include the key or its hash, only counts of installs.
 ## Run a server
 
 ```sh
-python -m akdbx.site_access_server --db /var/lib/akdbx-data/site-access.sqlite3 --listen 127.0.0.1:8775
+akdbx site-access-server --db /var/lib/akdbx-data/site-access.sqlite3 --listen 127.0.0.1:8775
 ```
 
-It needs only akdbx's own dependencies. Put it behind a TLS proxy that sets
+The server is part of the `akdbx` program. Put it behind a TLS proxy that sets
 `X-Forwarded-For` to the client address (the rate limits use the first value).
 Back up the SQLite file with `sqlite3 FILE ".backup OUT"`; the server key that
 hashes install keys is in its `meta` table. Clients use another server with

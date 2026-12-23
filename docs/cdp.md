@@ -5,9 +5,8 @@ CDP works on Linux with X11 or Wayland, on Windows (0.17.0+) and on macOS (0.50.
 [macOS Chromium CDP](macos.md#chromium-cdp). On Linux only numeric window pins need an X11 or XWayland target, X-Resource 1.2 local PID support and EWMH active-window metadata. Set `AKDBX_UNLOCK_ORIGIN` in your private local environment to the private page's HTTPS origin before starting the broker or using the CLI, and create its certificate as [Private HTTPS pages](private-pages.md) describes. `https://localhost:9443` is the default:
 
 ```bash
-python3 -m venv .venv
-.venv/bin/pip install -e .
-.venv/bin/akdbx --unlock-origin "$AKDBX_UNLOCK_ORIGIN" \
+npm install -g akdbx   # or another way from the quick start
+akdbx --unlock-origin "$AKDBX_UNLOCK_ORIGIN" \
   serve /absolute/path/to/passwords.kdbx \
   --tls-cert ~/.config/akdbx/tls/localhost.pem --tls-key ~/.config/akdbx/tls/localhost-key.pem \
   --password-browser-profile /absolute/path/to/chrome-user-data
@@ -16,10 +15,10 @@ python3 -m venv .venv
 Keep the broker process running. Open its private unlock page (on this computer for a loopback origin, or from a tailnet device for a Tailscale origin) and enter the master password there. The broker needs no terminal input and can run in a persistent agent PTY that the user cannot access. After unlocking, use another shell—or an agent—to search, focus the destination, and explicitly fill:
 
 ```bash
-.venv/bin/akdbx search github.com
-.venv/bin/akdbx pin-password-target --page-id PAGE_ID --frame-id MAIN_FRAME_ID \
+akdbx search github.com
+akdbx pin-password-target --page-id PAGE_ID --frame-id MAIN_FRAME_ID \
   --top-url VERIFIED_EXACT_HTTPS_URL --selector '#password' --mode password
-.venv/bin/akdbx fill HANDLE_FROM_SEARCH --mode password --target TARGET_FROM_PIN
+akdbx fill HANDLE_FROM_SEARCH --mode password --target TARGET_FROM_PIN
 ```
 
 Before enabling remote debugging, verify that only trusted clients can reach the browser’s loopback TCP port. Use an isolated host or VM if other local users can access that port. Then choose the private Chrome user data directory shown above (or set `AKDBX_PASSWORD_BROWSER_PROFILE`). Configure that browser's startup with `--user-data-dir=/absolute/path/to/chrome-user-data --remote-debugging-port=0` so Chrome writes its selected port and browser endpoint to `DevToolsActivePort`. [Chrome 136 and later require a non-default user data directory](https://developer.chrome.com/blog/remote-debugging-port); explicitly naming Chrome's default directory with `--user-data-dir` does not enable remote debugging there. This concerns the user-data root, not a profile name such as `Default`. A fixed debugging port does not provide `DevToolsActivePort` for this transport. The broker does not start or change Chrome. The profile must be owned, mode 0700, without symlink components; launch Chrome with `umask 077` so `DevToolsActivePort` is not writable by other users. On Linux and macOS the kernel must identify the broker UID on the reciprocal established connection (a broker in its own account checks the UID of the user that it serves; see [Broker in its own account](security.md#broker-in-its-own-account-linux-0730)). macOS also refuses extended allow ACLs on profile paths and the port file. On Windows the owner PID must belong to the same user, desktop session and integrity level. These checks precede the WebSocket handshake. An unavailable or ambiguous ownership check refuses; redirects and reconnection are forbidden. No profile means password fills refuse. Treat CDP as a privileged local interface.
@@ -29,7 +28,7 @@ Before enabling remote debugging, verify that only trusted clients can reach the
 A host can run several agent desktops at the same time. Each desktop is a *slot* (`slot1`, `slot2`, …) with its own display and its own Chrome. Start the broker with a profile root instead of a single profile:
 
 ```bash
-.venv/bin/akdbx serve /absolute/path/to/passwords.kdbx --browser-profile-root /absolute/path/to/profiles
+akdbx serve /absolute/path/to/passwords.kdbx --browser-profile-root /absolute/path/to/profiles
 # or: AKDBX_BROWSER_PROFILE_ROOT=/absolute/path/to/profiles
 ```
 
@@ -40,7 +39,7 @@ With a root, every CDP pin names its slot: `pin-password-target`, `list-password
 A window pin of a slot's Chrome (`pin-target`, for username, TOTP and SMS code fills) needs `--browser-slot SLOT` too (0.35.3+, `target_slot_protocol: 1`), because that Chrome runs on the slot's own X display. Pass it explicitly; a window pin does not take `AGENT_DESKTOP_SLOT`, so a native app on the broker's display keeps a plain pin. The broker takes the slot Chrome's PID from its profile lock, finds the X display where that PID is a client, and sends that X server's cookie only to a Unix-socket peer of the same user. `--pid` must be that Chrome.
 
 ```bash
-.venv/bin/akdbx pin-password-target --browser-slot slot2 --page-id PAGE_ID --frame-id MAIN_FRAME_ID \
+akdbx pin-password-target --browser-slot slot2 --page-id PAGE_ID --frame-id MAIN_FRAME_ID \
   --top-url VERIFIED_EXACT_HTTPS_URL --selector '#password' --mode password
 ```
 

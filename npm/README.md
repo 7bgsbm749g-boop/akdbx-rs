@@ -11,10 +11,7 @@ publishes, for Linux, macOS and Windows.
 
 ## Install
 
-You need Node.js 18 or newer and Python 3.11 or newer with the `venv` module
-(on Debian and Ubuntu: `sudo apt install python3 python3-venv`). On Intel Macs,
-install the Xcode Command Line Tools, Rust and OpenSSL 3 before the first run.
-[macOS installation](https://github.com/7bgsbm749g-boop/akdbx/blob/main/docs/macos.md#install-and-run).
+You need Node.js 18 or newer, and nothing else.
 
 ```sh
 npm install -g akdbx
@@ -26,13 +23,22 @@ akdbx setup
 
 ## How the package works
 
-akdbx is a Python program. The package contains the release wheel and the
-SHA-256 that the release recorded for it. At the first run, the `akdbx`
-command makes a private Python virtual environment, checks the wheel against
-that SHA-256, and installs it with pip (pip downloads the Python dependencies
-from PyPI). Later runs start akdbx at once.
+akdbx is a built program. The package contains the release wheel of each
+platform, and the SHA-256 that the release recorded for it. A wheel is a ZIP
+archive. At the first run, the `akdbx` command checks the wheel for this
+computer against that SHA-256 and unpacks its programs and the agent skill into
+a private folder. It downloads nothing. Later runs start akdbx at once.
 
-The environment is in one fixed folder per user:
+| System | Processors |
+| --- | --- |
+| Linux with glibc 2.17 or newer | x86-64, arm64 |
+| macOS 11 or newer | Apple silicon, Intel |
+| Windows 10/11 | x86-64 |
+
+For another system, such as Linux with musl,
+[build akdbx from its source](https://docs.akdbx.org/development/).
+
+There is one fixed folder per user:
 
 | System | Folder |
 | --- | --- |
@@ -40,8 +46,7 @@ The environment is in one fixed folder per user:
 | macOS | `~/Library/Application Support/akdbx/npm` |
 | Windows | `%LOCALAPPDATA%\akdbx\npm` |
 
-Set `AKDBX_NPM_HOME` to an absolute path to use another folder, and
-`AKDBX_PYTHON` to choose the Python that makes the environment.
+Set `AKDBX_NPM_HOME` to an absolute path to use another folder.
 
 ## Update
 
@@ -50,10 +55,15 @@ npm install -g akdbx@latest
 akdbx --version
 ```
 
-The first run after an update installs the new wheel into the same
-environment. The broker service, browser extension launchers and agent skill
-link that `akdbx setup` made keep their paths. Restart a running broker to use
-the new version; a restart locks the vault until you unlock it again.
+The first run after an update puts the new programs in the same places. The
+broker service, browser extension launchers and agent skill link that
+`akdbx setup` made keep their paths. Restart a running broker to use the new
+version; a restart locks the vault until you unlock it again.
+
+Versions up to 0.102.6 installed more files into the same folder. They stay
+there, because a broker service of such a version still uses them. Run
+`akdbx setup` once to register the service with the new program. To go back to
+such a version, remove the folder first.
 
 ## Verify
 
@@ -62,7 +72,7 @@ provenance. Compare the wheel with the GitHub release:
 
 ```sh
 npm audit signatures
-gh attestation verify "$(npm root -g)/akdbx/python/akdbx-VERSION-py3-none-any.whl" --repo 7bgsbm749g-boop/akdbx
+gh attestation verify "$(npm root -g)/akdbx/wheels/akdbx-VERSION-py3-none-PLATFORM.whl" --repo 7bgsbm749g-boop/akdbx
 ```
 
 Source, documentation and issues:

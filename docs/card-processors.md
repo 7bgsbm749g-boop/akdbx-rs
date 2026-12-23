@@ -9,7 +9,7 @@ the agent verified, below frames of that page's origin (`card_frame_rule:
 
 | List | Where it lives | Who changes it |
 | --- | --- | --- |
-| Built-in | `src/akdbx/card_processors.json`, listed in `status` as `card_processor_origins` | A reviewed pull request, or a trusted user's signed submission |
+| Built-in | `crates/akdbx/assets/card_processors.json`, listed in `status` as `card_processor_origins` | A reviewed pull request, or a trusted user's signed submission |
 | The user's | One vault entry, "akdbx: approved payment processors" | Only the user, on a private page with vault credentials |
 
 An approval on the user's list covers the processor's whole site (0.98.0): the
@@ -74,7 +74,7 @@ for every akdbx user, or ask to remove one.
 
 1. Once: `akdbx processors key` makes a dedicated Ed25519 key in the vault
    ("akdbx: card processor submission key") and prints only its public key. A
-   maintainer adds it to `src/akdbx/card_processor_submitters` (OpenSSH
+   maintainer adds it to `crates/akdbx/assets/card_processor_submitters` (OpenSSH
    allowed signers, `namespaces="akdbx-card-processor"`) in a reviewed pull
    request. akdbx uses this key only inside a private approval: it is
    not a KeeAgent SSH key, so the SSH agent never offers it.

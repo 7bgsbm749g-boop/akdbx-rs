@@ -248,8 +248,8 @@ do not scan external admission receipts. Preserve the locator and snapshots;
 there is no downgrade/reset/prune command. Parent owns activation and native
 client acceptance; this prototype is **not native iPhone verified**.
 
-The runtime wheel does not install these skill documents. When using a wheel,
-advance the maintained source/skill checkout to the same tested commit through
+A wheel installs these skill documents beside its programs. When a deployment
+links the skill from a checkout, advance the maintained source/skill checkout to the same tested commit through
 the existing checkout workflow, preserving unrelated local work.
 
 0.7.1 keeps the 0.7.0 external locator, snapshot directory, operation IDs and

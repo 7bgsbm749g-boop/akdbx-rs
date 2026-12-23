@@ -21,8 +21,9 @@ secrets that a site shows once, and merging encrypted vaults.
 
 Source and issue tracker: [7bgsbm749g-boop/akdbx](https://github.com/7bgsbm749g-boop/akdbx).
 Releases are on [GitHub Releases](https://github.com/7bgsbm749g-boop/akdbx/releases):
-one wheel per version for Linux, macOS and Windows, with `SHA256SUMS` and a
-build-provenance attestation. Each release is also on
+one wheel for each platform (Linux and macOS on x86-64 and arm64, Windows on
+x86-64), with `SHA256SUMS` and a build-provenance attestation. A wheel holds
+the built programs, so akdbx needs no Python to run. Each release is also on
 [npm](https://www.npmjs.com/package/akdbx) (`npm install -g akdbx`). See
 [Releasing akdbx](releasing.md) to cut a release or upgrade a broker.
 

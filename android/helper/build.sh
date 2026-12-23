@@ -2,10 +2,10 @@
 # Build the akdbx Android helper dex from source.
 # Needs JDK 17 (javac) and Android build-tools 35.0.0 (d8) with platform 35.
 #   JAVA_HOME=/path/to/jdk ANDROID_SDK=/path/to/sdk android/helper/build.sh
-# The output is src/akdbx/android_assets/akdbx-android-helper.dex (or the file
-# named by AKDBX_HELPER_OUTPUT). After a change, set HELPER_SHA256 in
-# src/akdbx/android_route.py to the printed hash and run
-#   AKDBX_UPDATE_ANDROID_HELPER=1 python -m pytest -q tests/test_android_route.py -k helper
+# The output is crates/akdbx/assets/android_assets/akdbx-android-helper.dex (or
+# the file named by AKDBX_HELPER_OUTPUT). After a change, set HELPER_SHA256 in
+# crates/akdbx/src/android_route/adb.rs to the printed hash and run
+#   AKDBX_UPDATE_ANDROID_HELPER=1 node --test tests/test_repository.js
 # once to record the source hash.
 set -eu
 here="$(cd -- "$(dirname -- "$0")" && pwd)"
@@ -25,7 +25,7 @@ find "$work/classes" -name '*.class' | LC_ALL=C sort > "$work/classlist"
 # Fixed file times keep the build reproducible.
 find "$work/classes" -exec touch -h -d '2000-01-01T00:00:00Z' {} +
 PATH="$JAVA_HOME/bin:$PATH" "$d8" --release --min-api 30 --lib "$jar" --output "$work/dex" $(cat "$work/classlist")
-output="${AKDBX_HELPER_OUTPUT:-$repo/src/akdbx/android_assets/akdbx-android-helper.dex}"
+output="${AKDBX_HELPER_OUTPUT:-$repo/crates/akdbx/assets/android_assets/akdbx-android-helper.dex}"
 mkdir -p "$(dirname -- "$output")"
 cp "$work/dex/classes.dex" "$output"
 sha256sum "$output"

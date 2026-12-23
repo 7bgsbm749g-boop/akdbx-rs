@@ -1,8 +1,7 @@
 # Windows backend
 
-Use native 64-bit Python 3.11 or newer on Windows 10/11 with an interactive
-desktop. WSL does not supply the native Windows backend. Install the same project;
-`pywin32` is installed on Windows and `python-xlib` is installed only on Linux.
+Use the 64-bit Windows program on Windows 10/11 with an interactive desktop.
+WSL does not supply the native Windows backend.
 
 From 0.17.0 the Windows backend supports password, login and
 generated-password fills through the Chromium DOM route, the full password-write
@@ -81,8 +80,6 @@ Serve and the [browser native host for authenticator capture](#authenticator-cap
   [broker in its own account](#broker-in-its-own-account-0790). Run normally, without elevation. Secure desktop/UAC
   prompts and apps at a higher integrity level are not supported. Services
   without an interactive desktop cannot fill applications.
-- Windows CI exercises Adyen, Computop and Stripe processor frames with Edge CDP.
-  The extension suite includes a Stripe frame.
 - The managed Android emulator requires a Linux KVM host. Hyprland lock and
   agent-desktop slot window pins require a Linux desktop.
 - The extension route (0.32.0+, fill extension 0.4.0) holds child-frame
@@ -114,7 +111,7 @@ parts after it describe what it does, for a setup by hand.
   administrator**:
 
   ```powershell
-  akdbx isolate --python 'C:\Program Files\Python313\python.exe'
+  akdbx isolate
   ```
 
   It serves the user at the console (or `--user NAME`), with the vault and
@@ -122,7 +119,7 @@ parts after it describe what it does, for a setup by hand.
   `--keyfile`). It creates the local account `akdbx-USER` (a random password
   that it does not keep; hidden from the sign-in screen; **Log on as a
   service**), installs akdbx for it in
-  `%ProgramFiles%\akdbx\akdbx-USER\lib` from the release wheel (checked
+  `%ProgramFiles%\akdbx\akdbx-USER` from the release wheel (checked
   against the release's SHA256SUMS) or `--wheel`, stops and disables your
   logon task `akdbx-broker`, gives the account the vault in place (the access
   entries of the next parts), enables the account's relay registration
@@ -177,13 +174,9 @@ parts after it describe what it does, for a setup by hand.
   and the install stay. It changes access entries in your folder only through
   handles that follow no link and lead to the path that it means, so a
   program of your user cannot point a change at another file.
-  - The Python must be installed for all users in a folder that only
-    administrators can change (the python.org installer's "Install for all
-    users" puts it under Program Files); a Python of your user or of the
-    Microsoft Store is refused, because a program of your user could change
-    the code that the broker account runs. The default is the Python of the
-    `akdbx` that you run. The service runs `python -I -S`, with only the
-    install folder added, not the site-packages of that Python.
+  - The broker account runs only the program in that folder, which only
+    administrators can change. The option `--python` of earlier releases is
+    accepted and has no effect.
   - Only relay access: a Tailscale route and a loopback origin end at a
     loopback port, which a program of your user can take while the broker is
     stopped.
@@ -305,22 +298,21 @@ parts after it describe what it does, for a setup by hand.
   up to 25 seconds for the lock, but Windows can sleep after about 2 seconds;
   the lock on waking covers that). A service has no window, so no window hook
   of a program of your user can reach the broker account. As an
-  administrator, install Python for all users and akdbx in folders that only
-  administrators can change (a program of your user that could change them
-  would run its code as the broker account), and use that `python.exe`, not
-  the `python.exe` of a virtual environment (it starts a second process).
+  administrator, copy `akdbx.exe` into a folder that only administrators can
+  change (a program of your user that could change it would run its code as the
+  broker account).
   Give the broker account the **Log on as a service** right (the Services
   console gives it when you set the account on the **Log On** tab, or use
   Local Security Policy). Then create the service with the broker's command
-  line after `-m akdbx.windows_service`. Give absolute paths: a service starts
+  line after `akdbx.exe windows-service`. Give absolute paths: a service starts
   in `C:\Windows\System32`. The broker account must be able to open the
   vault, certificate and key; for example, in its own folder:
 
   ```powershell
-  $python = 'C:\Program Files\Python313\python.exe'
+  $akdbx = 'C:\Program Files\akdbx\akdbx.exe'
   $state = 'C:\Users\akdbx-broker\AppData\Local\akdbx'
   New-Service -Name akdbx-alice -StartupType Automatic -Credential .\akdbx-broker -BinaryPathName (
-    "`"$python`" -E -P -m akdbx.windows_service --socket \\.\pipe\akdbx-alice serve `"$state\vault.kdbx`" " +
+    "`"$akdbx`" windows-service --socket \\.\pipe\akdbx-alice serve `"$state\vault.kdbx`" " +
     "--tls-cert `"$state\cert.pem`" --tls-key `"$state\key.pem`" --client-sid S-1-5-21-...-1001")
   Start-Service akdbx-alice
   ```
@@ -439,11 +431,11 @@ the native app; an HWND cannot attest a tab, URL or DOM field. See
 
 ## Install and prepare private files
 
-From the checkout in PowerShell:
+In PowerShell, with Node.js 18 or newer (`npx akdbx` installs the program; see
+[Quick start](quick-start.md) for the other ways):
 
 ```powershell
-py -3.11 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e '.[test]'
+npm install --global akdbx
 
 $private = Join-Path $env:LOCALAPPDATA 'akdbx'
 New-Item -ItemType Directory -Path $private
@@ -451,7 +443,6 @@ $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 icacls $private /inheritance:r /grant:r "${account}:(OI)(CI)F" 'SYSTEM:(OI)(CI)F'
 ```
 
-A release wheel installs the same way; see [Releasing akdbx](releasing.md).
 Choose a new directory for this setup. Do not replace permissions on an existing
 shared directory. Put a **synthetic test KDBX** in this directory as
 `synthetic.kdbx`. The vault, optional key file, HTTPS key and HTTPS certificate
@@ -469,8 +460,8 @@ the capture host and the skill junction. It works the same way as on Linux;
 see [Quick start: akdbx setup](quick-start.md#quick-start-akdbx-setup).
 
 ```powershell
-.\.venv\Scripts\akdbx.exe setup
-.\.venv\Scripts\akdbx.exe setup --yes --json --vault "$private\synthetic.kdbx" --create-cert `
+akdbx setup
+akdbx setup --yes --json --vault "$private\synthetic.kdbx" --create-cert `
   --start-at-login --browser helium --link-skill
 ```
 
@@ -486,9 +477,8 @@ Windows differences:
 - **Start at login** writes `%LOCALAPPDATA%\akdbx\akdbx-broker.task.xml` and
   registers it with `schtasks /Create /TN akdbx-broker /XML FILE`: a logon
   trigger for your user only, an interactive token and the least privilege.
-  It runs `pythonw.exe -m akdbx.cli serve ... --no-print-unlock-link` from the
-  same environment, so no console window opens and no task output keeps the
-  link; `akdbx status` gives the unlock link. With the relay the task runs
+  It runs the installed `akdbx.exe serve ... --no-print-unlock-link`, so no
+  task output keeps the link; `akdbx status` gives the unlock link. With the relay the task runs
   `serve --relay`, which ignores an inherited `AKDBX_UNLOCK_ORIGIN`; setup
   warns when that variable names another origin. Setup starts the
   task with `schtasks /Run` only when no broker answers on your pipe, and never
@@ -541,7 +531,7 @@ operator selects at broker startup. No RPC or CLI request can select it.
 
    ```powershell
    $env:AKDBX_UNLOCK_ORIGIN = 'https://localhost:9443'
-   .\.venv\Scripts\akdbx.exe serve "$private\synthetic.kdbx" `
+   akdbx serve "$private\synthetic.kdbx" `
      --tls-cert "$private\localhost.pem" --tls-key "$private\localhost-key.pem" `
      --password-browser-profile $profile --card-browser-profile $profile
    ```
@@ -622,7 +612,7 @@ same steps; see [Private HTTPS pages](private-pages.md#unlock-from-another-devic
 
    ```powershell
    $env:AKDBX_UNLOCK_ORIGIN = 'https://node.tailnet.ts.net:9443'
-   .\.venv\Scripts\akdbx.exe serve "$private\synthetic.kdbx" --local-port 9444 `
+   akdbx serve "$private\synthetic.kdbx" --local-port 9444 `
      --tls-cert "$private\localhost.pem" --tls-key "$private\localhost-key.pem"
    ```
 
@@ -644,9 +634,9 @@ The choices and their order are the same as on Linux; see
 akdbx relay needs no certificate, port or proxy setup:
 
 ```powershell
-.\.venv\Scripts\akdbx.exe relay enable
-.\.venv\Scripts\akdbx.exe serve "$private\synthetic.kdbx"
-.\.venv\Scripts\akdbx.exe relay status
+akdbx relay enable
+akdbx serve "$private\synthetic.kdbx"
+akdbx relay status
 ```
 
 The relay folder is `%LOCALAPPDATA%\akdbx\relay`, next to the notification
@@ -662,7 +652,7 @@ describes. A paired extension at version 0.3.0 or later follows the new origin
 by itself; an older extension needs `akdbx extension build` again and a reload.
 
 To get a new relay name, stop the broker task, run
-`.\.venv\Scripts\akdbx.exe relay rotate`, then start the task again and unlock
+`akdbx relay rotate`, then start the task again and unlock
 the vault on the new origin. For a [broker in its own account](#broker-in-its-own-account-0790),
 run these steps as the broker account, and an administrator then writes the new
 origin into `unlock_origin` of the trust file. See
@@ -690,8 +680,8 @@ Build the extension, load it unpacked, then register the host for one browser
 with its extension ID and the broker's unlock origin:
 
 ```powershell
-.\.venv\Scripts\akdbx-browser-import.exe build-extension "$private\capture-extension"
-.\.venv\Scripts\akdbx-browser-import.exe install-host --browser chrome `
+akdbx-browser-import build-extension "$private\capture-extension"
+akdbx-browser-import install-host --browser chrome `
   --extension-id EXTENSION_ID --origin $env:AKDBX_UNLOCK_ORIGIN
 ```
 
@@ -747,7 +737,7 @@ profiles. For Firefox use the [Firefox build and loading steps](firefox.md).
    window with the same unlock origin:
 
    ```powershell
-   .\.venv\Scripts\akdbx.exe extension install --browser helium
+   akdbx extension install --browser helium
    ```
 
    This writes a launcher and a host manifest in
@@ -762,7 +752,7 @@ profiles. For Firefox use the [Firefox build and loading steps](firefox.md).
 3. Write the unpacked extension to the folder you load extensions from:
 
    ```powershell
-   .\.venv\Scripts\akdbx.exe extension build --output "$env:LOCALAPPDATA\HeliumExtensions\akdbx"
+   akdbx extension build --output "$env:LOCALAPPDATA\HeliumExtensions\akdbx"
    ```
 
    Run the same command again after an upgrade; it updates only a folder that
@@ -850,7 +840,7 @@ into the folder Helium loads, then reload again.
 
 To fill, click into a login, card or address field, then click the akdbx
 button, use **Fill with akdbx…** in the context menu, or press Alt+Shift+K, and
-choose an entry. `.\.venv\Scripts\akdbx.exe extension uninstall --browser helium`
+choose an entry. `akdbx extension uninstall --browser helium`
 removes the host registration, manifest and launcher; remove the extension in
 `chrome://extensions`.
 
@@ -864,18 +854,18 @@ In a second PowerShell window, with the same unlock origin:
 
 ```powershell
 $env:AKDBX_UNLOCK_ORIGIN = 'https://localhost:9443'
-.\.venv\Scripts\akdbx.exe status
-.\.venv\Scripts\akdbx.exe search example.test
+akdbx status
+akdbx search example.test
 ```
 
 Password, login and username fills to a web page use a DOM pin. Verify the site
 and field with the authorized browser tool, focus the field, then:
 
 ```powershell
-.\.venv\Scripts\akdbx.exe list-password-frames --top-url EXACT_HTTPS_URL
-.\.venv\Scripts\akdbx.exe pin-password-target --page-id PAGE_ID --frame-id MAIN_FRAME_ID `
+akdbx list-password-frames --top-url EXACT_HTTPS_URL
+akdbx pin-password-target --page-id PAGE_ID --frame-id MAIN_FRAME_ID `
   --top-url EXACT_HTTPS_URL --selector PASSWORD_SELECTOR --mode password
-.\.venv\Scripts\akdbx.exe fill SEARCH_HANDLE --mode password --target TARGET_PIN
+akdbx fill SEARCH_HANDLE --mode password --target TARGET_PIN
 ```
 
 `list-password-frames` returns `page_id` and `main_frame_id`, so no raw CDP call
@@ -891,8 +881,8 @@ browser profile.
 To use a window pin for a username or TOTP fill:
 
 ```powershell
-.\.venv\Scripts\akdbx.exe pin-target --pid VERIFIED_PID --window VERIFIED_TOP_LEVEL_HWND
-.\.venv\Scripts\akdbx.exe fill SEARCH_HANDLE --mode username --target TARGET_PIN
+akdbx pin-target --pid VERIFIED_PID --window VERIFIED_TOP_LEVEL_HWND
+akdbx fill SEARCH_HANDLE --mode username --target TARGET_PIN
 ```
 
 Focus the intended field before pinning. `--window` takes the independently
@@ -997,85 +987,44 @@ any use.
 
 ## Validation before production use
 
-Run the native automated checks on the prepared Windows machine. Use a fresh,
-short test path directly under `LOCALAPPDATA`. The broker checks permissions on
-every parent directory, and some Windows installations allow other accounts to
-modify the default `TEMP` directory. Pytest owns the directory passed to
-`--basetemp` and clears it before starting.
+From a checkout with Rust, Python 3.10 or newer and Chrome for Testing:
 
 ```powershell
-$testRoot = Join-Path $env:LOCALAPPDATA ('akdbx-test-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
-.\.venv\Scripts\python.exe -m pytest -q -rs tests/test_protocol.py tests/test_windows_target.py `
-  tests/test_windows_unlock.py tests/test_windows_native.py tests/test_windows_browser.py `
-  tests/test_windows_chromium.py tests/test_windows_merge.py --basetemp "$testRoot"
+cargo test
+cargo build --release
+$env:AKDBX_TEST_BROWSER = 'C:\path\to\chrome-win64\chrome.exe'
+python -m unittest discover -s tests/e2e
 ```
 
-`test_windows_chromium.py` starts Chrome or Edge headless with a new private
-profile. It does not take the foreground and does not read an existing profile.
-`test_windows_merge.py` exercises the built-in engine with synthetic vaults.
+`cargo test` checks the named pipe, the DACL rules, the file identity checks,
+the browser peer check, the encrypted saves, merge and admission. `tests/e2e`
+starts the built program with a synthetic vault and drives it through a headless
+browser with a new private profile. It does not take the foreground and does
+not read an existing profile. The broker checks the permissions of every parent
+directory, and some Windows installations allow other accounts to modify the
+default `TEMP` directory; set `TEMP` to a private folder under `LOCALAPPDATA`
+then. See [Development](development.md).
 
-Recorded result (2026-11-19, Windows 11 Home build 26200, Python 3.11.9, akdbx
-0.17.0, Chrome 157.0.8103.80, KeePassXC CLI 2.7.10): 223 of 224 cases passed
-and one was skipped. The skipped case runs a separate broker process and needs
-the external engine used by that historical release.
-
-| Area | Covered by the automated checks | Result |
-| --- | --- | --- |
-| DOM fills | Password, username and login fills to the pinned fields of a real page; untrusted `input` events only; focus unchanged; no key or Tab | Pass |
-| DOM refusals | Wrong URL, scheme, fragment, page ID or frame ID; ambiguous, missing or non-password selector; missing or contradicting autocomplete hint; unfocused field; reused or expired token; focus, navigation, removal or type change after the pin; credential of another site | Refused; every field stayed empty |
-| Child frames | Same-site iframe listed, pinned by its exact origin and filled; a login frame in a page of another site | Filled; cross-site chain refused |
-| Window pins | Password and login fills to a window pin | Refused before the password is read |
-| Account creation | `generate-entry`, two `fill-generated` fills, `commit-password --site-accepted`, then a login fill with the saved entry, in-process and through the installed CLI, named pipe and HTTPS unlock | Saved and reopened; digests match; no secret in CLI output or broker log |
-| Rejected reset | Cancelled write, wrong target site, reused fill reference, commit without both fills or without site acceptance | Nothing filled; vault bytes unchanged |
-| Cards | Private-page save with protected fields, then number, name, expiry and security code fills; non-card and password fields; login fill of a card | Filled only the pinned field; others refused |
-| Browser endpoint | Malformed, oversized or missing port file; profile, file or parent that another user can change; hard link, junction, alternate stream, UNC path | Refused |
-| Browser peer | Peer found before `accept`, in any table position; missing, duplicate, listener-only, client-only, closing or non-loopback rows; another user or session; reused PID; unavailable, oversized or slow table | Verified, or refused with no byte sent |
-| Merge | Preview, save, repeat, receipt reuse, deletions, history, attachments, same-second conflict, `--refresh-target`, `--preserve-conflicts`, key file, races, faults at every stage, lock contention, interruption and restart | Pass; faults never claimed success |
-| Admission | Exact-byte preview and save, external snapshots, locator binding, refusals with fixed diagnostics, unsafe or changed snapshot folder, interruption and restart | Pass |
-| Notifications | Until-unlock subscription across a restart; public folder or file, malformed and oversized state | Restored and delivered; unsafe state refused, not repaired |
-| Saves and pipe | Named pipe, DACL checks, encrypted saves, recovery receipts (unchanged from 0.15.0) | Pass |
-| Extension route (0.21.0) | `test_extension_browser.py` in a disposable Helium 144 and Edge profile: host found through the browser's own registry key, agent list/pin/fill of password and login, Stripe processor frame, user-click popup fill; refusals for wrong origin, cross-site frame, hidden field, processor markup on another host, locked broker. `test_extension_route.py`: pairing, policy, framing and size limits | Pass |
-
-Hosted Windows CI runs Chrome CDP and Edge CDP with separate disposable profiles.
-It exercises browser TOTP on Chrome CDP and the Edge extension, CDP read capture,
-TOTP enrollment, autocomplete-off and identity notifications on Chrome, and
-processor frames and SMS code fills on Edge. The sink suite runs the native pipe
-and checks private file delivery and refusal cases.
-The `Win32, WinForms and WPF native fields` step also sends an SMS code
-through a window pin to a real Win32 Edit control. It does not prove that
-other native applications accept directed window messages. The
-[support matrix](support-matrix.md) lists the CI job for each Windows cell.
+The [support matrix](support-matrix.md) lists the CI job for each Windows cell,
+and [what no CI job tests](support-matrix.md#what-no-ci-job-tests).
 
 ### Desktop acceptance check for window pins
 
-The window-pin route did not change in 0.17.0. Its check takes the foreground
-for about three minutes and fills a native Win32 window, then Chrome and Edge in
-temporary profiles. Run it from an interactive, unlocked desktop; it asks for
-OK first. Fixtures report only SHA-256 digests, and the JSON report contains no
-credential values. It removes its private test directories when it finishes.
+No CI job sends keys to a real window. Before you use window pins, check these
+points once from an interactive, unlocked desktop, with a synthetic vault and
+an isolated `--socket`:
 
-```powershell
-.\.venv\Scripts\python.exe tests\windows_desktop_check.py --report evidence\windows-desktop.json
-```
-
-Last recorded result (2026-11-18, Windows 11 Home build 26200, Python 3.11.9,
-akdbx 0.15.0, Chrome 157.0.8103.80, Edge 157.0.4341.60): 46 of 46 checks
-passed. It has not been run again on 0.17.0. One check changed with this
-version: a login fill on a broker without a password browser profile is now
-refused by the CLI's capability check instead of by a platform rule.
-
-| Checklist item | Covered by the desktop check | Result (0.15.0) |
-| --- | --- | --- |
-| 1. Fills | Usernames into a Win32 `EDIT` (ASCII, punctuation, non-ASCII), Chrome and Edge DOM fields; TOTP into all three | Pass |
-| 1. Password refusal | Password fills to the same HWND pins, including emoji and punctuation values | Refused before any character; fields stayed empty |
-| 2. Focus changes | Foreground switch to another app after pinning; focus moved to another field | Refused before any character |
-| 3. Pins and targets | Background, wrong-PID and child-HWND pins; reused and expired pins; reused search handle; hung window; target exit | Refused; hung target reported `uncertain` and received no characters |
-| 4. Saves | Private HTTPS password import with an independent reopen; generated password staged, its fills to HWND pins refused, commit refused and cancelled | Import saved with history and unrelated entries preserved; vault unchanged by the generated flow |
-| 6. Secrecy | CLI output, broker log, receipts and lock file scanned for every synthetic secret | No secret found |
+1. Fill a username with ASCII, punctuation and non-ASCII characters into a
+   native Win32 `EDIT` control, and into Chrome and Edge; fill a TOTP code into
+   all three.
+2. Try a password fill to the same pins. It must be refused before any character.
+3. Bring another app to the front after the pin, or move the focus to another
+   field. The fill must be refused before any character.
+4. Try a background window, a wrong PID, a child HWND, a reused pin and an expired
+   pin. Each must be refused. A window that hangs must report `uncertain`.
 
 A TOTP fill near the end of a code period is refused with `retry_after` and
-sends nothing. The check honours that response once, with a new search handle and
-pin.
+sends nothing. Wait for that time, then use a new search handle and pin.
 
 ### Checks that need a person or a second account
 
@@ -1084,12 +1033,10 @@ These remain pending. Use only synthetic credentials:
 1. Hold a key or mouse button during a window-pin dispatch. Check refusal or an
    uncertain result, with no automatic retry.
 2. Pin an elevated window or a UAC prompt. Check refusal before any character.
-3. Test with a second standard Windows user (checklist item 5): the pipe, the
+3. Test with a second standard Windows user: the pipe, the
    private files, the browser profile and the browser's debugging endpoint must
-   be inaccessible or refused. Native CI covers unsafe DACLs, junction and
-   alternate-stream refusal, external edits, concurrent writers and
-   interrupted-save recovery for one user, and simulates a peer of another
-   user; it does not replace this second-user test.
+   be inaccessible or refused. The automated tests simulate a peer of another
+   user; they do not replace this second-user test.
 4. Fill each additional application or website you plan to use, and check its
    nonsecret outcome. Applications can ignore synthetic window messages, and a
    page can reject a value.
@@ -1097,7 +1044,7 @@ These remain pending. Use only synthetic credentials:
    automated checks use a headless browser, where the page always has focus. A
    visible browser must be the active window when a field is pinned and filled.
 
-Record the Windows version, Python version and application versions with results.
+Record the Windows version and application versions with results.
 
 API references: [named pipe security](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights),
 [GetGUIThreadInfo](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getguithreadinfo),

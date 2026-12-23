@@ -35,7 +35,7 @@ input next to a separate country picker (`identity_tel_formats`). From
 and the national number, and both formats accept a saved national number
 with a trunk `0` (`07...`) when `--calling-code` names a country whose trunk
 `0` is never part of the number (`TRUNK_ZERO`, from Google libphonenumber
-metadata; `tools/trunk_zero_table.py` prints it). Other countries, such as
+metadata; `tools/trunk_zero_table.py` checks it). Other countries, such as
 Italy, refuse instead of guessing.
 
 From 0.101.1, use `--field tel-national` on both the pin and the fill for a

@@ -5,14 +5,14 @@ Read this when ordinary broker calls cannot proceed or when the user asks to con
 ## CLI and socket discovery
 
 ```bash
-/absolute/path/to/akdbx/.venv/bin/akdbx --help
-/absolute/path/to/akdbx/.venv/bin/akdbx status
+/absolute/path/to/akdbx --help
+/absolute/path/to/akdbx status
 ```
 
 The CLI chooses `${XDG_RUNTIME_DIR}/akdbx/akdbx.sock` when `XDG_RUNTIME_DIR` is set. Without it (for example in a non-interactive `ssh host 'akdbx status'`), CLI 0.20.1 and newer first use an existing broker socket (canonical name, then legacy name) under the login runtime directory `/run/user/UID`, but only when that directory is owned by the current user and is not group- or world-writable; otherwise the CLI uses `/tmp/akdbx-UID/akdbx.sock`. A broker started without `XDG_RUNTIME_DIR` still creates its socket under `/tmp/akdbx-UID`. An explicit `--socket` always wins, and the usual socket ownership, mode and peer checks apply to every choice. For a runtime-based deployment, the unlock backend is `${XDG_RUNTIME_DIR}/akdbx/akdbx-unlock.sock`. If the caller and broker have different environments, pass the broker's known socket explicitly. `--socket` is a global option and must precede the subcommand:
 
 ```bash
-/absolute/path/to/akdbx/.venv/bin/akdbx --socket ${XDG_RUNTIME_DIR}/akdbx/akdbx.sock status
+/absolute/path/to/akdbx --socket ${XDG_RUNTIME_DIR}/akdbx/akdbx.sock status
 ```
 
 Use the same socket on subsequent search/fill commands. Do not unlink a socket or launch a duplicate broker to work around a connection failure. `serve` refuses a live endpoint, recovers only an unchanged owned stale socket, and holds a persistent per-socket lifecycle lock across startup and shutdown. It validates the runtime directory without changing its permissions, and anchors socket lifecycle operations to the verified directory. Custom sockets must already live in (or name a new) dedicated private directory below trusted, non-symlinked ancestry, not a shared project directory. Root-owned sticky ancestors such as `/tmp` are allowed for the per-UID fallback; other group- or world-writable ancestors are rejected.
@@ -32,11 +32,11 @@ Broker-provided unlock links are shown only when they use HTTPS and match the in
 
 This client is a CLI; no MCP server is supplied. `akdbx setup --start-at-login` (0.27.0+) can write a systemd user unit, `~/.config/systemd/user/akdbx.service`, that runs `akdbx serve --no-print-unlock-link` with the chosen settings, so the journal never keeps the unlock link (get it with `akdbx status`; use the same flag for any broker that you run as a service); setup enables it only after confirmation and starts it only when no broker answers. Do not install it on a host whose broker another workflow manages. The repository's `.buildtmp` KDBX files were synthetic test fixtures. Do not treat them as the user's database. If the real database path is unknown, ask for its location, never its master password or key-file contents.
 
-If the existing virtual environment is missing and installation is part of the task, the [quick start](https://docs.akdbx.org/quick-start/) describes installation. Avoid dependency reinstalls for an ordinary login.
+If the program is missing and installation is part of the task, the [quick start](https://docs.akdbx.org/quick-start/) describes installation. Do not reinstall for an ordinary login.
 
-A deployment may run the CLI through a wrapper script: a virtual environment's Python whose script puts a release folder first on `sys.path` and then imports `akdbx.cli`. That environment's own site-packages can hold an older akdbx. For the browser extension host on such a host (0.31.1+):
+A deployment may keep each release in a folder of its own and run the CLI through a wrapper script or link. Another akdbx can be on `PATH`. For the browser extension host on such a host (0.31.1+):
 
-- `akdbx extension install --browser chrome [--manifest-dir DIR]` writes a launcher that names the release folder the wrapper loaded (`akdbx_source` in its output) and checks that the interpreter runs it. Use `--python PATH` only when the launcher must use another interpreter that has akdbx's dependencies.
+- `akdbx extension install --browser chrome [--manifest-dir DIR]` writes a launcher that names the akdbx program that ran `install`. `--python PATH` is accepted for older scripts and has no effect.
 - A deployment that moves the wrapper to a new release folder must also run `akdbx extension refresh` through the updated wrapper, then check `akdbx extension info` shows `launcher_state: "current"` for each installed browser. A launcher left on the old folder keeps running the old release's host. Restarting the broker does not change the launcher, and a running browser starts the launcher again on its next connection.
 - For agent desktop slots, install one manifest per slot profile with `--manifest-dir <browser_profile_root>/<slot>/NativeMessagingHosts`; see the extension reference, section "Host launcher".
 
@@ -61,7 +61,7 @@ that phone.
 Reuse an existing broker whenever possible. To start a new one, use the real database path supplied by the user and a persistent process/PTY with the configured desktop environment and `AKDBX_UNLOCK_ORIGIN` set. Keep that session alive after the agent turn; terminating it locks the database. The user does not need access to its terminal: master-password entry is private web-only and fills require no terminal input.
 
 ```bash
-/absolute/path/to/akdbx/.venv/bin/akdbx \
+/absolute/path/to/akdbx \
   --socket ${XDG_RUNTIME_DIR}/akdbx/akdbx.sock \
   serve /absolute/path/to/the-users-vault.kdbx --web-unlock
 ```
@@ -76,7 +76,7 @@ After web unlock, an explicit `fill` with a fresh handle and a fresh `--target` 
 
 For a broker started before this change, the originating login workflow must stop the old process before running the startup command above, preserving its database/key-file paths, socket, and desktop environment. Do not approve an old pending terminal prompt: stopping that broker discards the pending request. Then request a fresh private web unlock and search for a new handle. Updating source or invoking a new CLI does not replace code already loaded by the running broker. A repair thread scoped to source changes must leave the live broker, socket, vault, and desktop alone.
 
-The database is held in memory until the vault locks or the broker stops. Successful broker writes and merges replace it with the verified saved vault. External file changes are not automatically reloaded and cause write conflicts. Password workflows are documented in [password writes](password-writes.md); version 0.6.0 adds semantic active verification to explicit equal-time preservation and external-target reconciliation in [encrypted merges](merge.md). After coordinated activation, verify the new process's reviewed build identity through the [activation checklist](merge.md#activation-by-the-originating-workflow). Compare broker status `version` with the deployed CLI invoked by its discovered absolute path (`/absolute/path/to/akdbx/.venv/bin/akdbx --version`), and use that same path for `status` and `serve`; PATH can select another installation. Require `writes_available: true`, `locked: false` and `recovery_required: false`; merges also require `merge_available: true` and `merge_protocol: 1`; external reconciliation also requires `merge_refresh_target_supported: true`; `--preserve-conflicts` requires `merge_preserve_conflicts_supported: true` and exact `merge_preservation_policy: "capsule-v1"`, plus `merge_active_verification: "semantic-v1"` and result `active_verification: "semantic-v1"`. Fixed refusal categories are documented in [active verification](selection-verification.md). CLI help alone does not prove activation. Stopping the broker (Ctrl-C in its own terminal) requires a fresh unlock next time. There is no stored master password or automatic unlock after reboot.
+The database is held in memory until the vault locks or the broker stops. Successful broker writes and merges replace it with the verified saved vault. External file changes are not automatically reloaded and cause write conflicts. Password workflows are documented in [password writes](password-writes.md); version 0.6.0 adds semantic active verification to explicit equal-time preservation and external-target reconciliation in [encrypted merges](merge.md). After coordinated activation, verify the new process's reviewed build identity through the [activation checklist](merge.md#activation-by-the-originating-workflow). Compare broker status `version` with the deployed CLI invoked by its discovered absolute path (`/absolute/path/to/akdbx --version`), and use that same path for `status` and `serve`; PATH can select another installation. Require `writes_available: true`, `locked: false` and `recovery_required: false`; merges also require `merge_available: true` and `merge_protocol: 1`; external reconciliation also requires `merge_refresh_target_supported: true`; `--preserve-conflicts` requires `merge_preserve_conflicts_supported: true` and exact `merge_preservation_policy: "capsule-v1"`, plus `merge_active_verification: "semantic-v1"` and result `active_verification: "semantic-v1"`. Fixed refusal categories are documented in [active verification](selection-verification.md). CLI help alone does not prove activation. Stopping the broker (Ctrl-C in its own terminal) requires a fresh unlock next time. There is no stored master password or automatic unlock after reboot.
 
 ## Tailscale web page
 
@@ -99,7 +99,7 @@ Read-only checks:
 ```bash
 tailscale serve status
 test -S "${XDG_RUNTIME_DIR}/akdbx/akdbx-unlock.sock"
-/absolute/path/to/akdbx/.venv/bin/akdbx status
+/absolute/path/to/akdbx status
 ```
 
 Only if migration or setup is authorized, first verify `tailscale version` is **1.98.9 or newer** and inspect the existing mappings. Tailscale requires root to configure filesystem/Unix-socket targets. Then replace only the mapping for the configured unlock port with the protected socket backend (9443 is an example); do not reset or disturb other services:
@@ -137,9 +137,9 @@ The relay (0.26.0+) reaches the private pages from any device with no Tailscale 
 ## Sources for implementation-specific questions
 
 - Usage: [AKDBX documentation](https://docs.akdbx.org/)
-- CLI defaults and arguments: [`src/akdbx/cli.py`](../../../src/akdbx/cli.py)
-- Broker and keyboard delivery: [`src/akdbx/broker.py`](../../../src/akdbx/broker.py)
-- Unlock page: [`src/akdbx/web_unlock.py`](../../../src/akdbx/web_unlock.py); loopback HTTPS listener: [`src/akdbx/local_https.py`](../../../src/akdbx/local_https.py); relay client: [`src/akdbx/relay.py`](../../../src/akdbx/relay.py)
+- CLI defaults and arguments: [`crates/akdbx/src/cli`](../../../crates/akdbx/src/cli)
+- Broker: [`crates/akdbx/src/broker`](../../../crates/akdbx/src/broker); keyboard delivery: [`crates/akdbx/src/target`](../../../crates/akdbx/src/target)
+- Loopback HTTPS listener: [`crates/akdbx/src/local_https.rs`](../../../crates/akdbx/src/local_https.rs); relay client: [`crates/akdbx/src/relay`](../../../crates/akdbx/src/relay)
 
 Consult source when observed behavior differs from this skill. Reading implementation is fine; using it to extract the user's vault secrets is not part of the login workflow.
 

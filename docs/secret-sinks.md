@@ -73,11 +73,12 @@ checks that the socket file and its peer belong to root before it sends a
 value. Use the same `/etc/akdbx/secret-sinks.json` for the broker's
 `--secret-sinks`.
 
-Install a root-owned copy of `src/akdbx/sink_helper.py`; it uses only the
-standard library and does not import from the akdbx installation:
+The helper is part of the `akdbx` program. Install a root-owned copy of the program
+for it, so that nobody else can change what root runs:
 
 ```sh
-sudo install -o root -g root -m 0755 src/akdbx/sink_helper.py /usr/local/libexec/akdbx-secret-sink
+sudo install -d -o root -g root -m 0755 /usr/local/libexec
+sudo install -o root -g root -m 0755 /absolute/path/to/akdbx /usr/local/libexec/akdbx
 sudo install -d -o root -g root -m 0755 /etc/akdbx
 sudo install -o root -g root -m 0644 sinks.json /etc/akdbx/secret-sinks.json
 ```
@@ -107,7 +108,7 @@ WantedBy=sockets.target
 Description=akdbx secret sink helper
 
 [Service]
-ExecStart=/usr/local/libexec/akdbx-secret-sink
+ExecStart=/usr/local/libexec/akdbx secret-sink-helper
 StandardInput=socket
 StandardOutput=socket
 StandardError=null
@@ -126,6 +127,10 @@ such a sink to a service directory such as `/var/lib/NAME`, which needs no
 change. For a
 sink in one of the read-only trees above, add `ReadWritePaths=` with only that
 sink's directory in a drop-in for `akdbx-secret-sink@.service`.
+
+Give the program itself, not the small JavaScript file that npm puts on
+`PATH`: with npm it is `~/.local/share/akdbx/npm/venv/bin/akdbx`. Copy the program again after
+an update of akdbx that changes the helper.
 
 Then `sudo systemctl daemon-reload && sudo systemctl enable --now
 akdbx-secret-sink.socket`. Any process of the broker group can ask the helper
@@ -155,11 +160,10 @@ The destination directory must already exist and have a private DACL.
 }
 ```
 
-Run the helper from the installed Python environment in the broker's desktop
-session, under the same account and at the same integrity level:
+Run the helper in the broker's desktop session, under the same account and at the same integrity level:
 
 ```powershell
-.\.venv\Scripts\python.exe -m akdbx.windows_sinks "$private\sinks.json"
+akdbx windows-sinks "$private\sinks.json"
 ```
 
 Start the broker with `--secret-sinks "$private\sinks.json"`. Both processes

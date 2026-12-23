@@ -2,7 +2,7 @@
 
 Every fill route asks the same two questions about a field before the broker
 reads a secret: does this field take this detail, and can the user see it?
-`src/akdbx/field_rules.py` holds one JavaScript copy of both rules. The
+`crates/akdbx/src/field_rules.rs` holds one JavaScript copy of both rules. The
 password, card, identity and code pin scripts run it on the CDP route, the fill
 extension embeds the same scripts, and the toolbar popup uses it too, so a
 field shape that one route takes is taken by the others.
@@ -115,7 +115,7 @@ Never retry that fill automatically.
 ## Reasons
 
 A pin that refuses before any secret is read names its cause with one code from
-`src/akdbx/reasons.py`, in the response's `reason` field. Each code describes
+`crates/akdbx/src/reasons.rs`, in the response's `reason` field. Each code describes
 page or frame state that the agent can already see; no code depends on a saved
 value. A refusal after the broker has read an entry (a value that does not fit,
 the delivery, a fill-time check) stays generic.
@@ -186,7 +186,7 @@ Names, ids and labels can still carry page text,
 so a person reads every shape before it becomes a fixture: keep the raw capture
 in the evidence store, remove anything personal, and commit only the reviewed
 copy under `tests/page_shapes/` with a `request` and the expected `reasons`.
-`tests/page_shape_render.py` builds a page from a shape, and the fixture test
-checks that each fixture has no values and that the rebuilt page gives the
+`tests/e2e/page_shape_render.py` builds a page from a shape, and
+`tests/e2e/test_page_shapes.py` checks that each fixture has no values and that the rebuilt page gives the
 same first reason to a pin of the fixture's own kind (card, identity, code,
 password or username; 0.69.0).

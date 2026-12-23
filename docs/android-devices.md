@@ -67,7 +67,7 @@ or additional URL is the verified site:
   (`site_source: "app-approval"`). The app can read what goes into its own
   web view, as if the user typed it there; the page says so.
 
-App fields and Google sign-in use the same helper (`src/akdbx/android_assets`,
+App fields and Google sign-in use the same helper (`crates/akdbx/assets/android_assets`,
 built reproducibly from [`android/helper`](https://github.com/7bgsbm749g-boop/akdbx/tree/main/android/helper)), which finds the
 exact field through Android's accessibility API and sets the value there. A
 value travels only on the helper's standard input: never an argument, typed

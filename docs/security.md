@@ -25,46 +25,35 @@
     and stop it (`akdbx status`, `taskkill`, Task Manager); it cannot read or
     write its memory, start or change a thread in it, or copy its handles. An
     OWNER RIGHTS entry removes the owner's right to rewrite the lists. The
-    broker also restricts each thread that Python starts later, at its first
-    Python step (a broker that cannot do this stops); a thread that Windows
+    broker also restricts each thread that it starts later, before the thread
+    does any work (a broker that cannot do this stops); a thread that Windows
     itself starts later (for example for UI Automation) keeps the default
     list. The broker loads no global window hook, AppInit or legacy IME DLL,
     and it receives no window messages, so a window hook on one of its threads
-    never runs: a helper process (`windows_lock_helper.py`) receives the
+    never runs: a helper process (the same program) receives the
     screen lock and sleep messages and tells the broker. The helper holds no
     secret; a program of your user can stop it or keep it silent, and the
     broker locks the vault when the helper stops.
-    With a venv, the venv's `python.exe` or `pythonw.exe` launcher starts the
-    broker as its child and keeps a handle to it: the broker restricts the
-    launcher too, so that your user cannot copy that handle, write the
-    launcher's memory or start a thread in it. A process that reads a command
-    line from memory (for example `Get-CimInstance Win32_Process`) gets none
-    for the broker; find the launcher, whose command line stays visible.
-    Stopping the launcher stops the broker.
+    A process that reads a command line from memory (for example
+    `Get-CimInstance Win32_Process`) gets none for the broker.
   - macOS: no block by the broker. On macOS, a program of your user gets the
     task port of another process (`task_for_pid`), and with it the memory,
     only as a debugger: it needs the debugger entitlement, and macOS can ask
     an administrator to authorize it. Exceptions: an authorization from the
     last 10 hours can still be valid; with Developer Tools access enabled
     (`DevToolsSecurity`), members of the admin or `_developer` group can use
-    Apple-signed debuggers without a prompt; root has other rules. A Python
-    with the hardened runtime and without the get-task-allow entitlement can
-    refuse debuggers even then; other Pythons do not. A probe on a macOS
-    15.8.3 CI runner (SIP off, Developer mode on) tested Python processes like
-    the broker: a program without the entitlement got error 5 from
-    `task_for_pid`, and `lldb` and a program with the entitlement waited 15
-    seconds while SecurityAgent ran, which fits an authorization prompt. Do
+    Apple-signed debuggers without a prompt; root has other rules. The akdbx
+    program has no hardened runtime, which could refuse debuggers even then. Do
     not approve a "Developer Tools Access" prompt that you did not start, and
     keep Developer Tools access disabled where the broker runs unless you
     need it.
   - Limits (Linux and Windows). The block starts when the broker starts: a program of your user
     that was already running then can open the broker before the block and
     keep what it opened, so restart the broker after you remove such a
-    program. On Windows, a new Python thread keeps the default list until its
-    first Python step. On Windows, start the broker with the logon task that
-    setup makes: a terminal, or the `akdbx.exe` script, that starts
-    `akdbx serve` keeps a handle to the broker or its launcher, and a program
-    of your user can copy that handle.
+    program. On Windows, a new thread keeps the default list until its first
+    step. On Windows, start the broker with the logon task that setup makes: a
+    terminal, or the npm launcher, that starts `akdbx serve` keeps a handle to
+    the broker, and a program of your user can copy that handle.
 - The broker keeps a log of every fill that it makes for a CLI request (0.72.0): the time, the entry
   title and site, the kind of fill, the route and whether it was filled; never a secret. The log is only
   in the broker's memory, which the memory block above protects; no request can change or delete a line,
@@ -118,13 +107,13 @@ your user then cannot read its memory or its files, change its code or settings,
   `akdbx-USER.service`, and writes the trust file. It takes the vault, key file and access from `--vault`,
   `--keyfile` and `--access`, then from its last run, then from the answers that `akdbx setup` saved (it asks
   your service manager for your `XDG_CONFIG_HOME`). `--dry-run` shows each change and makes none. It checks the
-  paths, the unit, the Python (3.11 or newer; an install made with another Python is made again) and the wheel
+  paths, the unit and the wheel
   before it stops your broker, and it refuses while your user runs
   `akdbx serve` outside its login service (stop that broker first). It keeps a record
   (`/etc/akdbx/isolated-UID.json`) and writes each change to it before it makes the change, so `--undo` also
   reverses a run that stopped part way; a broker that cannot open the vault stops the run. Run it again to change
   any setting or to repair the install; each `akdbx` installs its own version, so to update the broker, run the
-  newer `akdbx` as root (or pass `--wheel` with a newer wheel). A later run keeps the last `--python`. A new vault, key file or vault place first stops the broker account's unit and gives
+  newer `akdbx` as root (or pass `--wheel` with a newer wheel). `--python` is accepted for older scripts and has no effect. A new vault, key file or vault place first stops the broker account's unit and gives
   the old placement back, as `--undo` does. `--undo` stops and removes the unit, puts the trust file back as it
   was (or removes it), gives the vault back (ownership, the vault file's mode and ACL as they were before the
   first run, the other ACL entries as they were, the last change first, or a copy of the moved vault), and enables and starts your own broker again if it was enabled and running

@@ -429,7 +429,7 @@ akdbx fill-identity --field tel --format international --calling-code 44 \
   only with `--calling-code`, which tells the broker the country. The broker
   drops the `0` only for countries where the `0` is never part of the number
   (for example 44 UK, 49 Germany, 33 France, 61 Australia; the full list is
-  `TRUNK_ZERO` in `src/akdbx/identities.py`, from Google libphonenumber), and
+  `TRUNK_ZERO` in `crates/akdbx/src/identities`, from Google libphonenumber), and
   only for a number of a length that country uses. Other countries refuse: in
   Italy (39) the `0` is part of the number, Russia (7) uses `8`, Hungary (36)
   uses `06`, Argentina (54) and Brazil (55) put other digits next to it.

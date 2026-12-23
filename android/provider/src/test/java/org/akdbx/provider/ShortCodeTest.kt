@@ -4,7 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class ShortCodeTest {
-    // The broker (src/akdbx/mobile.py short_code) computes the same codes.
+    // The broker computes the same codes for its private page.
     @Test fun shortCodeMatchesTheBroker() {
         assertEquals("AAAA-AAAA", shortCode("0".repeat(32)))
         assertEquals("9999-9999", shortCode("f".repeat(32)))

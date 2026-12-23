@@ -98,7 +98,7 @@ mkcert -cert-file ~/.config/akdbx/tls/localhost.pem \
   -key-file ~/.config/akdbx/tls/localhost-key.pem localhost 127.0.0.1
 
 export AKDBX_UNLOCK_ORIGIN=https://localhost:9443
-.venv/bin/akdbx serve /absolute/path/to/passwords.kdbx \
+akdbx serve /absolute/path/to/passwords.kdbx \
   --tls-cert ~/.config/akdbx/tls/localhost.pem \
   --tls-key ~/.config/akdbx/tls/localhost-key.pem
 ```
@@ -111,7 +111,7 @@ mkcert -install
 mkcert -cert-file "$private\localhost.pem" -key-file "$private\localhost-key.pem" localhost 127.0.0.1
 
 $env:AKDBX_UNLOCK_ORIGIN = 'https://localhost:9443'
-.\.venv\Scripts\akdbx.exe serve "$private\synthetic.kdbx" `
+akdbx serve "$private\synthetic.kdbx" `
   --tls-cert "$private\localhost.pem" --tls-key "$private\localhost-key.pem"
 ```
 
@@ -199,7 +199,7 @@ listener still binds `127.0.0.1` only.
 
    ```bash
    export AKDBX_UNLOCK_ORIGIN=https://node.tailnet.ts.net:9443
-   .venv/bin/akdbx serve /absolute/path/to/passwords.kdbx --local-port 9444 \
+   akdbx serve /absolute/path/to/passwords.kdbx --local-port 9444 \
      --tls-cert ~/.config/akdbx/tls/localhost.pem \
      --tls-key ~/.config/akdbx/tls/localhost-key.pem
    ```
@@ -607,7 +607,7 @@ check (and, on the Tailscale socket, the Tailscale login header) and accepts
 no `Origin` other than the page's own or the akdbx extension's, so a web page
 on another origin cannot read it. It answers `404` when the broker has no
 identity and `405` for a method other than `GET`. The exact encoding is in
-`src/akdbx/broker_identity.py`. `akdbx status` shows `extension_trust` (`key_id`,
+`crates/akdbx/src/broker_identity.rs`. `akdbx status` shows `extension_trust` (`key_id`,
 `origin`, `seq`; no key). The identity file is per broker endpoint:
 `${XDG_STATE_HOME:-~/.local/state}/akdbx/broker-identity/identity-<hash>.json`
 on Linux (folder `0700`, file `0600`, the relay folder's checks) and
@@ -927,7 +927,7 @@ it. Start the broker with a tailnet origin and without `--tls-cert`,
 
 ```bash
 export AKDBX_UNLOCK_ORIGIN=https://node.tailnet.ts.net:9443
-.venv/bin/akdbx serve /absolute/path/to/passwords.kdbx
+akdbx serve /absolute/path/to/passwords.kdbx
 ```
 
 The broker serves plain HTTP on a Unix socket, `akdbx-unlock.sock`, in its

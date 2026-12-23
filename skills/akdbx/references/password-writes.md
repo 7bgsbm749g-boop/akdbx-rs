@@ -31,7 +31,7 @@ After coordinated activation, verify that broker `version` matches the verified
 deployed CLI version instead of requiring an older literal version.
 An old running broker may omit these fields even though the fresh CLI has new
 commands. Never try a real reset with an incompatible broker. Updating the
-editable installation or skill does not activate the running Python process.
+installation or skill does not change the running process.
 Coordinate a restart and private re-unlock with the originating workflow after
 its live lease ends; implementation threads must not touch its broker, socket,
 reservation, browser, desktop, or vault. Preserve its startup configuration.
@@ -312,8 +312,7 @@ must be resolved by the originating workflow as described below.
 The source-only repair thread must leave the live broker, vault, services,
 unlock state and desktop untouched. The originating parent reviews the pushed
 commit, integrates it into the real CLI checkout without overwriting dirty work,
-and refreshes that checkout's editable package metadata with
-`.venv/bin/pip install --no-deps -e .`. After preserving the latest verified
+and builds that checkout with `cargo build --release --workspace`. After preserving the latest verified
 encrypted state and coordinating its live work, the parent performs one normal
 broker stop/start with unchanged deployment configuration and requests private
 unlock. No hotpatch or second service is part of this workflow. Recheck CLI
@@ -427,8 +426,7 @@ response is not proof of failure or success.
 Activation belongs to the originating workflow. Keep its current broker and
 latest encrypted state until its live work is clear; install the complete
 tested patch into the checkout used by the real CLI (do not overwrite unrelated
-edits). Refresh the editable package metadata with that checkout's
-`.venv/bin/pip install --no-deps -e .`. Then perform one coordinated normal
+edits). Build that checkout with `cargo build --release --workspace`. Then perform one coordinated normal
 stop/start of that broker with its existing database/key-file paths, socket,
 unlock configuration and desktop environment, and ask the user to unlock on
 the fresh private web page. No hotpatch, key export, second service or separate
@@ -480,7 +478,7 @@ Rules:
 - `add-url` refuses http, wildcards, junk, the main URL's origin, an origin
   that is already listed, more than 32 additional URLs, and any host that is
   not on the saved URL's site. Site means the registrable domain under the
-  vendored Public Suffix List (`src/akdbx/public_suffix_assets`, version in
+  vendored Public Suffix List (`crates/akdbx/assets/public_suffix_assets`, version in
   its `VENDOR.txt`), the rule Chrome uses for the frame chain. So
   `www.example.com` permits `secure.example.com`, but `www.github.io` does
   not permit `attacker.github.io`, because `github.io` is a private suffix.

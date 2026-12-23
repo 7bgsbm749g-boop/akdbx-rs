@@ -53,7 +53,7 @@ independently available original setup key or an explicit additional website
 authenticator. Never reset/remove a phone method to work around an import limit.
 An image already saved in Photos/Files remains there under user control; this
 workflow cannot delete source copies or prevent their cloud backup. Avoid making
-unnecessary screenshots. JavaScript/Python memory is not guaranteed zeroized;
+unnecessary screenshots. JavaScript memory is not guaranteed zeroized;
 the design avoids intentionally persisting raw imports or returning them to the
 model, not compromise by a process sharing the broker's OS account.
 
@@ -75,7 +75,7 @@ are also skipped because a redirect can make foreign pixels readable.
 Build an unpacked extension after installing this version of akdbx:
 
 ```bash
-/absolute/path/to/.venv/bin/akdbx-browser-import build-extension /private/new-extension-directory
+/absolute/path/to/akdbx-browser-import build-extension /private/new-extension-directory
 ```
 
 For Firefox, add `--browser firefox` to the build command. Load its
@@ -98,7 +98,7 @@ exists on both private-page routes: with `--tls-cert` and `--tls-key` (0.23.0+)
 it serves only this capture request, as the capture pipe does on Windows.
 
 ```bash
-/absolute/path/to/.venv/bin/akdbx-browser-import install-host \
+/absolute/path/to/akdbx-browser-import install-host \
   --extension-id EXTENSION_ID \
   --origin https://PRIVATE_HOST:9443 \
   --socket /private/runtime/akdbx-unlock.sock \

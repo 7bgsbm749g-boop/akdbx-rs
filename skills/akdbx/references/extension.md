@@ -707,28 +707,19 @@ signed a per-deployment build that worked with one broker only. See
 
 `extension install` writes one launcher per browser
 (`~/.local/share/akdbx/extension-host/BROWSER.sh` on Linux) and a manifest that
-names it. On Linux and macOS the launcher runs
-`PYTHON -I -c BOOTSTRAP AKDBX_SOURCE --browser NAME`: it puts the folder of the
-akdbx that ran `install` first on `sys.path`, so the host runs that same akdbx
-even when the interpreter's own site-packages hold another akdbx (a wrapper
-deployment that adds a release folder to `sys.path`). Before it writes
-anything, `install` starts the interpreter the same way and refuses one that
-cannot import this akdbx's host (`cannot start`, `cannot run the akdbx
-extension host`, `runs another akdbx`). The install output shows
-`akdbx_source`. On Windows the launcher still runs `python -I -m
-akdbx.extension_host`, so the interpreter must have this akdbx installed.
+names it. The launcher names the absolute path of the akdbx program that ran
+`install`, so the host runs that same akdbx even when another one is on `PATH`.
 
-- `--python PATH` chooses the interpreter; the default is the CLI's own
-  (`sys.executable`). The check above applies to it.
-- `akdbx extension refresh [--python PATH]` rewrites every launcher that akdbx
+- `--python PATH` is accepted for older scripts and has no effect.
+- `akdbx extension refresh` rewrites every launcher that akdbx
   wrote for this user so that it runs the akdbx that runs `refresh`. It keeps
   each launcher's socket and never touches manifests or registrations, so it
   also covers every `--manifest-dir` profile. It refuses, and changes nothing,
   when a launcher there was not written by akdbx. Run it after an update moves
   akdbx to another folder (a new release folder).
 - `akdbx extension info` shows `launcher_state` per browser: `current`,
-  `stale` (another akdbx folder, an older `-m` launcher on Linux, or a missing
-  interpreter: run `refresh`), `foreign` (not written by akdbx) or `missing`.
+  `stale` (another akdbx program, a launcher of an older version that ran
+  Python, or a missing program: run `refresh`), `foreign` (not written by akdbx) or `missing`.
 
 **Windows custom manifest location.** Use `extension install --browser NAME
 --manifest-dir DIR` to put the manifest in a chosen directory. The browser
@@ -825,8 +816,8 @@ guidance names them. Without such tools, use the user's everyday browser.
    only on an exact match ([Origin trust](#origin-trust)). `akdbx status`
    must show `extension_connected: true`. If it stays `false`, check which akdbx the
    host launcher (`path` in the profile's `org.akdbx.extension.json`)
-   imports: it must be the release the broker runs. A launcher whose Python
-   imports an older akdbx (for example an old editable checkout) cannot reach
+   runs: it must be the release the broker runs. A launcher that runs an
+   older akdbx (for example of an old installation) cannot reach
    the broker. With 0.31.1+, `akdbx extension info` shows
    `launcher_state: "stale"` for it; run `akdbx extension refresh` (see
    [Host launcher](#host-launcher-0311)). With an older akdbx, repair it in
@@ -870,5 +861,5 @@ guidance names them. Without such tools, use the user's everyday browser.
 | `version_status: "outdated"` in `extension_browsers` | The loaded extension is older than this akdbx build. Ask the user to rebuild into the same folder and reload it in `chrome://extensions`. |
 | `pin-code-target --route extension` refuses with `no paired akdbx fill extension 0.13.0 or newer is connected` | No paired browser runs fill extension 0.13.0 or newer (`extension_code_min_version`). Rebuild the folder the browser loads with `akdbx extension build`, reload it and pair it; or pair the browser first if `extension_paired` is false. |
 | `pin-code-target --route extension` refuses with `the paired akdbx extension runs a stale build or another build…` | Every suitable paired browser has `version_status` `"stale"` or `"mismatch"`: follow the `version_status: "stale"` or `"mismatch"` row above, then pin again. |
-| Right after an update, the popup says the broker is not reachable and `status` shows `extension_connected: false` | The broker, or the Python that the host launcher runs, is older than the extension and refuses its hello: akdbx 0.21.2 or earlier for any versioned extension, akdbx 0.35.1 or earlier for an extension built by 0.35.2 or later (four-part version). Restart the broker on the new version. If the launcher points to another Python, run `akdbx extension install --browser NAME` again from the updated installation. |
+| Right after an update, the popup says the broker is not reachable and `status` shows `extension_connected: false` | The broker, or the akdbx that the host launcher runs, is older than the extension and refuses its hello: akdbx 0.21.2 or earlier for any versioned extension, akdbx 0.35.1 or earlier for an extension built by 0.35.2 or later (four-part version). Restart the broker on the new version. If the launcher points to another akdbx, run `akdbx extension install --browser NAME` again from the updated installation. |
 | The popup says the broker is not reachable and the broker is running; `extension info` shows `launcher_state: "stale"`, or the launcher fails with `No module named 'akdbx.extension_host'` | The launcher runs another akdbx than the CLI: an older release folder, or (before 0.31.1) the interpreter's own akdbx. Run `akdbx extension refresh` with the current CLI; with an akdbx before 0.31.1 on Linux, update first. Then reopen the popup. |

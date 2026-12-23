@@ -1,7 +1,7 @@
 # Native Windows operation
 
 Use the installed Windows executable, typically
-`CHECKOUT\.venv\Scripts\akdbx.exe`, in the broker's Windows desktop session. Keep
+`FOLDER\akdbx.exe`, in the broker's Windows desktop session. Keep
 the existing signed-in app when it satisfies the task. From 0.17.0 the Windows
 backend supports: DOM password, login and
 generated-password fills, the full password-write workflow, cards, merge,
@@ -26,7 +26,7 @@ steps are the same as in `SKILL.md`; its private folder is
 | Loopback HTTPS page (0.23.0+), or the Tailscale Serve Unix-socket page | Loopback HTTPS page only; Tailscale Serve cannot proxy to a Unix socket on Windows |
 | Unix socket, `--broker-uid` | Local named pipe of this user and session; `--broker-uid` is refused |
 | `pin-target` X11 window, `x11-send-event-v1` | `pin-target` top-level HWND, `win32-char-v1` |
-| `/absolute/path/to/akdbx/.venv/bin/akdbx` | `CHECKOUT\.venv\Scripts\akdbx.exe` |
+| `/absolute/path/to/akdbx` | `FOLDER\akdbx.exe` |
 
 ## Before a fill
 
@@ -137,5 +137,5 @@ single-use pin for the requested fill or read-only capture.
 
 The broker, browser and target must have the same Windows user and desktop
 session. Do not elevate the broker to fill UAC, secure-desktop, service-session
-or other unsupported targets. Python/Windows cannot protect from a malicious
+or other unsupported targets. Windows cannot protect from a malicious
 process running as the same user or an administrator.

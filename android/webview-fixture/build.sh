@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the synthetic web view test app for tests/test_android_emulator.py.
+# Build the synthetic web view test app: one sign-in page in the web view of an app.
 # Needs JDK 17 and Android build-tools 35.0.0 with platform 35.
 #   JAVA_HOME=/path/to/jdk ANDROID_SDK=/path/to/sdk android/webview-fixture/build.sh OUT.apk KEYSTORE
 # KEYSTORE is made if missing (a throwaway test key, password "fixture"). Build

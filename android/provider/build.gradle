@@ -9,7 +9,7 @@ android {
     defaultConfig {
         minSdk 34
         targetSdk 35
-        def release = file('../../pyproject.toml').readLines().find { it.startsWith('version = ') }.split('"')[1]
+        def release = file('../../Cargo.toml').readLines().find { it.startsWith('version = ') }.split('"')[1]
         def (major, minor, patch) = release.tokenize('.').collect { it.toInteger() }
         versionCode major * 1000000 + minor * 1000 + patch
         versionName release

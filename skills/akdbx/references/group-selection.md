@@ -84,7 +84,7 @@ starts with the item's ordered tags, including duplicates, and appends ancestor
 tags only when not already present. Entry field presentation and the tag
 selector consume those arrays. Reordering, deduplicating or case-folding group
 tags is therefore not generally equivalent. Swift's Unicode string equality
-must not be replaced by an unproved broad Python normalization.
+must not be replaced by an unproved broad normalization.
 
 KeePassXC 2.7.10 [Group](https://github.com/keepassxreboot/keepassxc/blob/2.7.10/src/core/Group.cpp)
 stores a raw scalar string. Its XML reader/writer retain that string and its

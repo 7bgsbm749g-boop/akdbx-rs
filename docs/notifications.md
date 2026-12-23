@@ -10,9 +10,9 @@ card page of `create-card` and `update-card`. Register before sharing the
 page; the agent ends its turn and does not poll `write-status`:
 
 ```bash
-.venv/bin/akdbx subscribe-write WRITE_HANDLE --webhook-url-file /private/url-file
-.venv/bin/akdbx write-subscription-status SUBSCRIPTION_ID
-.venv/bin/akdbx unsubscribe-write SUBSCRIPTION_ID
+akdbx subscribe-write WRITE_HANDLE --webhook-url-file /private/url-file
+akdbx write-subscription-status SUBSCRIPTION_ID
+akdbx unsubscribe-write SUBSCRIPTION_ID
 ```
 
 The callback URL is read only from a private mode-0600 file and never printed.
@@ -42,9 +42,9 @@ unlock notifications. Register before sharing the form; no completion message
 or polling schedule is needed:
 
 ```bash
-.venv/bin/akdbx subscribe-card-save WRITE_HANDLE --webhook-url-file /private/url-file
-.venv/bin/akdbx card-save-subscription-status SUBSCRIPTION_ID
-.venv/bin/akdbx unsubscribe-card-save SUBSCRIPTION_ID
+akdbx subscribe-card-save WRITE_HANDLE --webhook-url-file /private/url-file
+akdbx card-save-subscription-status SUBSCRIPTION_ID
+akdbx unsubscribe-card-save SUBSCRIPTION_ID
 ```
 
 Require `card_save_notifications_protocol: 1` and
@@ -72,9 +72,9 @@ An agent that gives the user an extension pairing link can register a one-shot
 webhook and end its turn, instead of asking the user to type "paired":
 
 ```bash
-.venv/bin/akdbx subscribe-pairing --code ABCD-EFGH --webhook-url-file /private/url-file
-.venv/bin/akdbx pairing-subscription-status SUBSCRIPTION_ID
-.venv/bin/akdbx unsubscribe-pairing SUBSCRIPTION_ID
+akdbx subscribe-pairing --code ABCD-EFGH --webhook-url-file /private/url-file
+akdbx pairing-subscription-status SUBSCRIPTION_ID
+akdbx unsubscribe-pairing SUBSCRIPTION_ID
 ```
 
 `--code` is the code from `status` (`extension_pairing[].code`); without it,
@@ -98,9 +98,9 @@ chat reply, active agent wait or polling schedule is needed. Other agent hosts
 can use their own incoming webhook/event adapters.
 
 ```bash
-.venv/bin/akdbx subscribe-unlock --webhook-url-file /private/url-file
-.venv/bin/akdbx unlock-subscription-status SUBSCRIPTION_ID
-.venv/bin/akdbx unsubscribe-unlock SUBSCRIPTION_ID
+akdbx subscribe-unlock --webhook-url-file /private/url-file
+akdbx unlock-subscription-status SUBSCRIPTION_ID
+akdbx unsubscribe-unlock SUBSCRIPTION_ID
 ```
 
 The URL file must be an owned mode-0600 regular file. The URL is private and is

@@ -1,6 +1,6 @@
 # macOS broker (0.43.0)
 
-The macOS broker runs locally as your normal user with Python 3.11 or newer.
+The macOS broker runs locally as your normal user on macOS 11 or newer.
 It uses the shared encrypted KeePass vault, metadata search, private HTTPS
 pages, password writes, paired extension protocol and non-secret receipts.
 The native host supports Chrome, Edge, Helium and Firefox 153+. From 0.49.0,
@@ -17,19 +17,14 @@ and [distribution guide](https://developer.apple.com/documentation/safariservice
 
 ## Install and run
 
-Install the same release wheel as Linux and Windows. The platform dependency
-markers select the PyObjC ApplicationServices bridge on macOS. This single
-framework package supplies managed Accessibility and Core Foundation references. Use a virtual environment:
-
-On Intel Macs (x86-64), pip builds the cryptography dependency from source.
-This also applies to the first run of the npm launcher. Install the Xcode
-Command Line Tools (`xcode-select --install`), Rust and OpenSSL 3 before
-installing akdbx. With Homebrew, run `brew install rust openssl@3`.
-[Upstream build instructions](https://cryptography.io/en/latest/installation/#building-cryptography-on-macos).
+The release has one wheel for Apple silicon and one for Intel Macs. Each holds
+the built programs. Nothing is compiled at the installation, and akdbx needs no
+Python, compiler or Homebrew package to run:
 
 ```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install /path/to/akdbx-VERSION-py3-none-any.whl
+npm install -g akdbx
+# or, with a wheel from the release:
+pipx install ./akdbx-VERSION-py3-none-macosx_11_0_arm64.whl
 ```
 
 Use an existing local KDBX file in a directory owned by your user, without
@@ -45,7 +40,7 @@ key as [Private HTTPS pages](private-pages.md) describes. Installing a local
 certificate authority is a separate setup decision. Then start the broker:
 
 ```sh
-.venv/bin/akdbx --unlock-origin https://localhost:9443 serve /absolute/path/to/vault.kdbx \
+akdbx --unlock-origin https://localhost:9443 serve /absolute/path/to/vault.kdbx \
   --tls-cert /absolute/path/to/localhost.pem --tls-key /absolute/path/to/localhost-key.pem \
   --default-fill-route extension
 ```
@@ -64,8 +59,8 @@ passes through the CLI, shell or agent. Chrome or Edge can use the existing
 extension route:
 
 ```sh
-.venv/bin/akdbx extension install --browser chrome
-.venv/bin/akdbx extension build --output /absolute/path/to/extension
+akdbx extension install --browser chrome
+akdbx extension build --output /absolute/path/to/extension
 ```
 
 Load the built extension (the same generic build as the release's Chrome
@@ -102,7 +97,7 @@ Setup configures the extension route only: it refuses `--cdp-profile` on
 macOS. To add CDP, see [Chromium CDP](#chromium-cdp).
 
 Use `--dry-run --json` to check the plan. The login stage installs
-`~/Library/LaunchAgents/org.akdbx.broker.plist`. It uses the selected Python and
+`~/Library/LaunchAgents/org.akdbx.broker.plist`. It runs the `akdbx` program that ran setup with the selected
 vault, starts locked, and suppresses the unlock link in service output. Setup
 checks the selected RPC socket before starting a broker. If the vault already has a
 broker, use its socket and origin. The LaunchAgent preserves `AKDBX_LOCK_TIMEOUT`
@@ -114,7 +109,7 @@ sleep and wake in the GUI login session. Losing a listening helper locks the vau
 ## Private pages and phone codes
 
 - For the relay, select `--access relay` in setup. Check `relay.connected` in
-  broker status. TLS terminates at the broker. CI exercises a local test relay.
+  broker status. TLS terminates at the broker.
 - For Tailscale Serve, setup prints the verified HTTPS loopback mapping. The
   broker also accepts a Serve backend on its private Unix socket. With the
   default RPC path the backend is `~/Library/Application Support/akdbx/run/u`.
@@ -129,7 +124,7 @@ sleep and wake in the GUI login session. Losing a listening helper locks the vau
   `sms_fill_routes: ["extension", "native"]` and
   `code_browser_configured: false`. The extension applies the CDP code pin's
   field, focus, origin, single-use and expiry checks, and the code never
-  reaches the agent. CI proves this route on macOS in Firefox.
+  reaches the agent.
 - For a Chromium QR capture host, select `--capture-host --capture-browser
   chrome|edge|helium|chromium|brave` and supply `--capture-extension-id ID` after
   loading the capture extension. Setup runs the importer's `install-host
@@ -218,24 +213,7 @@ search only, which macOS 13 added (on an older Mac the CLI refuses the trust
 file with that reason). The examples are for the desktop user `alice` (UID
 501).
 
-First install a Python 3.11 or newer whose files only root can change. The
-broker account runs it, so a file of it that another user can change would run
-that user's code in the broker. The python.org installer lets the `admin` group
-change its framework, and Homebrew's Python belongs to your user. Install
-Python from python.org. Then install its root certificates (this Python does
-not use the macOS keychain, and relay access needs them), and only after that
-make its framework root's only: the certificate step makes the certificate
-file group-writable. Use the folder of the version that you installed:
-
-```sh
-sudo "/Applications/Python 3.12/Install Certificates.command" &&
-  sudo chown -R root:wheel /Library/Frameworks/Python.framework &&
-  sudo chmod -R go-w /Library/Frameworks/Python.framework
-```
-
-`akdbx isolate` checks each file and folder of that Python before it runs it,
-and names the first one that does not belong to root or that a group or other
-users can write. Then, as `alice`:
+As `alice`:
 
 ```sh
 sudo "$(command -v akdbx)" isolate --access tailscale --tailscale-name NAME.TAILNET.ts.net
@@ -268,10 +246,10 @@ changes and makes none; `--json` prints a summary. The command:
 
 1. Makes the hidden account `_akdbx-alice` and its group, with the highest ID
    below 500 that no account or group has, no shell and no password.
-2. Installs akdbx for it in `/opt/akdbx/alice/venv` with
-   `/Library/Frameworks/Python.framework/Versions/Current/bin/python3` (or
-   `--python`), from the release wheel checked against the release's
-   `SHA256SUMS` (or `--wheel`).
+2. Puts the akdbx programs for it in `/opt/akdbx/alice/venv/bin`, in files
+   that only root can change, from the release wheel checked against the
+   release's `SHA256SUMS` (or `--wheel`). `--python` is accepted for older
+   scripts and has no effect.
 3. Stops your own broker (the LaunchAgent `org.akdbx.broker` of `akdbx setup`)
    and keeps it from starting at your next login. When that LaunchAgent
    exists, run the first command while you are logged in: if launchd cannot
@@ -398,8 +376,8 @@ socket accepts you and the broker account only.
 - From 0.46.0, `merge`, `admit` and `merge-status` use the built-in
   engine and the same encrypted snapshot and recovery protocol as Linux.
 - Screen lock and the LaunchAgent need the user's GUI login session. There is
-  no sleep-delay inhibitor. CI tests delivery of the lock notification in that
-  session; a physical sleep/wake cycle and a live tailnet are outside this test.
+  no sleep-delay inhibitor. A physical sleep/wake cycle and a live tailnet are
+  not tested automatically.
 - Safari needs a signed Apple browser wrapper. The fill extension and the
   separate QR capture extension use Chromium or Firefox native messaging, so
   neither runs in Safari.
@@ -408,33 +386,23 @@ socket accepts you and the broker account only.
   then lists `cdp`). From 0.50.1 they also fill native app fields with
   `pin-native-target --mode code`, so status lists `native` too. A window pin has no SMS route on macOS.
 - Android: attached devices only. The managed emulator requires a Linux host
-  with systemd and KVM. CI has no Android device or emulator on macOS:
-  GitHub's arm64 macOS runners have no nested virtualization, so the emulator
-  cannot start there. The macOS proof covers the host side (see Validation).
+  with systemd and KVM. No Android device or emulator is tested on macOS.
 - The Linux privileged secret-sink helper requires Linux peer credentials and
-  systemd; same-user file sinks use the shared POSIX code, with no macOS CI.
-- iOS and iPadOS cannot run this Python broker. This is macOS support only.
+  systemd; same-user file sinks use the shared POSIX code.
+- iOS and iPadOS cannot run this broker. This is macOS support only.
 
 ## Validation
 
-The `Native macOS broker` CI job uses a real Darwin runner for Unix peer
-credentials, private socket RPC, encrypted save/reopen, checked TLS loading
-and unlock, the extension protocol tests, and native field tests against a
-separate AppKit application. The native field tests require the runner’s existing
-Accessibility grant and fail if it is missing. It also installs and removes the
-native host for each supported browser, runs guided setup with the
-LaunchAgent, the capture host and lock notifications in the runner's GUI
-session, and runs peer checks and DOM fills in Chrome, including cards on the
-page and in Adyen, Computop and Stripe frames, and key-file and hardware-key
-unlock on the private page. It runs the Android
-route suite with a fake device. A real loopback adb server stand-in and a
-DevTools forward owned by the runner user pass the kernel owner check.
-`android setup --attach` runs the real check and a stand-in adb, then writes
-the private device file. A stand-in owned by `_www` receives zero bytes from
-setup, probes, helper runs and the DevTools handshake. The `firefox-extension-browser` job runs
-the real Firefox extension on macOS 15. The `macos-extension-browser` job loads
-the built Chromium extension in Chrome for Testing 153 on macOS 15 and runs the
-extension suite, TOTP, and QR capture on the CDP and extension routes, with no
-skips (Google Chrome 137 and later ignore `--load-extension`). The broker job installs the same wheel in the release workflow. Linux simulations are not evidence of native macOS
-behavior. Safari application signing, installation and live browser behavior
+The `macos` CI job runs every Rust and Node.js test on a real Darwin runner:
+peer credentials, private sockets, encrypted saves, TLS, the extension protocol
+and the lock helper program. The native field tests drive a separate AppKit
+application through Accessibility; they need the runner's Accessibility grant.
+The Android and hardware-key tests use simulated devices.
+
+The `macos-browser` job starts the built program with a synthetic vault and
+drives it through Chrome for Testing on the CDP and extension routes. The
+`macos-package` job installs the wheel and the npm package and runs them. The
+[support matrix](support-matrix.md) lists the job for each cell. Tests on Linux
+are not evidence of native macOS behavior.
+Safari application signing, installation and live browser behavior
 belong to the separate Safari extension delivery.

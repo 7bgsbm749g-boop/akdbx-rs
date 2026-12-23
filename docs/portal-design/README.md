@@ -92,17 +92,9 @@ Desktop viewport: 1280 × 900.
 - The raw captures and browser-check reports are kept in the local ignored
   `evidence/` directory; only the six synthetic review images are included here.
 
-The existing regression tests can be run with:
+The tests of the pages run with `cargo test -p akdbx`. The interaction checks use
+only synthetic data and a headless browser with a new profile:
 
 ```sh
-python -m pytest -q tests/test_web_unlock.py tests/test_writes.py \
-  tests/test_cards.py tests/test_totp.py tests/test_import_totp.py \
-  tests/test_upload_contract.py
-```
-
-The portal interaction regression checks use only new synthetic fixtures and an
-isolated browser profile/X server:
-
-```sh
-python -m pytest -q tests/test_portal.py tests/test_portal_browser.py
+python3 -m unittest discover -s tests/e2e -p "test_private_pages.py"
 ```

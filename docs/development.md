@@ -2,37 +2,50 @@
 
 ## Development
 
-```bash
-.venv/bin/pip install -e '.[test]'
-.venv/bin/pytest -q
-```
-
-Card browser tests skip locally if Chrome/Chromium, Xvfb or openssl is missing.
-The foreign-UID listener test requires an explicit opt-in and passwordless
-`sudo -n -u nobody` (`_www` on macOS). It runs the listener from `/` with an
-empty environment, using the first Python that account can execute, and fails
-with each candidate's error when none can. To require both native checks
-locally, install those dependencies and run:
+akdbx is a Rust workspace. `crates/akdbx` has the library and the program,
+`crates/launchers` the two small programs that start it for a browser. You need
+the current stable Rust and a C compiler.
 
 ```bash
-AKDBX_REQUIRE_CARD_CHROMIUM=1 AKDBX_TEST_FOREIGN_UID=1 \
-  .venv/bin/pytest tests/test_cards.py tests/test_card_target.py tests/test_card_chromium.py -q
+cargo build --release --workspace     # target/release/akdbx and the two launchers
+cargo test
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-Card CI enables both requirements and rejects any skipped case.
+On Linux, two groups of tests use real applications and do nothing when one of
+them is missing: the page tests need Google Chrome or Chromium, Xvfb and
+openssl; the native field tests need GTK 3 with PyGObject, Xvfb, a D-Bus session
+and the AT-SPI bus. The packages are in the `linux` job of
+`.github/workflows/tests.yml`.
 
-Merge integration tests run with the package dependencies. Some compatibility
-tests also compare synthetic output with KeePassXC 2.7.10 when installed.
-Tests generate synthetic KDBXs under pytest's temporary directory, with isolated
-RPC and HTTP Unix sockets. Keep temporary fixtures outside every synced vault;
-store retained evidence in the project's gitignored `evidence/` directory, outside
-synced vaults.
-Most fixtures use a reduced KDF cost. `test_full_argon2d_41_profile` separately
-uses KDBX 4.1/AES-256/Argon2d with I=119, M=67108864, P=2, V=19. The suite
-includes the installed CLI, broker, native engine, encrypted replacement, reopen,
-private HTTP form handling, restart receipts and regression boundaries. Its
-test-only identity headers do not test the deployed Tailscale HTTPS proxy,
-native browser input, real vaults, synchronization services, or mobile editors.
+The other tests:
+
+```bash
+node --test tests/*.js                          # extension and page scripts, npm launcher, repository rules
+python -m unittest discover -s tests -p 'test_*.py'   # tools of the release
+python -m unittest discover -s tests/e2e        # the built program with a real browser
+```
+
+They need Node.js 22 and Python 3.11 or newer, without other packages.
+[tests/e2e/README.md](https://github.com/7bgsbm749g-boop/akdbx/blob/main/tests/e2e/README.md) names their settings.
+
+Every test makes its own private folder with synthetic vaults, sockets and
+browser profiles, and uses no broker, browser or display that exists already.
+When you start the program by hand, give it a `--socket` of its own. Keep
+temporary fixtures outside every synced vault.
+
+### Build for another platform
+
+```bash
+cargo zigbuild --release --workspace --target x86_64-unknown-linux-gnu.2.17
+python tools/build_wheel.py target/x86_64-unknown-linux-gnu/release manylinux_2_17_x86_64 dist
+```
+
+[cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild) links against an
+older glibc, so the program also starts on older systems. `build_wheel.py`
+refuses a program that needs a newer glibc than the wheel's name promises. For
+your own computer, use `target/release` and `linux_x86_64`.
 
 ## Exact-byte snapshot admission (0.8.0 review prototype)
 
@@ -66,25 +79,9 @@ entry moves/recycle deletes and root modification propagation remain conflicts;
 this patch does not prove unrestricted native phone sync. No production or
 native iPhone test is claimed.
 
-## Password destination regression checks
-
-`tests/test_browser_password.py` uses synthetic credentials, temporary Chrome
-profiles, loopback HTTPS pages and separate Xvfb desktops (never the shared
-desktop). It reproduces the former X11 omnibox delivery and checks direct DOM
-saved/generated fills, login without Tab, wrong-field/selector/type changes,
-replacement, focus restoration, tab changes, navigation and commit refusal.
-`tests/test_password_endpoint.py` checks endpoint configuration and pin cleanup.
-Existing native X11 tests cover the remaining window-pin transport.
-Optional browser tests require Xvfb, Chromium, OpenSSL, xdotool and ImageMagick;
-record skips explicitly. Store test output and temporary files outside project
-checkouts, for example with pytest `--basetemp` in a private evidence directory.
-Run heavy batches through the configured resource-manager queue.
-
 ## Rename from agentic-kdbx (0.9.2)
 
-The project, Python distribution, Python package and agent skill are named
-`akdbx`. The command remains `akdbx`; new integrations import `akdbx` and invoke
-`$akdbx`. The old `agentic_kdbx` import remains a compatibility alias.
+The project, package, command and agent skill are named `akdbx`.
 
 New brokers use `akdbx/akdbx.sock` under `XDG_RUNTIME_DIR`, or
 `/tmp/akdbx-UID/akdbx.sock` without it. Without `XDG_RUNTIME_DIR` (for example

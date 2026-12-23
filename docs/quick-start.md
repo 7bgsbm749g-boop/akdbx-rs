@@ -4,20 +4,29 @@ Install akdbx, then run one guided command (0.27.0+; also available on macOS
 from 0.49.0):
 
 ```sh
-npm install -g akdbx   # or a release wheel, or `pip install -e .` in a checkout
+npm install -g akdbx
 akdbx setup
 ```
 
-The [npm package](https://www.npmjs.com/package/akdbx) holds the same release
-wheel. At its first run it makes a private Python environment and installs the
-wheel there; it needs Python 3.11 or newer with the `venv` module. See
-[npm/README.md](https://github.com/7bgsbm749g-boop/akdbx/blob/main/npm/README.md).
+akdbx is a built program for Linux (x86-64 and arm64, glibc 2.17 or newer), macOS 11
+or newer (Apple silicon and Intel) and Windows 10/11 (x86-64). Choose one way to
+install it:
+
+| Way | Command | Needs |
+| --- | --- | --- |
+| [npm](https://www.npmjs.com/package/akdbx) | `npm install -g akdbx` | Node.js 18 or newer. The package holds the release wheels, and its first run unpacks the programs of your platform into a private folder; see [npm/README.md](https://github.com/7bgsbm749g-boop/akdbx/blob/main/npm/README.md) |
+| pipx, uv or pip | `pipx install ./WHEEL`, `uv tool install ./WHEEL` or `pip install ./WHEEL` with the wheel of your platform from the [release](https://github.com/7bgsbm749g-boop/akdbx/releases) | A Python with that tool for the installation only: the wheel holds built programs and has no Python dependencies |
+| Source | `cargo build --release --workspace` in a checkout, then `target/release/akdbx` | Rust and a C compiler; see [Development](development.md) |
+
+Keep the three programs `akdbx`, `akdbx-browser-import` and
+`akdbx-extension-host` in one folder: the two small ones start the `akdbx`
+beside them.
 
 It asks a few questions with defaults and takes you from install to a working
 broker. The broker is the only required part; every other stage is optional
 and can be skipped (`--skip STAGE`):
 
-1. **System check**: Python, the desktop (Linux X11/Wayland, macOS or Windows), and optional
+1. **System check**: the desktop (Linux X11/Wayland, macOS or Windows), and optional
    tools (mkcert, Tailscale, Chromium browsers). It
    reports gaps and installs no system software.
 2. **Vault**: your existing `.kdbx` file and key file, checked with the

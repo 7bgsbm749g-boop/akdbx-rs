@@ -63,20 +63,19 @@ private page shows the same code. Check the code and tick the box. From
 0.101.0, select **Pair with a passkey** to use your vault unlock passkey or
 security key. You can still use the master password. Every value
 is sealed with AES-256-GCM to the extension, so the native host relays only
-ciphertext. This adds `cryptography` as a runtime dependency. Origin
+ciphertext. Origin
 and frame identity come from the browser, never from page content; cards go
 only to a frame of the merchant's own site or of a processor origin on the
 built-in list or the user's approved list, below frames of the top page's origin. On
 Linux, Chromium-family hosts use the browser’s `NativeMessagingHosts` folder.
 Run `akdbx extension info` to see each location. From 0.49.0,
-`extension_host_browsers` in `status` lists the supported installer names. From 0.31.1 the Linux and macOS launcher names the folder
-of the akdbx that installed it, so the host runs that akdbx even when the
-interpreter has another one; see [host launcher](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/extension.md#host-launcher-0311).
+`extension_host_browsers` in `status` lists the supported installer names. From 0.31.1 the Linux and macOS launcher names
+the akdbx program that installed it, so the host runs that akdbx even when
+another one is on `PATH`; see [host launcher](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/extension.md#host-launcher-0311).
 See [the extension route](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/extension.md)
 and [Windows setup](windows.md#browser-extension-route). The real-browser
-checks (`tests/test_extension_browser.py`) run on Windows in CI and on Linux
-with a Chromium that loads unpacked extensions (`AKDBX_TEST_EXTENSION_BROWSER`,
-for example Chrome for Testing).
+checks (`tests/e2e/test_extension.py`) run in CI with Chrome for Testing,
+because Google Chrome loads no unpacked extension from its command line.
 
 Install steps for Windows and Helium are in
 [Windows setup](windows.md#browser-extension-route). Pairing lasts until the

@@ -228,8 +228,7 @@ merely because its capsule ledger retained originals.
 
 akdbx 0.46.0 and later use the built-in `akdbx-native-v1` engine on Linux, macOS and
 Windows. All three platforms reuse the unlocked broker's credentials in memory.
-Install the Python package and its dependencies with `pip install .`. The
-preservation verifier uses the bundled dependency on PyKeePass 4.2.0. No
+The engine and the preservation verifier are part of the `akdbx` program. No
 KeePass or KeePassXC program is required.
 
 The merge matches entries and groups by UUID. It
@@ -328,14 +327,14 @@ Do this only after the source repair thread has finished and its exact tested
 commit/report has been reviewed. The development thread does not activate code
 or merge real vaults.
 
-1. Install the reviewed, tested package/commit into the broker's environment. For a
-   source checkout, select the tested commit and run `.venv/bin/pip install -e .`.
-   Keep the native dependency above available. Preserve existing uncommitted
+1. Install the reviewed, tested wheel for the broker. For a
+   source checkout, select the tested commit and run
+   `cargo build --release --workspace`. Preserve existing uncommitted
    work; do not reset a checkout or force-push.
    Resolve the absolute CLI path from private deployment configuration. Verify
-   that its interpreter imports `akdbx` from the reviewed installation. For an
-   editable installation, verify the reviewed checkout commit and confirm that
-   the loaded source has no unreviewed changes;
+   that it is the program of the reviewed installation. For a source build,
+   verify the reviewed checkout commit and confirm that
+   the built source has no unreviewed changes;
    for a packaged installation, verify the reviewed artifact. A matching version
    and capability set alone do not establish code identity.
 2. End pending fills/resets with the broker's owner. Before stopping an older
@@ -348,7 +347,7 @@ or merge real vaults.
    Never extract a key, hot-patch memory, or start a second unlock service.
 3. Start the installed CLI with the intended target, original socket, key-file
    option (if any), desktop environment and existing private HTTPS mapping:
-   `/VERIFIED/DEPLOYMENT/.venv/bin/akdbx --socket /KNOWN/PRIVATE/broker.sock serve /INTENDED/base.kdbx`.
+   `/VERIFIED/DEPLOYMENT/bin/akdbx --socket /KNOWN/PRIVATE/broker.sock serve /INTENDED/base.kdbx`.
    Replace the CLI placeholder with the verified absolute path; do not resolve
    this startup command through PATH. The CLI does not create a launch receipt.
    The owner must create one as part of this launch, before accepting work.

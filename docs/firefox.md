@@ -71,7 +71,7 @@ Release Firefox installs an add-on permanently only when Mozilla signed it.
 From fill extension 0.19.0 (akdbx 0.55.0) the add-on is one generic
 build for every user, so Mozilla signs it once per release: the GitHub
 release attaches `akdbx-extension-firefox-VERSION.xpi`, listed in
-`SHA256SUMS` and covered by a build-provenance attestation like the wheel.
+`SHA256SUMS` and covered by a build-provenance attestation like the wheels.
 Mozilla signs it on addons.mozilla.org (AMO) through the **unlisted**
 channel: Mozilla's self-distribution route, where the add-on is not listed on
 AMO, Mozilla reviews and signs every submission, and the developer
@@ -111,9 +111,9 @@ the popup asks once to confirm the broker address
 
 ### How the release signs
 
-The Release workflow's `extension` job installs the released wheel, writes
+The Release workflow's `extension` job installs the released Linux wheel, writes
 the Chrome and Firefox archives with `akdbx extension pack`, and runs
-`python -m akdbx.firefox_signing --output ext --timeout 1200` with the AMO
+`akdbx firefox-signing-program --output ext --timeout 1200` with the AMO
 API key in the GitHub Actions secrets `AMO_JWT_ISSUER` and `AMO_JWT_SECRET`
 (only this step sees them). The step:
 
@@ -125,11 +125,10 @@ API key in the GitHub Actions secrets `AMO_JWT_ISSUER` and `AMO_JWT_SECRET`
 - waits for AMO's validation, creates the version on the add-on
   `akdbx@akdbx.org` (the first upload created it) and attaches a source
   archive: Mozilla asks for the source of generated code, and content.js is
-  filled in from akdbx's Python modules. The source archive holds the akdbx
-  package that built the files (no compiled files, no Android helper binary),
-  a BUILD.md that explains the generation and a `rebuild.py`;
-  `python rebuild.py OUT` rebuilds every submitted file and the uploaded
-  archive byte for byte;
+  filled in from scripts in akdbx's source. The source archive holds the
+  source that built the files (no compiled files, no Android helper binary)
+  and a BUILD.md that explains the generation and rebuilds every submitted
+  file and the uploaded archive byte for byte;
 - waits for the signature, downloads the signed XPI and checks that it holds
   exactly the submitted files plus a complete set of Mozilla's signature
   files under `META-INF/` (an unsigned copy is refused).
@@ -140,7 +139,7 @@ on AMO and resumes it (source archive if missing, review, download); nothing
 is uploaded twice. AMO review can take minutes, sometimes hours: the step is
 bounded (20 minutes in the workflow). If AMO has the version and only the
 review is still running then, the step exits 4 (`state: "pending"`) and the
-release publishes the wheel, the sdist, both ZIPs and the npm package anyway.
+release publishes the wheels, both ZIPs and the npm package anyway.
 Its notes then say that the signed Firefox add-on is not available yet, and
 the `firefox-signature` job waits up to 5.5 hours more for the same version.
 When Mozilla signs it, the job adds `akdbx-extension-firefox-VERSION.xpi`
@@ -149,8 +148,8 @@ rewritten) and a build-provenance attestation, and changes that paragraph of
 the notes. If that job also ends first, re-run it. Any other failure (a
 refusal, or a time-out in any stage but the review of a version that AMO has)
 publishes nothing: re-run the failed release jobs. When the secrets are not set, the step prints
-`state: "unsigned"` and exits 3, and the release still publishes the wheel,
-the sdist and both ZIPs, with a release-notes line that it has no signed
+`state: "unsigned"` and exits 3, and the release still publishes the wheels
+and both ZIPs, with a release-notes line that it has no signed
 Firefox add-on. A version that AMO disabled, rejected or deleted can never be
 used again: bump the fill extension version
 ([Extension version](releasing.md#extension-version)).
@@ -176,7 +175,7 @@ Origin changes that the broker's identity key signs need no new file.
   signing step's environment. No broker holds it.
 - For each AMO request the step signs a JSON Web Token (HS256, a unique
   `jti`, valid for 60 seconds; AMO allows at most 300). A child process
-  (`akdbx/amo_https.py`, standard library only) sends that one request and is
+  (the same program with the word `firefox-signing-request`) sends that one request and is
   stopped at a fixed deadline. The child gets the token on standard input,
   never the secret: its environment has no `AMO_JWT_ISSUER` or
   `AMO_JWT_SECRET`, and nothing goes into argv.
@@ -187,7 +186,7 @@ Origin changes that the broker's identity key signs need no new file.
   and any copy of the key in it is withheld. The step prints only the file
   name, version, size and SHA-256.
 
-akdbx calls the AMO v5 API from Python rather than running `web-ext sign`:
+akdbx calls the AMO v5 API itself rather than running `web-ext sign`:
 that needs Node.js and the secret in its environment or command line, and a
 signing child that holds only one-minute tokens keeps the secret in one
 process.
@@ -296,33 +295,15 @@ over it. akdbx therefore uses the paired extension for Firefox. See the
 
 ## Validation
 
-`tests/test_firefox_browser.py` loads the actual built add-on into a fresh
-Firefox profile and connects through a unique native host to a synthetic
-broker. It exercises main and child documents, a two-field child login, TOTP,
-SMS codes in the main and a same-origin child document (with replay, a hidden
-field, a wrong frame URL and a reloaded page refused), generated-password delivery, merchant card fields, and Adyen, Computop and both
-Stripe frame types. A loopback TLS fixture serves all processor pages. The suite
-also checks identity notification events, the toolbar popup's trusted click
-on a login, an address (with the identity pin's checks, 0.15.0) and a texted
-code (0.15.0); no Firefox test fills a TOTP code or a card from the popup. The
-QR tests also run with `<all_urls>` host access. For `capture-secret`
-and `capture-totp`, it reopens a disposable encrypted vault to verify the
-result. From fill extension 0.19.0 every session confirms the broker
-address with a trusted click in the toolbar popup before it pairs, and the
-suite checks that the generic build opens no page before that click and binds
-the key after it, on a broker at a fresh loopback origin (not the default),
-and that the users of two brokers (own origins, keys and vaults) load the same
-archive and each fill from their own broker. It also loads the release's
-Firefox archive (the one AMO signs) and fills a password through it (the
-broker reports it `current`). `tests/test_firefox_signing.py` runs the
-release's signing step against a fake AMO over loopback TLS (the real child
-process, AMO's status codes and messages, a re-run of the same tag, no
-request to Mozilla). In the Linux Firefox job, Mozilla's `addons-linter`
-10.16.0 (the validator AMO runs on uploads) checks that archive and must find
-no error. CI runs this suite on Linux, macOS and Windows with Firefox 161, and on
-Linux with the minimum supported version, Firefox 153. The
-[support matrix](support-matrix.md#extension-route-firefox) lists each Firefox
-operation and its CI job.
+`tests/test_fill_extension.js` runs the scripts of the built Firefox extension
+under Node.js: the first-use confirmation, the field checks, frames, codes and
+the popup. The Rust tests cover the native host, the channel and the release's
+signing step against a simulated AMO: its status codes and messages, a re-run
+of the same tag, and no request to Mozilla. No CI job starts a real Firefox.
+Before a release that changes the extension, load the Firefox build as a
+temporary add-on, confirm the broker address, pair, and fill a synthetic login.
+The [support matrix](support-matrix.md#extension-route-firefox) lists each
+Firefox operation.
 
 The Firefox integration follows Mozilla's
 [native-messaging contract](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Native_messaging)

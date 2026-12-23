@@ -45,7 +45,7 @@ session.
 | Add an authenticator app to a website account (enrollment, such as GitHub 2FA) | [Automatic authenticator enrollment](references/totp-enrollment.md) |
 | Create or change a password, save SSO, email-code or passkey-only accounts, add an origin, edit, move or delete an entry, create a group, store a key file | [Password writes](references/password-writes.md), [write-result notifications](references/write-notifications.md) |
 | Capture a secret a site shows once | [Secret capture](references/secret-capture.md) |
-| Capture an existing Namecheap key, check IP controls or verify the domain count | [Namecheap API Access](references/secret-capture.md#namecheap-api-access-01020) |
+| Capture an existing Namecheap key, check IP controls or verify the domain count | [Namecheap API Access](references/secret-capture.md#namecheap-api-access-01025) |
 | Use a vault SSH key for ssh, or sign Git commits with it | [SSH keys and Git signing](references/ssh.md) |
 | Vault locked: wait for unlock | [Unlock notifications](references/unlock-notifications.md) |
 | Unlock link blocked (`unlock_blocked: true` or `akdbx.unlock-blocked`) | [Blocked unlock link](#blocked-unlock-link) |
@@ -157,8 +157,8 @@ step that you will take, or the akdbx change that removes the blocker.
 ## Setup and status
 
 The CLI is not on `PATH` everywhere. Find its absolute path in the private
-deployment configuration (for example `/path/to/akdbx/.venv/bin/akdbx`, or
-`CHECKOUT\.venv\Scripts\akdbx.exe` on Windows). Set `AKDBX_UNLOCK_ORIGIN` (or
+deployment configuration (for example `/path/to/bin/akdbx`, or
+`FOLDER\akdbx.exe` on Windows). Set `AKDBX_UNLOCK_ORIGIN` (or
 the global `--unlock-origin`) to the deployment's configured HTTPS origin
 before any broker call. With neither set, the CLI (0.26.0+) uses the origin of
 an enabled [akdbx relay](#the-akdbx-relay) from its private folder, then

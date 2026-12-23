@@ -202,7 +202,6 @@ Use JDK 17, Gradle 8.11.1 and Android SDK 35. From the repository root run
 
 ```sh
 gradle -p android/provider --no-daemon testDebugUnitTest lintDebug assembleDebug assembleDebugAndroidTest assembleRelease
-python -m pytest -q tests/test_mobile.py
 ```
 
 The debug APK has a separate application ID and data directory. Use it only
@@ -268,9 +267,3 @@ select AKDBX again. Check that the field stays empty until you approve again
 and select the account. Verify the new code against the public RFC 6238
 SHA-1 test key with six digits. The runner expects two requests and reports
 `INSTRUMENTATION_CODE: -1` on success.
-
-To run the Android Keystore integration test, install both debug APKs on a fresh
-test emulator. Set `AKDBX_PROVIDER_LAB_ADB` to an executable that runs adb with
-that emulator's serial. Run `python -m pytest -q tests/test_mobile.py` again.
-The fixture connects the app to a temporary TLS listener with its own test
-certificate and KDBX. No phone-wide trust settings change.

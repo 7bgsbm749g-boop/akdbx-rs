@@ -44,7 +44,7 @@ there, and callback URLs remain private bearer credentials.
    evidence or user-facing output. Register it through the CLI:
 
    ```bash
-   /absolute/path/to/akdbx/.venv/bin/akdbx subscribe-unlock --blocked-events \
+   /absolute/path/to/akdbx subscribe-unlock --blocked-events \
      --webhook-url-file /private/temporary/url-file
    ```
 
@@ -143,8 +143,8 @@ pending task before acting. A cancelled request already in flight cannot be
 retracted.
 
 ```bash
-/absolute/path/to/akdbx/.venv/bin/akdbx unlock-subscription-status SUBSCRIPTION_ID
-/absolute/path/to/akdbx/.venv/bin/akdbx unsubscribe-unlock SUBSCRIPTION_ID
+/absolute/path/to/akdbx unlock-subscription-status SUBSCRIPTION_ID
+/absolute/path/to/akdbx unsubscribe-unlock SUBSCRIPTION_ID
 ```
 
 Receipts expose only the subscription ID, state and attempt count. States are

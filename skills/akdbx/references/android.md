@@ -386,25 +386,9 @@ true` for a debug build, so the operator always sees it.
 - Tested on an Android 15 (API 35) Google Play emulator with Chrome 124 and
   Google Play services 26.45. A physical device over USB uses the same path but
   was not tested; the device must have USB debugging on.
-- `tests/test_android_emulator.py` (0.52.0+) runs on a real emulator
-  through the real broker, CLI and helper: on a Chrome page, a login, a
-  generated password from pin through commit, `capture-secret` from pin
-  through save, a text-key `capture-totp` through the pending code and
-  `commit-totp`, a card field, an identity with and without `--notify-page`,
-  an SMS code, and their refusals (another site, a used pin, a value or key
-  that changes after the pin, covered text, an editable field, prose). With
-  `AKDBX_TEST_ANDROID_COLD_BOOTS=N` it cold-boots a managed emulator N times
-  and fills a generated password at once each time. It needs KVM, so it runs
-  on a Linux host by hand, not in CI:
-
-  ```sh
-  AKDBX_TEST_ANDROID_DEVICES=/path/devices.json AKDBX_TEST_ANDROID_DEVICE=NAME \
-    python -m pytest -rs tests/test_android_emulator.py
-  ```
-
-  The device file is the broker's format. Chrome must have finished its
-  first-run screens, and the device needs network access to
-  `https://example.com`, whose document the tests replace with synthetic forms.
+- CI has no emulator, because it needs KVM. It checks the Android route with a
+  stand-in device. Check a new Android or Chrome version by hand on a test
+  emulator, with a synthetic vault only.
 - Managed emulators need Linux: their worker runs as a systemd user unit
   with a private runtime directory, and the stock image is x86-64 for KVM.
   On macOS and Windows the broker refuses a managed entry with that reason.
