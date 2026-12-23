@@ -85,7 +85,8 @@ fn a_late_reply_refuses_and_the_connection_still_works() {
     let browser = DevTools::for_tab(&tab);
     let endpoint = endpoint::Endpoint { port: browser.port, path: fake::PATH.into() };
     let mut connection =
-        cdp::Connection::open(cdp::connect(browser.port).unwrap(), &endpoint, PASSWORD_LIMITS).unwrap();
+        cdp::Connection::open(cdp::connect(browser.port).unwrap(), &endpoint.to_string(), PASSWORD_LIMITS)
+            .unwrap();
     let start = Instant::now();
     assert!(connection.call_within("Slow", json!({}), None, Duration::from_millis(40)).is_err());
     assert!(start.elapsed() < Duration::from_millis(140));
@@ -114,7 +115,7 @@ fn messages_have_a_limit_in_size_and_number() {
         let browser = serve(messages, size);
         let endpoint = endpoint::Endpoint { port: browser.port, path: fake::PATH.into() };
         let socket = cdp::connect(browser.port).unwrap();
-        let mut connection = cdp::Connection::open(socket, &endpoint, limits).unwrap();
+        let mut connection = cdp::Connection::open(socket, &endpoint.to_string(), limits).unwrap();
         assert_eq!(connection.call("Any", json!({}), None).is_ok(), works, "{messages} {size}");
     }
 }
@@ -142,7 +143,12 @@ fn a_redirect_or_another_answer_is_no_connection() {
         });
         let endpoint = endpoint::Endpoint { port: browser.port, path: fake::PATH.into() };
         assert!(
-            cdp::Connection::open(cdp::connect(browser.port).unwrap(), &endpoint, PASSWORD_LIMITS).is_err()
+            cdp::Connection::open(
+                cdp::connect(browser.port).unwrap(),
+                &endpoint.to_string(),
+                PASSWORD_LIMITS
+            )
+            .is_err()
         );
         drop(browser);
         let sent = String::from_utf8(seen.lock().clone()).unwrap().to_lowercase();

@@ -67,7 +67,7 @@ pub fn open(
     let connection = match profile {
         Profile::Folder(path) => {
             let endpoint = read_endpoint(path, &[])?;
-            Connection::open(connect(endpoint.port)?, &endpoint, limits)?
+            Connection::open(connect(endpoint.port)?, &endpoint.to_string(), limits)?
         }
         Profile::Live(browser) => {
             struct Release<'a>(&'a dyn LiveBrowser);
@@ -82,7 +82,7 @@ pub fn open(
                 Some(socket) => socket,
                 None => connect(endpoint.port)?,
             };
-            Connection::open(socket, &endpoint, limits)?
+            Connection::open(socket, &endpoint.to_string(), limits)?
         }
     };
     Ok(Box::new(connection))

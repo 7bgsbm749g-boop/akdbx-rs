@@ -1,28 +1,46 @@
 //! The broker: it holds the open vault, answers without secrets, and delivers a secret only into a checked field.
 //!
-//! Lock order: the unlock link, the vault session, the vault lock, then the short locks (`state`, the write
-//! store and those of the components). A short lock is never held while another component runs.
+//! Lock order: the unlock link, the vault session, the vault lock, then the short locks (the link's token, `state`,
+//! the write store and those of the components). A short lock is never held while another component runs, except
+//! where a change of the unlock link and its notice must be one step.
 
 mod dispatch;
+mod fill;
+pub mod link;
 mod search;
 #[cfg(unix)]
 pub mod serve;
 mod session;
+pub mod settings;
 
+use crate::android_route::AndroidTargets;
+use crate::browser_password::BrowserPasswords;
 use crate::clock::Clock;
 use crate::entries::Fields;
 use crate::failure::{Failure, Outcome};
+use crate::fill_approvals::FillApprovals;
+use crate::fill_log::{FillLog, Note};
 use crate::json::Value;
+use crate::native_fields::NativeFields;
+use crate::notifications::{
+    CardSaveNotifications, PairingNotifications, SmsNotifications, UnlockNotifications, WriteNotifications,
+};
 use crate::persistence::VaultStore;
 use crate::random;
 use crate::site_url::Origin;
+use crate::target::WindowRoute;
 use crate::text;
 use crate::vault_lock::VaultSession;
 use crate::writes::{Kind, Writes};
 use akdbx_kdbx::{Entry, Vault};
 use indexmap::IndexMap;
+use link::UnlockLink;
 use parking_lot::{Mutex, ReentrantMutex, ReentrantMutexGuard};
-use std::sync::Arc;
+pub use settings::Settings;
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -75,6 +93,13 @@ struct State {
     vault: Option<Arc<OpenVault>>,
     /// In the order of their issue, so that the oldest go first at the limit.
     handles: IndexMap<String, Handle>,
+    /// The private address that a locked answer names.
+    unlock_url: Option<String>,
+}
+
+thread_local! {
+    /// What the fill log learns about the fill that this thread runs.
+    static NOTE: RefCell<Option<Note>> = const { RefCell::new(None) };
 }
 
 pub struct Broker {
@@ -88,22 +113,24 @@ pub struct Broker {
     pub keyboard_lock: Mutex<()>,
     state: Mutex<State>,
     pub writes: Writes,
+    /// Set once, when the private pages start.
+    link: OnceLock<UnlockLink>,
+    /// The lock requests that this broker took. One that comes while a session is handed over ends the hand-over.
+    locks: AtomicU64,
+    pub windows: Box<dyn WindowRoute>,
+    pub native: NativeFields,
+    pub passwords: BrowserPasswords,
+    pub android: AndroidTargets,
+    pub fill_log: FillLog,
+    pub fill_approvals: FillApprovals,
+    pub unlock_notifications: Arc<UnlockNotifications>,
+    pub card_save_notifications: CardSaveNotifications,
+    pub write_notifications: WriteNotifications,
+    pub pairing_notifications: PairingNotifications,
+    pub sms_notifications: SmsNotifications,
 }
 
 impl Broker {
-    pub fn new(vault: Option<OpenVault>, lock_timeout: u64, clock: Clock, wall_clock: Clock) -> Broker {
-        Broker {
-            session: VaultSession::new(lock_timeout, vault.is_some()),
-            clock,
-            wall_clock,
-            handle_ttl: HANDLE_TTL,
-            vault_lock: ReentrantMutex::new(()),
-            keyboard_lock: Mutex::new(()),
-            state: Mutex::new(State { vault: vault.map(Arc::new), ..Default::default() }),
-            writes: Writes::default(),
-        }
-    }
-
     pub fn lock_vault(&self) -> ReentrantMutexGuard<'_, ()> {
         self.vault_lock.lock()
     }
@@ -200,26 +227,88 @@ impl Broker {
         Ok(())
     }
 
+    // ----- the unlock link -----
+
+    /// Start the private pages at `base`: from now on the vault can be opened there.
+    pub fn serve_link(&self, database: PathBuf, keyfile: Option<PathBuf>, base: String) -> &UnlockLink {
+        self.link.get_or_init(|| {
+            let notifications = self.unlock_notifications.clone();
+            let link = UnlockLink::new(
+                notifications,
+                database,
+                keyfile,
+                base.clone(),
+                self.wall_clock.clone(),
+                self.clock.clone(),
+            );
+            // The fill budget and its passkeys belong to one vault file, as the security keys do.
+            self.fill_approvals.set_vault(link.quick.vault());
+            self.state.lock().unlock_url = Some(link.url());
+            self.writes.set_public_base(Some(base));
+            link
+        })
+    }
+
+    pub fn link(&self) -> Option<&UnlockLink> {
+        self.link.get()
+    }
+
+    /// The present link used all its failed attempts.
+    pub fn unlock_blocked(&self) -> bool {
+        self.link().is_some_and(UnlockLink::is_blocked)
+    }
+
+    /// The number of the present unlock link. Approval pages end with the link that made them.
+    pub fn link_generation(&self) -> u64 {
+        self.link().map_or(0, UnlockLink::generation)
+    }
+
+    pub fn unlock_url(&self) -> Option<String> {
+        self.state.lock().unlock_url.clone()
+    }
+
+    /// Change the unlock link in one step with the state that a new unlock subscription reads. The change gets the
+    /// private address that locked answers name.
+    fn with_unlock_state(&self, change: impl FnOnce(&mut Option<String>)) {
+        change(&mut self.state.lock().unlock_url);
+    }
+
+    /// A blocked or replaced link ends every pairing page.
+    fn revoke_pairings(&self) {
+        self.fill_approvals.revoke_pairings();
+    }
+
     // ----- hooks for the components -----
 
     /// Tell the page subscriptions how a private write ended.
-    pub fn publish_write(&self, _handle: &str, _kind: Kind, _private_page: bool, _state: &str) {}
+    pub fn publish_write(&self, handle: &str, kind: Kind, private_page: bool, state: &str) {
+        if kind == Kind::Card {
+            self.card_save_notifications.publish_save(handle, state);
+        }
+        if private_page {
+            self.write_notifications.publish_save(handle, state);
+        }
+    }
 
     /// The entries that a person selected in a browser belong to an earlier revision now.
     pub fn clear_selections(&self) {}
 
-    /// The number of the present unlock link. Approval pages end with the link that made them.
-    pub fn link_generation(&self) -> u64 {
-        0
+    /// Tell the fill log which entry the running fill uses.
+    fn note_entry(&self, entry: &EntryRef) {
+        self.note_fill(|note| note.add_entry(entry.vault(), entry.entry));
     }
 
-    /// Tell the fill log which entry the running fill uses.
-    fn note_entry(&self, _entry: &EntryRef) {}
-
     /// The fill log names the staged entry of a generated password.
-    pub fn note_generated(&self, _values: &Fields, _mode: &'static str) {}
+    pub fn note_generated(&self, values: &Fields, mode: &'static str) {
+        self.note_fill(|note| {
+            note.title = Some(values.get("title").cloned());
+            note.site = Some(values.get("url").cloned());
+            note.mode = Some(mode.to_owned());
+        });
+    }
 
-    pub fn fill(&self, _source: Source, _request: &crate::json::Object, _ready: &dyn Fn() -> bool) -> Value {
-        crate::json::refused("autofill failed")
+    /// Tell the fill log about the fill that this thread runs. Without one this does nothing.
+    pub fn note_fill(&self, change: impl FnOnce(&mut Note)) {
+        NOTE.with_borrow_mut(|note| note.as_mut().map(change));
     }
 }
