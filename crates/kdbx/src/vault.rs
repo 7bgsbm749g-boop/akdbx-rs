@@ -473,6 +473,11 @@ impl Entry {
         vault.doc().text(self.value(vault, key)?)
     }
 
+    /// Whether the entry has the field, also when it is empty.
+    pub fn has_field(self, vault: &Vault, key: &str) -> bool {
+        self.string(vault, key).is_some()
+    }
+
     pub fn is_protected(self, vault: &Vault, key: &str) -> bool {
         self.value(vault, key).and_then(|node| vault.doc().attribute(node, "Protected")) == Some("True")
     }
