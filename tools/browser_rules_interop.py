@@ -11,13 +11,16 @@ import json
 import os
 import random
 import re
+import socket
 import subprocess
 import sys
 import tempfile
+import types
 from collections import Counter
 
 from akdbx import (browser_card, browser_code, browser_identity, browser_password, browser_slots, card_processor,
-                   devtools_handoff, field_rules, page_shape, password_frames, processor_records, public_suffix)
+                   devtools_handoff, field_rules, page_shape, password_frames, processor_records, public_suffix, reasons,
+                   runtime)
 from akdbx.target import TargetError
 
 SCRIPTS = {**{name: getattr(browser_password, name) for name in (
@@ -25,6 +28,7 @@ SCRIPTS = {**{name: getattr(browser_password, name) for name in (
     'READ_SELECTOR': browser_password.READ_SELECTOR.pattern, 'FIELD_RULES': field_rules.FIELD_RULES,
     'DIAGNOSE': field_rules.DIAGNOSE, 'DIGIT_BOXES': field_rules.DIGIT_BOXES, 'STYLE_GUARD': card_processor.STYLE_GUARD,
     'GUARD': card_processor.GUARD, 'PIN_SCRIPT': browser_card.PIN_SCRIPT, 'CODE_PIN_SCRIPT': browser_code.CODE_PIN_SCRIPT,
+    'POPUP_PIN_SCRIPT': browser_identity.POPUP_PIN_SCRIPT, 'DIGIT_PIN_SCRIPT': browser_identity.DIGIT_PIN_SCRIPT,
     'SHAPE_SCRIPT': page_shape.SCRIPT}
 
 HOSTS = ['www.merchant.test', 'pay.merchant.test', 'merchant.test', 'js.stripe.com', 'JS.Stripe.com', 'm.stripe.com',
@@ -130,6 +134,92 @@ class Cards:
         self.connector = connector
 
 
+MANAGERS = {'card': browser_card.BrowserCards, 'identity': browser_identity.BrowserIdentities,
+            'code': browser_code.BrowserCodes}
+
+
+def checkout_pin(kind, request, approved):
+    """The refusal of a request, or `reached` when it comes to the browser."""
+    def connector(profile):
+        raise Reached()
+    pins = MANAGERS[kind]('/nonexistent/profile', connector=connector)
+    pins.approved = lambda: approved
+    try:
+        pins.pin(request)
+    except Reached:
+        return 'reached'
+    except browser_slots.SlotError as error:
+        return str(error)
+    except Exception as error:
+        return [getattr(error, 'reason', None), browser_card.pin_failure(error, kind)]
+
+
+def card_port_file(text):
+    with tempfile.TemporaryDirectory() as folder:
+        with open(os.path.join(folder, 'DevToolsActivePort'), 'w', encoding='utf-8', newline='') as file:
+            file.write(text)
+        os.chmod(file.name, 0o600)
+        found = plain(browser_card.browser_endpoint, os.path.realpath(folder))
+        # The port has no leading zeros in the other implementation.
+        return found and re.sub('(?<=127.0.0.1:)0+', '', found)
+
+
+def served(own, function, *args):
+    """Run a function in a broker of the desktop user, or in one that serves another user."""
+    runtime._client_uid = os.getuid() + 1000 if own else None
+    try:
+        return function(*args)
+    finally:
+        runtime._client_uid = None
+
+
+def accept(request, count, default):
+    fds = list(range(1000, 1000 + count))
+    try:
+        rest, passed = devtools_handoff.accept(request, fds, default)
+    except devtools_handoff.HandoffRefused:
+        return ['refused', len(fds)]
+    if passed is not None:
+        passed._fd = None  # No real descriptor.
+    return [rest, passed is not None, len(fds)]
+
+
+def take_lent(request, copies, default):
+    def copy(connection, value):
+        if not copies:
+            raise OSError()
+        return value
+    sys.modules['akdbx.windows_rpc'] = types.SimpleNamespace(take_lent_handle=copy)
+    fds = []
+    try:
+        return [devtools_handoff.take_lent(request, None, fds, default), len(fds)]
+    except devtools_handoff.HandoffRefused:
+        return ['refused', len(fds)]
+
+
+def own_capabilities(own, *profiles):
+    password, card, identity, code = profiles
+    of = lambda profile: types.SimpleNamespace(profile=profile)
+    return served(own, devtools_handoff.capabilities, types.SimpleNamespace(
+        passwords=of(password), card_targets=of(card), identity_targets=of(identity), code_targets=of(code)))
+
+
+def client_handoff(other, caps, payload, route):
+    payload = dict(payload)
+    try:
+        found = devtools_handoff.client_handoff(os.getuid() + (1000 if other else 0), caps, payload, route)
+    except devtools_handoff.Unavailable as error:
+        return [str(error), payload]
+    if found:
+        found['handoff'].close()
+    return [bool(found), payload]
+
+
+def status_rules(caps):
+    return [devtools_handoff.own_account(caps), devtools_handoff.broker_refuses_cdp(caps),
+            devtools_handoff.broker_refuses_sinks(caps)]
+
+
 def passwords():
     return browser_password.BrowserPasswords('/nonexistent/profile')
 
@@ -149,6 +239,16 @@ FUNCTIONS = {
     and browser_password.READ_SELECTOR.fullmatch(text) is not None,
     'pin': lambda request: reaches(lambda _: passwords().pin(request)),
     'frames': lambda request: reaches(lambda _: passwords().frames(request)),
+    'checkout-pin': checkout_pin, 'card-port-file': card_port_file,
+    'failure': lambda started, kind: browser_card.failure(started, kind=kind),
+    'pin-failure': lambda reason, kind: browser_card.pin_failure(browser_card.CardTargetError(reason), kind),
+    'manager-status': lambda kind, configured: MANAGERS[kind]('/x' if configured else None).capabilities(),
+    'accept': accept, 'take-lent': take_lent, 'own-status': own_capabilities, 'status-rules': status_rules,
+    'refusal': lambda own, action: served(own, devtools_handoff.refusal, action),
+    'restrict': lambda own, caps: served(own, devtools_handoff.restrict, caps),
+    'default-route': lambda own, route, configured: served(own, devtools_handoff.windows_default_route, route,
+                                                           '/x' if configured else None),
+    'client-handoff': client_handoff,
     'shape': lambda request: reaches(lambda connector: page_shape.capture(Cards(connector), request)),
 }
 
@@ -251,8 +351,52 @@ def messages():
         yield from (text.replace('none', names) for names in lists)
 
 
+def handoffs(rng, root):
+    """A request with a passed connection, and what the broker's status and the command line make of it."""
+    ids = dict(page_id='P', frame_id='F', top_url='https://a.test/', selector='#field')
+    actions = [*sorted(devtools_handoff.ACTIONS) * 3, 'search', 'pin-target', 7]
+    paths = ['/devtools/browser/a-B9'] * 6 + ['/devtools/browser/', '/devtools/browser/' + 'a' * 81, '/devtools/page/a',
+                                              '/devtools/browser/a\n', '/devtools/browser/é', 1, None]
+    request = dict(action=rng.choice(actions), **ids)
+    for key, chance, values in [('devtools_path', .85, paths), ('route', .5, ['cdp'] * 8 + ['extension', 'native', None, 1]),
+                                ('mode', .5, ['read', 'read', 'password']), ('frame_origin', .4, ['https://a.test', None]),
+                                ('devtools_handle', .1, [1, 500])]:
+        if rng.random() < chance:
+            request[key] = rng.choice(values)
+    default = rng.choice(['cdp', 'extension'])
+    yield 'accept', request, rng.choice([0, 1, 1, 1, 1, 2]), default
+    handle = rng.choice([1, 500, 2**32 - 1, 2**32, 0, -1, True, 1.0, '500', None, 500, 500, 500])
+    yield 'take-lent', request | dict(devtools_handle=handle), rng.random() < .8, default
+    status = {name: rng.choice([True, False, 1, None, [], ['native', 'window', 'cdp'], ['extension'], 'x']) for name in rng.sample(
+        ['native_field_modes', 'target_fill_modes', 'android_fill_modes', 'android_webview_modes', 'native_field_supported',
+         'android_devices_configured', 'android_managed_emulators', 'android_generated_password', 'android_pending_totp',
+         'target_slot_protocol', 'sms_fill_routes', 'other', 'cdp_handoff_protocol', 'broker_own_account',
+         'windows_secret_sink_pipe'], 9)}
+    yield 'restrict', rng.random() < .8, status
+    yield 'status-rules', status
+    profiles = [None, '/a/b', '/a/../c//d/', '/x/', '/']
+    yield 'own-status', rng.random() < .8, *(rng.choice(profiles) for _ in range(4))
+    caps = dict(cdp_handoff_protocol=rng.choice([1] * 16 + [2, True, None, 1.0]))
+    place = root + '/' + rng.choice(['slot1', 'slot1', 'slot1', 'slot2', 'slot5', 'slot10', 'other', 'missing', 'slot2/../slot1'])
+    if rng.random() < .4:
+        caps['browser_profile_root'] = rng.choice([root, root, root, 'relative', 1, root + '/link'])
+    if rng.random() < .8:
+        caps['cdp_handoff_profiles'] = rng.choice([{action: rng.choice([place] * 5 + ['x', 1]) for action in actions[:6]}] * 5 + [[], None])
+    request.pop('devtools_path', None)
+    if rng.random() < .6:
+        request['browser_slot'] = rng.choice(['slot1', 'slot2', 'slot5', 'slot7', 'slot0', '../slot1', 1])
+    yield 'client-handoff', rng.random() < .9, caps, request, rng.choice(['cdp'] * 9 + ['extension'])
+
+
 def cases(rng, count, root):
     make = Cases(rng)
+    kinds = ['card', 'identity', 'code']
+    yield from (('failure', started, kind) for started in (True, False) for kind in kinds)
+    yield from (('pin-failure', reason, kind) for reason in [None, 'other', *reasons.REASONS] for kind in kinds)
+    yield from (('manager-status', kind, configured) for kind in kinds for configured in (True, False))
+    yield from (('refusal', own, action) for own in (True, False)
+                for action in ['', 'ping', 'android-pair', *devtools_handoff.REFUSED, *devtools_handoff.ACTIONS])
+    yield from (('default-route', *case) for case in itertools.product((True, False), ('cdp', 'extension'), (True, False)))
     yield from (('script', name) for name in SCRIPTS)
     yield from (('site', host) for host in hosts())
     yield from (('slot-message', text) for text in messages())
@@ -281,6 +425,16 @@ def cases(rng, count, root):
     capture_fields = dict(field_purpose=['cc-number', 'tel', 'name', 'tel-national'], allow_autocomplete_off=[True], phone_digit=[1, 2, 4, 5],
                           of_last=[1, 2, 4, 8, 9], address_processor=[True], frame_url_sha256=['a' * 64], kind=list(page_shape.KINDS),
                           field=['tel', 'bday', 'name', 'tel-national'], browser_slot=['slot1'], extra=[1])
+    checkouts = {
+        kind: [dict(action=f'pin-{kind}-target', frame_url='https://a.test/', field=field, **{f'{kind}_protocol': 1}, **ids)
+               for field in fields]
+        for kind, fields in [('card', ['cc-number', 'cc-exp']), ('identity', ['tel', 'bday', 'tel-national']),
+                             ('code', ['one-time-code', 'webhook-url'])]}
+    checkout_fields = dict(
+        field_purpose=['cc-number', 'cc-exp', 'tel', 'tel-national', 'one-time-code'], allow_autocomplete_off=[True],
+        phone_digit=[1, 2, 4, 5], of_last=[1, 2, 4, 8, 9], address_processor=[True], frame_url_sha256=['a' * 64],
+        field=[*browser_card.FILL_FIELDS, *browser_identity.WEB_FILL_FIELDS, *browser_code.FIELDS], browser_slot=['slot1'],
+        extra=[1])
     selectors = ['a', '#a', '.b-c', '*', ' ', '>', ' > ', ':nth-child(2)', ':nth-of-type(10)', ':nth-child(0)', '[a]', ',', '1', ':not(a)', 'é', '\n', 'x' * 500]
     ports = ['1', '9222', '65535', '65536', '0', '01', '\n', '\r\n', '/devtools/browser/', '/devtools/page/', 'a-B9', 'a' * 80, '\n', ' ', '１']
     while count > 0:
@@ -311,6 +465,13 @@ def cases(rng, count, root):
         yield 'pin', make.changed(pins, pin_fields)
         yield 'frames', make.changed(frames, dict(page_id=['P'], browser_slot=['slot1'], extra=[1]))
         yield 'shape', make.changed(captures, capture_fields)
+        yield 'card-port-file', rng.choice(ports) + rng.choice(['\n', '\r\n', '\r', '\x0b', '\x1c', '\n\n']) + (
+            '/devtools/browser/' + make.text(ports, 3))
+        request = make.changed(checkouts[kind], checkout_fields)
+        if rng.random() < .6:
+            request |= dict(top_url=url, frame_url=rng.choice([url, other]))
+        yield 'checkout-pin', kind, request, approved
+        yield from handoffs(rng, root)
 
 
 def main():
@@ -321,6 +482,17 @@ def main():
             os.makedirs(os.path.join(root, name))
         os.symlink(root + '/slot1', root + '/slot5')
         os.symlink(root, root + '/link')
+        listener = socket.create_server(('127.0.0.1', 0), backlog=4096)
+        port = listener.getsockname()[1]
+        with socket.create_server(('127.0.0.1', 0)) as closing:
+            free = closing.getsockname()[1]
+        for name, text, mode in [('slot1', f'{port}\n/devtools/browser/a-1', 0o600), ('slot2', f'{port}\n/devtools/browser/b', 0o622),
+                                 ('slot10', f'{free}\n/devtools/browser/c', 0o600), ('other', f'{port}\r\n/devtools/browser/d\r\n', 0o600)]:
+            os.chmod(os.path.join(root, name), 0o700)
+            with open(os.path.join(root, name, 'DevToolsActivePort'), 'w', newline='') as file:
+                file.write(text)
+            os.chmod(file.name, mode)
+        os.chmod(root, 0o700)
         calls = list(cases(random.Random(seed), count, root))
         output = subprocess.run([program], input='\n'.join(map(json.dumps, calls)) + '\n', capture_output=True, text=True, check=True)
         failures, tested = Counter(), Counter()

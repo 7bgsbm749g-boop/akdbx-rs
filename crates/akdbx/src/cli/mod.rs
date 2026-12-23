@@ -8,6 +8,8 @@ mod locate;
 mod output;
 mod receipt;
 pub mod request;
+#[cfg(target_os = "linux")]
+mod restart;
 
 use crate::args::{Exit, Matches, Value};
 use crate::page_url::UrlOptions;

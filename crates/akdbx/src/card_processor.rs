@@ -369,7 +369,8 @@ pub fn checkout_keys(kind: &str, request: &Object) -> Result<Vec<&'static str>> 
     Ok(keys)
 }
 
-const PHONE_DIGIT_BOXES: std::ops::RangeInclusive<i64> = 2..=8;
+/// The numbers of boxes that a split phone number can have.
+pub const PHONE_DIGIT_BOXES: std::ops::RangeInclusive<i64> = 2..=8;
 
 /// The box of a phone-digit pin: its place from 0, and the number of boxes. `None` for an ordinary pin.
 ///
