@@ -18,12 +18,14 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from akdbx import cards, identities, persistence, versions
+from akdbx import cards, identities, persistence, processor_list, ssh_agent, ssh_keys, versions
 from akdbx.broker import Broker, open_vault_with_password
 from akdbx.browser_card import CardTargetError
 from akdbx.browser_slots import SlotError
 from akdbx.persistence import SaveError
 from akdbx.writes import WriteError
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 
 import kdbx_interop as interop
 
@@ -31,6 +33,8 @@ ROOT = Path(__file__).resolve().parent.parent
 PASSWORD = 'synthetic master'
 SIGNERS = ['AB' * 32, 'C1' * 32]
 TOTP = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP'
+PUBLIC_KEY = r'(?:ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256) [A-Za-z0-9+/=]{60,}'
+SHOP = 'https://shop.example/checkout?cart=1'
 
 
 CARD = {'name': 'Synthetic Holder', 'number': '4111111111111111', 'month': '09', 'year': '2099', 'csc': '123'}
@@ -77,7 +81,45 @@ def add_records(vault, groups, chance, wall):
             entry.mtime = datetime.fromtimestamp(wall + chance.choice([10 ** 7, 0]), timezone.utc)
 
 
-def build(path, chance):
+class Seeded:
+    """The synthetic keys that a vault has from the start. What comes from them must be the same on both sides."""
+
+    def __init__(self, chance):
+        self.keys = [ed25519.Ed25519PrivateKey.from_private_bytes(chance.randbytes(32)) for _ in range(3)]
+        self.keys.append(ec.derive_private_key(chance.randrange(1, 2 ** 255), ec.SECP256R1()))
+        self.submitters = f'owner namespaces="akdbx-card-processor" {ssh_keys.public_line(self.keys[0])}\n'
+        lines = [ssh_keys.public_line(key) for key in self.keys]
+        self.known = {*lines, *(ssh_keys.fingerprint(ssh_keys.public_blob(key)) for key in self.keys)}
+
+    def add(self, vault, groups, chance):
+        root = vault.root_group
+        files = [key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.OpenSSH,
+                                   serialization.NoEncryption()) for key in self.keys]
+        if chance.random() < .7:
+            entry = vault.add_entry(root, processor_list.KEY_TITLE, '', '')
+            entry.set_custom_property(processor_list.KEY_MARKER, 'v1')
+            entry.set_custom_property(processor_list.KEY_PRIVATE, files[0].decode(), protect=True)
+        for number in range(chance.choice([0, 0, 1, 2])):
+            notes = [processor_list.OLD_HEADER_LINE, *chance.sample(PROCESSORS, 2), 'a note', ''][chance.randrange(2):]
+            entry = vault.add_entry(root, processor_list.LIST_TITLE, '', '', notes='\n'.join(notes), force_creation=True)
+            entry.set_custom_property(processor_list.LIST_MARKER, 'v1')
+        for number, file in enumerate(files):
+            entry = vault.add_entry(chance.choice(groups), f'SSH {number}', 'git', '')
+            settings = ssh_keys.settings_xml('id')
+            if chance.random() < .3:
+                word = chance.choice(['<AllowUseOfSshKey>true', '<UseConfirmConstraintWhenAdding>false', '<AttachmentName>id'])
+                settings = settings.decode('utf-16').replace(word, word.replace('true', 'false') if 'true' in word else
+                                                             word.replace('false', 'true') if 'false' in word else word + 'x').encode('utf-16')
+            entry.add_attachment(vault.add_binary(file), 'id')
+            entry.add_attachment(vault.add_binary(settings), ssh_keys.SETTINGS_NAME)
+
+
+PROCESSORS = ['https://pay.example.com', 'https://pay.processor.test', 'https://api.processor.test', 'https://frames.other.co.uk',
+              'https://frames.other.co.uk:8443', 'https://js.stripe.com', 'https://co.uk', 'http://pay.example.com', 'https://192.0.2.7',
+              'https://pay.example.com/', 'https://Pay.example.com', 'https://shop.example', 'https://x.shop.example']
+
+
+def build(path, chance, seeded):
     vault = interop.vault_4('aes256', 'argon2d')
     for entry in vault.entries:
         vault.delete_entry(entry)
@@ -110,6 +152,7 @@ def build(path, chance):
                 entry.set_custom_property(key, value)
         if chance.random() < .3:
             entry.set_custom_property('API_KEY', 'captured', protect=True)
+    seeded.add(vault, groups, chance)
     wall = float(int(max(entry.mtime for entry in vault.entries).timestamp() + 86500))
     add_records(vault, groups, chance, wall)
     vault._password = PASSWORD
@@ -202,6 +245,8 @@ class Reference:
                     attempt(identities.last_digits, call['value'], call['count'])]
         if do == 'check-card':
             return check_card(call['card'], call['now'])
+        if do == 'agent':
+            return {'reply': base64.b64encode(ssh_agent.answer(self.broker, base64.b64decode(call['message']))).decode()}
         write = writes.by_token(call['token'], call['kind'])
         if write is None:
             return {'no_page': writes.page_state(call['token'], call['kind'])}
@@ -214,14 +259,16 @@ class Reference:
                                  destination=call['destination'])
         if do == 'submit-totp':
             return writes.submit_totp(write, call['setup'], call['confirmed'])
+        if do == 'approve' and call['kind'] == 'processor':
+            return writes.approve_processor(write, send=call['send'])
         if do == 'approve':
             return (writes.approve_cross_site_url if call['kind'] == 'url' else writes.approve_app)(write)
         return writes.decline_approval(write)
 
 
 class Port:
-    def __init__(self, tool, database, wall):
-        self.process = subprocess.Popen([tool, database, PASSWORD, repr(wall)], stdin=subprocess.PIPE,
+    def __init__(self, tool, database, wall, submitters):
+        self.process = subprocess.Popen([tool, database, PASSWORD, repr(wall), submitters], stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, text=True)
 
     def __call__(self, call):
@@ -237,8 +284,8 @@ class Port:
 class Side:
     """One broker, with the random references that it gave: a call names them by their number."""
 
-    def __init__(self, call):
-        self.send, self.references, self.numbers = call, [], {}
+    def __init__(self, call, known):
+        self.send, self.references, self.numbers, self.known = call, [], {}, known
 
     def learn(self, text):
         if text not in self.numbers:
@@ -253,6 +300,8 @@ class Side:
             return [self.hide(item) for item in value]
         if isinstance(value, str):
             value = re.sub(r'(?<=token=)[\w-]{43}', lambda match: self.learn(match[0]), value)
+            new = lambda match: match[0] if match[0] in self.known else self.learn(match[0])
+            value = re.sub(PUBLIC_KEY + r'|SHA256:[\w+/]{43}', new, value)
             return re.sub(r'\b[0-9a-f]{64}\b', lambda match: self.learn(match[0]), value)
         return value
 
@@ -264,14 +313,25 @@ class Side:
         return value
 
     def __call__(self, call):
-        return self.hide(self.send(self.show(call)))
+        answer = self.send(self.show(call))
+        reply = base64.b64decode(answer.get('reply', '')) if isinstance(answer, dict) else b''
+        if reply[4:5] == bytes([ssh_agent.IDENTITIES_ANSWER]):
+            # A generated key is random: show each key as its public line, which `hide` reads.
+            keys, offset = [], 9
+            while offset < len(reply):
+                blob, offset = ssh_agent._string(reply, offset)
+                comment, offset = ssh_agent._string(reply, offset)
+                keys.append([ssh_keys.line_from_blob(blob), comment.decode()])
+            answer = {'identities': keys, 'count': int.from_bytes(reply[5:9])}
+        return self.hide(answer)
 
 
 class Script:
     """Random calls that mostly make sense, because they use the earlier answers."""
 
-    def __init__(self, chance):
-        self.chance, self.entries, self.pages, self.writes, self.used = chance, [], [], [], []
+    def __init__(self, chance, seeded, focus):
+        self.focus = focus
+        self.seeded, self.chance, self.entries, self.pages, self.writes, self.used = seeded, chance, [], [], [], []
 
     def odd(self, value):
         """Sometimes a wrong value."""
@@ -308,6 +368,15 @@ class Script:
         extra = {'valid_minutes': pick([1, 5, 30, 31, 0, '5', 2.0])} if self.chance.random() < .3 else {}
         generation = pick([{}, {}, {'length': pick([16, 15, 128, 129, '20'])}, {'symbols': pick(['', '!!', '-_', 'a', '!' * 33, 'é'])},
                            {'single_field': pick([True, False, 1])}])
+        keys = [
+            self.processor(extra), self.processor(extra), self.processor(extra), {'action': 'processor-list'}, {'action': 'ssh-list'},
+            {'action': pick(['processor-key', 'processor-list', 'ssh-list']), **pick([{}, {}, {}, {'x': 1}])},
+            {'action': 'ssh-generate', 'title': self.text(), 'group': self.group(), 'ssh_key_protocol': self.odd(1),
+             'key_type': self.odd(pick(['ed25519', 'ed25519', 'ecdsa-p256', 'dsa'])), **pick([{}, {'username': self.text()}])},
+        ]
+        if self.focus and self.chance.random() < .8:
+            recent = {'action': 'write-status', 'write_handle': (self.writes or ['x'])[-1]}
+            return pick([*keys, *[self.processor({}) for _ in range(5)], recent, recent, recent])
         return pick([
             {'action': 'search', 'query': self.odd(pick(['', 'Entry', 'ann', 'EXAMPLE', 'ünï', 'androidapp', 'work', 'nothing', 'x' * 501]))},
             {'action': 'create-entry', **extra}, {'action': 'create-entry', 'metadata': self.metadata(), **extra},
@@ -330,7 +399,24 @@ class Script:
             {'action': 'commit-password', 'write_handle': pick(self.writes or ['x']), 'site_accepted': self.odd(True)},
             {'action': 'fill-generated', 'handle': pick(self.writes or ['x']), 'target_url': self.url()},
             {'action': 'nonsense'}, {'action': 'ping'},
+            *keys,
         ])
+
+    def processor(self, extra):
+        origin = self.odd(self.chance.choice(PROCESSORS))
+        if self.chance.random() < .6:
+            shop = self.odd(self.chance.choice([SHOP, SHOP, SHOP, 'http://shop.example', 'https://co.uk/x', 'https://u@shop.example', 'https://SHOP.example:443']))
+            return {'action': 'request-processor-approval', 'origin': origin, 'shop': shop,
+                    'card_processor_approval_protocol': self.odd(1), **extra}
+        return {'action': 'request-processor-submission', 'origin': origin if origin is not None else '',
+                'remove': self.odd(self.chance.random() < .3), 'card_processor_submission_protocol': self.odd(1), **extra}
+
+    def agent(self):
+        """A message to the SSH agent. Only an ECDSA signature differs each time, so no message asks for one."""
+        blobs = [ssh_keys.public_blob(key) for key in self.seeded.keys[:3]] + [b'', b'x']
+        pick, string = self.chance.choice, ssh_keys.ssh_string
+        sign = b'\x0d' + string(pick(blobs)) + string(self.chance.randbytes(self.chance.randrange(80))) + bytes([0, 0, 0, pick([0, 2, 4])])
+        return pick([b'\x0b', sign, sign, sign, sign + b'x', sign[:-1], sign[:9], b'', b'\x0bx', b'\x11', b'\xff'])
 
     def passwordless(self, methods, protocol):
         return {'metadata': self.metadata(), 'auth_method': self.odd(self.chance.choice(methods)), **({protocol: 1} if self.chance.random() < .1 else {})}
@@ -343,9 +429,13 @@ class Script:
             return {'do': 'app', 'request': {'action': 'android-request-app-approval', 'device': 'd', 'handle': self.entry()['handle'],
                                              'android_protocol': 1, 'android_app_approval_protocol': self.odd(1)},
                     'package': pick(['com.example.app', 'com.other', 'bad']), 'signer': pick([*SIGNERS, 'x']), 'label': 'l' * 300}
+        if value < .13:
+            return {'do': 'agent', 'message': base64.b64encode(self.agent()).decode()}
         if value < .45 and self.pages:
             kind, token = pick(self.pages[-3:])
             call = {'kind': kind, 'token': token}
+            if kind == 'processor':
+                return {'do': pick(['approve', 'approve', 'approve', 'decline']), 'send': self.chance.random() < .5, **call}
             if kind in {'url', 'app'}:
                 return {'do': pick(['approve', 'approve', 'approve', 'decline']), **call}
             if kind == 'totp':
@@ -376,8 +466,8 @@ class Script:
 class Records(Script):
     """Calls for cards and identities, with some of the others between them."""
 
-    def __init__(self, chance):
-        super().__init__(chance)
+    def __init__(self, chance, seeded, focus):
+        super().__init__(chance, seeded, focus)
         self.cards, self.people, self.fields, self.asked, self.open, self.next = [], [], {}, None, None, []
 
     def label(self, records):
@@ -548,6 +638,15 @@ def dump(path):
         return '<now>' if abs((now - value).total_seconds()) < 600 else match[0]
     text = re.sub(r'(?<=>)[A-Za-z0-9+/]{11}=(?=<)', time, text)
     records = [re.sub(r'(?<=")[A-Za-z0-9+/]{11}=(?=")', time, record) for record in records]
+    # The keys that a broker made are random. Every key must open, and its attachments must be the same.
+    text = re.sub(r'-----BEGIN OPENSSH PRIVATE KEY-----.*?-----END OPENSSH PRIVATE KEY-----', '<private key>', text, flags=re.S)
+    text = re.sub(PUBLIC_KEY, '<public key>', text)
+    pool = versions.binary_pool(vault)
+    for entry in vault.entries:
+        if ssh_keys.is_ssh_key(entry):
+            shown = json.dumps(ssh_keys._read_entry(entry, pool).describe())
+            settings = ssh_keys._attachments(entry, pool).get(ssh_keys.SETTINGS_NAME, b'')
+            records.append(re.sub(PUBLIC_KEY + r'|SHA256:[\w+/]{43}', '<key>', shown) + settings.hex())
 
     def name(match):
         return names.setdefault(match[0], f'<uuid {len(names)}>')
@@ -574,6 +673,7 @@ def main():
     parser.add_argument('--rounds', type=int, default=10)
     parser.add_argument('--steps', type=int, default=150)
     parser.add_argument('--only', choices=['logins', 'records'], help='the kind of calls; by default the rounds take turns')
+    parser.add_argument('--focus', action='store_true', help='mostly card processors and SSH keys')
     options = parser.parse_args()
     cargo = shutil.which('cargo') or str(Path.home() / '.cargo/bin/cargo')
     subprocess.run([cargo, 'build', '-q', '-p', 'akdbx', '--example', 'broker_requests'], cwd=ROOT, check=True)
@@ -585,11 +685,14 @@ def main():
             left, right = Path(scratch) / 'left', Path(scratch) / 'right'
             for folder in (left, right):
                 folder.mkdir(mode=0o700)
-            wall = build(left / 'vault.kdbx', chance)
+            seeded = Seeded(chance)
+            wall = build(left / 'vault.kdbx', chance, seeded)
+            processor_list.trusted_keys.__defaults__ = (seeded.submitters,)
             shutil.copy2(left / 'vault.kdbx', right / 'vault.kdbx')
-            port = Port(tool, right / 'vault.kdbx', wall)
-            records = options.only == 'records' if options.only else seed % 2 == 0
-            script, sides = (Records if records else Script)(chance), (Side(Reference(left / 'vault.kdbx', wall)), Side(port))
+            port = Port(tool, right / 'vault.kdbx', wall, seeded.submitters)
+            records = options.only == 'records' if options.only else seed % 2 == 0 and not options.focus
+            script = (Records if records else Script)(chance, seeded, options.focus)
+            sides = Side(Reference(left / 'vault.kdbx', wall), seeded.known), Side(port, seeded.known)
             for step in range(options.steps):
                 call = script.call()
                 expected, found = (json.loads(json.dumps(side(call))) for side in sides)

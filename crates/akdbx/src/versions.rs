@@ -675,8 +675,17 @@ pub fn collect(vaults: &[&Vault], capture: bool) -> Result<Ledger, PreservationE
 
 /// Add protected attachment data and return its number.
 pub fn append_binary(vault: &mut Vault, data: &[u8]) -> Result<usize, PreservationError> {
+    append_binary_with(vault, data, true)
+}
+
+/// Add attachment data and return its number. Only KDBX 4 stores whether it is protected.
+pub fn append_binary_with(
+    vault: &mut Vault,
+    data: &[u8],
+    protected: bool,
+) -> Result<usize, PreservationError> {
     if vault.version().0 >= 4 {
-        return Ok(vault.push_inner_binary(data));
+        return Ok(vault.push_inner_binary_with(data, protected));
     }
     let table = legacy_binary_table(vault).ok_or(refuse("invalid binary table"))?;
     let number = table.last_key_value().map_or(0, |(last, _)| last + 1);

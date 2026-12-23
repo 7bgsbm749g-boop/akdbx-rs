@@ -9,8 +9,9 @@ use akdbx::failure::Failure;
 use akdbx::identities::{self, Values};
 use akdbx::json::{self, Object, Value, json, refused};
 use akdbx::persistence::VaultStore;
-use akdbx::reasons;
 use akdbx::writes::{App, Kind};
+use akdbx::{reasons, ssh_agent};
+use akdbx_kdbx::{decode64, encode64};
 use chrono::Datelike;
 use std::io::{BufRead, Write};
 use std::path::Path;
@@ -111,8 +112,8 @@ fn check_phone(call: &Value) -> Value {
 
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let [database, password, wall] = &arguments[..] else {
-        panic!("usage: broker_requests DATABASE PASSWORD WALL_CLOCK")
+    let [database, password, wall, submitters] = &arguments[..] else {
+        panic!("usage: broker_requests DATABASE PASSWORD WALL_CLOCK SUBMITTERS")
     };
     let times = Arc::new(Mutex::new((1000.0, wall.parse::<f64>().expect("a time"))));
     let store = VaultStore::new(Path::new(database)).expect("store");
@@ -127,6 +128,7 @@ fn main() {
     broker.writes.set_public_base(Some("https://node.example:9443".to_owned()));
     broker.cards.targets.set(Arc::new(EchoTargets));
     broker.identities.targets.set(Arc::new(EchoTargets));
+    *broker.writes.submitters.write() = submitters.clone().leak();
     let mut output = std::io::stdout().lock();
     for line in std::io::stdin().lock().lines() {
         let call: Value = serde_json::from_str(&line.expect("a line")).expect("JSON");
@@ -179,6 +181,13 @@ fn main() {
             }),
             "approve" if call["kind"] == "url" => {
                 page(&broker, &call, |handle| broker.writes.approve_cross_site_url(&broker, handle))
+            }
+            "approve" if call["kind"] == "processor" => page(&broker, &call, |handle| {
+                broker.writes.approve_processor(&broker, handle, call["send"] == true)
+            }),
+            "agent" => {
+                let message = decode64(text(&call, "message")).expect("Base64");
+                json!({"reply": encode64(&ssh_agent::answer(&broker, &message))})
             }
             "approve" => page(&broker, &call, |handle| broker.writes.approve_app(&broker, handle)),
             "decline" => {

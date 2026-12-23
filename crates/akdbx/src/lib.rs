@@ -53,6 +53,8 @@ pub mod percent;
 pub mod persistence;
 #[cfg(target_os = "linux")]
 pub mod posix_acl;
+pub mod processor_list;
+pub mod processor_records;
 pub mod protocol;
 pub mod public_suffix;
 pub mod quick_unlock;
@@ -65,6 +67,8 @@ pub mod site_access;
 pub mod site_access_server;
 pub mod site_url;
 pub mod sms;
+pub mod ssh_agent;
+pub mod ssh_keys;
 pub mod target;
 pub mod target_error;
 #[cfg(test)]

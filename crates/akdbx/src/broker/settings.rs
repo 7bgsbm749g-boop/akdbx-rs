@@ -15,6 +15,7 @@ use crate::notifications::{
     CardSaveNotifications, Options, PairingNotifications, SmsNotifications, StateError, StatePaths,
     UnlockNotifications, WriteNotifications,
 };
+use crate::ssh_keys::SshKeys;
 use crate::target::{self, WindowRoute};
 use crate::vault_lock::VaultSession;
 use crate::writes::{self, Writes};
@@ -149,6 +150,7 @@ impl Broker {
             writes: Writes::default(),
             cards: Cards::default(),
             identities: Identities::default(),
+            ssh: SshKeys::default(),
             link: OnceLock::new(),
             locks: AtomicU64::new(0),
             windows: settings.windows.unwrap_or_else(|| target::platform(clock.clone(), slots.clone())),

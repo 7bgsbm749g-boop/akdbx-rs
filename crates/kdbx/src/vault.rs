@@ -281,7 +281,12 @@ impl Vault {
 
     /// Add a protected attachment to a KDBX 4 vault and return its number.
     pub fn push_inner_binary(&mut self, data: &[u8]) -> usize {
-        self.content.inner.binaries.push([&[1], data].concat());
+        self.push_inner_binary_with(data, true)
+    }
+
+    /// Add an attachment to a KDBX 4 vault, with or without the flag that asks to protect it in memory.
+    pub fn push_inner_binary_with(&mut self, data: &[u8], protected: bool) -> usize {
+        self.content.inner.binaries.push([&[u8::from(protected)], data].concat());
         self.content.inner.binaries.len() - 1
     }
 
