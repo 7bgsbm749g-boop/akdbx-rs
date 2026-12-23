@@ -12,9 +12,7 @@ repository = "https://github.com/7bgsbm749g-boop/akdbx-rs"
 akdbx-kdbx = { path = "crates/kdbx" }
 aes = "0.9"
 aes-gcm = "0.11"
-bcrypt = "0.19"
 bcrypt-pbkdf = "0.11"
-chacha20poly1305 = "0.11"
 ed25519-dalek = { version = "3", features = ["pkcs8", "pem"] }
 hkdf = "0.13"
 icu_casemap = "2"
@@ -35,7 +33,6 @@ rustls-pki-types = "1"
 sha1 = "0.11"
 signal-hook = "0.4"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
-url = "2"
 x11rb = { version = "0.13", features = ["xtest", "xinput", "res", "composite"] }
 x509-parser = "0.18"
 argon2 = { version = "0.6", features = ["parallel"] }

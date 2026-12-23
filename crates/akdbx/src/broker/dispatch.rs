@@ -14,8 +14,8 @@ use crate::notifications::{self, StateError};
 use crate::target_error::{self, TargetError};
 use crate::writes::{self, App, Kind, Writes};
 use crate::{
-    browser_password, cards, identities, password_frames, processor_list, reasons, sms, ssh_keys, totp,
-    totp_capture,
+    browser_password, cards, identities, password_frames, processor_list, reasons, selection, sms, ssh_keys,
+    totp, totp_capture,
 };
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
@@ -88,6 +88,10 @@ fn write_action(action: &str) -> Option<(WriteAction, &'static str)> {
 /// A request of a subscription. The answer to a state folder that cannot be trusted is generic.
 fn subscription(answer: Result<Value, StateError>) -> Value {
     answer.unwrap_or_else(|_| refused("request failed"))
+}
+
+fn as_object(answer: Value) -> selection::Result<Object> {
+    answer.as_object().cloned().ok_or_else(selection::Refusal::failed)
 }
 
 fn text<'a>(request: &'a Object, key: &str) -> Option<&'a str> {
@@ -166,6 +170,9 @@ impl Broker {
             "pairing-subscription-status" => subscription(self.pairing_notifications.status(id, false)),
             "unsubscribe-pairing" => subscription(self.pairing_notifications.status(id, true)),
             "codename" => codename(request),
+            "merge-status" => {
+                Value::Object(self.merges.exclusive(|| self.merges.status(request.get("operation_id"))))
+            }
             "list-password-frames" => self.list_password_frames(request),
             "capture-page-shape" => self.capture_page_shape(request),
             "android-devices" => {
@@ -184,6 +191,14 @@ impl Broker {
         }
     }
 
+    /// The answer when the vault cannot be used now.
+    fn unusable(&self) -> Option<Value> {
+        if self.locked() {
+            return Some(self.locked_answer());
+        }
+        self.recovery_required().then(|| refused("save outcome uncertain; restart and unlock"))
+    }
+
     /// The requests that use the open vault.
     fn operate(&self, action: &str, request: &Object, ready: Ready) -> Value {
         let mut request = request.clone();
@@ -192,12 +207,13 @@ impl Broker {
         }
         // A lock ends the waits for something that is still to come.
         let waits = matches!(action, "sms-wait" | "passkey-result");
-        let connected = || !(waits && self.session.is_closing()) && ready.is_none_or(|ready| ready());
-        if self.locked() {
-            return self.locked_answer();
+        if matches!(action, "merge" | "admit") {
+            let run = || self.unusable().map_or_else(|| self.merges.begin(&request), as_object);
+            return Value::Object(self.merges.exclusive(run));
         }
-        if self.recovery_required() {
-            return refused("save outcome uncertain; restart and unlock");
+        let connected = || !(waits && self.session.is_closing()) && ready.is_none_or(|ready| ready());
+        if let Some(answer) = self.unusable() {
+            return answer;
         }
         if let Some((run, other)) = write_action(action) {
             let _vault = self.lock_vault();
@@ -441,6 +457,7 @@ impl Broker {
         let live = |profile: &Path| endpoint(profile, &[]);
         add(Value::Object(browser_slots::status(self.passwords.slots.as_ref(), live)));
         add(Value::Object(self.sms.capabilities()));
+        add(Value::Object(self.merges.capabilities()));
         add(ssh_keys::capabilities());
         add(self.ssh.agent_capabilities());
         add(writes::generated_capabilities());

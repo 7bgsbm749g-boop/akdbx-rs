@@ -7,6 +7,7 @@
 mod dispatch;
 mod fill;
 pub mod link;
+mod merges;
 mod search;
 #[cfg(unix)]
 pub mod serve;
@@ -24,6 +25,7 @@ use crate::fill_approvals::FillApprovals;
 use crate::fill_log::{FillLog, Note};
 use crate::identities::Identities;
 use crate::json::Value;
+use crate::merge::MergeManager;
 use crate::native_fields::NativeFields;
 use crate::notifications::{
     CardSaveNotifications, PairingNotifications, SmsNotifications, UnlockNotifications, WriteNotifications,
@@ -56,7 +58,7 @@ pub const HANDLE_TTL: f64 = 300.0;
 
 /// One revision of the open vault. A save makes a new one, so a reader always sees one whole state.
 pub struct OpenVault {
-    pub vault: Vault,
+    pub vault: Arc<Vault>,
     /// `None` for a vault that cannot be saved.
     pub store: Option<Arc<VaultStore>>,
 }
@@ -137,6 +139,7 @@ pub struct Broker {
     pub cards: Cards,
     pub identities: Identities,
     pub ssh: SshKeys,
+    pub merges: MergeManager,
 }
 
 impl Broker {
@@ -163,10 +166,10 @@ impl Broker {
     }
 
     /// Put a new revision in place of the open vault. The caller holds the vault lock.
-    pub fn replace_vault(&self, vault: Vault) {
+    pub fn replace_vault(&self, vault: impl Into<Arc<Vault>>) {
         let mut state = self.state.lock();
         let store = state.vault.as_ref().and_then(|open| open.store.clone());
-        state.vault = Some(Arc::new(OpenVault { vault, store }));
+        state.vault = Some(Arc::new(OpenVault { vault: vault.into(), store }));
     }
 
     /// Change a copy of the vault and save it, checked and encrypted. An error leaves the vault as it was.

@@ -71,7 +71,7 @@ impl Lab {
         let now = Arc::new(Mutex::new(1_800_000_000.0));
         let clock = now.clone();
         let broker = Broker::start(Settings {
-            vault: Some(OpenVault { vault, store: None }),
+            vault: Some(OpenVault { vault: vault.into(), store: None }),
             wall_clock: Clock::new(move || *clock.lock()),
             notification_state: Some(state.join("notifications.json")),
             ..Settings::default()

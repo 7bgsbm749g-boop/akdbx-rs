@@ -59,7 +59,7 @@ impl Bench {
         let times = Arc::new(Mutex::new((1000.0, crate::clock::wall().floor() + 100.0)));
         let (first, second) = (times.clone(), times.clone());
         let broker = Broker::new(
-            Some(OpenVault { vault, store: Some(Arc::new(store)) }),
+            Some(OpenVault { vault: vault.into(), store: Some(Arc::new(store)) }),
             3600,
             Clock::new(move || first.lock().0),
             Clock::new(move || second.lock().1),
@@ -98,7 +98,7 @@ impl Bench {
 
     /// Change only the open vault.
     pub fn change_open(&self, change: impl FnOnce(&mut Vault)) {
-        let mut vault = self.broker.vault().expect("an open vault").vault.clone();
+        let mut vault = self.broker.vault().expect("an open vault").vault.as_ref().clone();
         change(&mut vault);
         self.broker.replace_vault(vault);
     }

@@ -142,7 +142,7 @@ mod tests {
 
     fn open() -> OpenVault {
         let vault = Vault::create(Some("p"), None, Cipher::Aes256, Kdf::Aes { rounds: 1 }, 4).unwrap();
-        OpenVault { vault, store: None }
+        OpenVault { vault: vault.into(), store: None }
     }
 
     #[test]

@@ -10,6 +10,7 @@ use crate::clock::Clock;
 use crate::fill_approvals::FillApprovals;
 use crate::fill_log::FillLog;
 use crate::identities::{self, Identities};
+use crate::merge::MergeManager;
 use crate::native_fields::{FillFields, NativeFields};
 use crate::notifications::{
     CardSaveNotifications, Options, PairingNotifications, SmsNotifications, StateError, StatePaths,
@@ -103,13 +104,20 @@ fn beside(path: &Path, suffix: &str) -> PathBuf {
 }
 
 /// The broker as its own parts reach it: they are made before it.
-type Owner = Arc<OnceLock<Weak<Broker>>>;
+#[derive(Clone, Default)]
+pub(super) struct Owner(Arc<OnceLock<Weak<Broker>>>);
+
+impl Owner {
+    pub fn broker(&self) -> Option<Arc<Broker>> {
+        self.0.get().and_then(Weak::upgrade)
+    }
+}
 
 /// Ends the subscriptions of a page at its deadline.
 fn expiry(owner: &Owner, end: fn(&Broker, &str)) -> Arc<dyn Fn(&str) + Send + Sync> {
     let owner = owner.clone();
     Arc::new(move |handle| {
-        if let Some(broker) = owner.get().and_then(Weak::upgrade) {
+        if let Some(broker) = owner.broker() {
             end(&broker, handle);
         }
     })
@@ -164,6 +172,7 @@ impl Broker {
             cards: Cards::default(),
             identities: Identities::default(),
             ssh: SshKeys::default(),
+            merges: MergeManager::new(Arc::new(owner.clone())),
             sms,
             link: OnceLock::new(),
             locks: AtomicU64::new(0),
@@ -189,7 +198,7 @@ impl Broker {
             clock,
             wall_clock,
         });
-        let _ = owner.set(Arc::downgrade(&broker));
+        let _ = owner.0.set(Arc::downgrade(&broker));
         Ok(broker)
     }
 

@@ -120,7 +120,7 @@ fn main() {
     let vault = store.open(Some(password), None, None).expect("open");
     let (first, second) = (times.clone(), times.clone());
     let broker = Broker::new(
-        Some(OpenVault { vault, store: Some(Arc::new(store)) }),
+        Some(OpenVault { vault: vault.into(), store: Some(Arc::new(store)) }),
         3600,
         Clock::new(move || first.lock().expect("clock").0),
         Clock::new(move || second.lock().expect("clock").1),

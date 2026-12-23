@@ -53,7 +53,12 @@ fn login(url: &str, change: impl FnOnce(&mut Vault, akdbx_kdbx::Entry)) -> (Arc<
     entry.set_field(&mut vault, OWNER, USER, Some(true));
     entry.set_field(&mut vault, CAPTURED_FIELDS, FIELD, Some(false));
     change(&mut vault, entry);
-    let broker = Broker::new(Some(OpenVault { vault, store: None }), 0, Clock::monotonic(), Clock::wall());
+    let broker = Broker::new(
+        Some(OpenVault { vault: vault.into(), store: None }),
+        0,
+        Clock::monotonic(),
+        Clock::wall(),
+    );
     let open = broker.vault().expect("the open vault");
     let handle = broker.new_handle(EntryRef { open, entry });
     let request = json!({"action": "namecheap-domains", "handle": handle, "client_ip": IP});
