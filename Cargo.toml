@@ -26,7 +26,7 @@ p256 = { version = "0.14", features = ["ecdsa", "ecdh", "pkcs8", "pem"] }
 rcgen = "0.14"
 regex = "1"
 rsa = "0.9"
-rusqlite = { version = "0.44", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled", "functions"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-native-certs = "0.8"
 rustls-pki-types = "1"
@@ -52,7 +52,7 @@ p384 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 p521 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 parking_lot = "0.12"
 pkcs8 = { version = "0.11", features = ["encryption", "3des", "sha1-insecure"] }
-rustix = { version = "1.1", features = ["termios", "fs", "net", "process", "thread", "event", "time"] }
+rustix = { version = "1.1", features = ["termios", "fs", "net", "process", "system", "thread", "event", "time"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 sha2 = "0.11"
 subtle = "2"
