@@ -22,6 +22,7 @@ icu_properties = "2"
 idna = "1"
 idna_adapter = "1.2"
 libc = "0.2"
+ml-dsa = { version = "0.1", default-features = false }
 p256 = { version = "0.14", features = ["ecdsa", "ecdh", "pkcs8", "pem"] }
 rcgen = "0.14"
 regex = "1"
