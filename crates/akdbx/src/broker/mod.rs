@@ -11,8 +11,11 @@ mod session;
 
 use crate::clock::Clock;
 use crate::entries::Fields;
+use crate::extension_route::{ExtensionHub, FillRoute};
 use crate::failure::{Failure, Outcome};
 use crate::json::Value;
+use crate::passkey_window::PasskeyWindow;
+use crate::passkeys::PasskeyManager;
 use crate::persistence::VaultStore;
 use crate::random;
 use crate::site_url::Origin;
@@ -88,12 +91,20 @@ pub struct Broker {
     pub keyboard_lock: Mutex<()>,
     state: Mutex<State>,
     pub writes: Writes,
+    /// Fills, captures and passkeys through the browser extension.
+    pub extension: Arc<ExtensionHub>,
+    pub passkeys: PasskeyManager,
+    /// The same passkeys, which a person approves in the extension's window.
+    pub passkey_window: PasskeyWindow,
 }
 
 impl Broker {
     pub fn new(vault: Option<OpenVault>, lock_timeout: u64, clock: Clock, wall_clock: Clock) -> Broker {
         Broker {
             session: VaultSession::new(lock_timeout, vault.is_some()),
+            extension: Arc::new(ExtensionHub::new(clock.clone(), FillRoute::default())),
+            passkeys: PasskeyManager::default(),
+            passkey_window: PasskeyWindow::default(),
             clock,
             wall_clock,
             handle_ttl: HANDLE_TTL,
@@ -206,7 +217,9 @@ impl Broker {
     pub fn publish_write(&self, _handle: &str, _kind: Kind, _private_page: bool, _state: &str) {}
 
     /// The entries that a person selected in a browser belong to an earlier revision now.
-    pub fn clear_selections(&self) {}
+    pub fn clear_selections(&self) {
+        self.extension.clear_selections();
+    }
 
     /// The number of the present unlock link. Approval pages end with the link that made them.
     pub fn link_generation(&self) -> u64 {

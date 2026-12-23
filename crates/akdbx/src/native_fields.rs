@@ -446,7 +446,7 @@ fn protocol(request: &Object) -> bool {
 }
 
 /// The answer for a fill of a card detail, an address detail or a code that did not succeed.
-fn fill_failure(started: bool, kind: &str) -> Value {
+pub(crate) fn fill_failure(started: bool, kind: &str) -> Value {
     let (error, delivery) = if started {
         ("fill outcome uncertain; do not retry automatically", "uncertain")
     } else {

@@ -4,7 +4,7 @@ use super::Broker;
 use crate::failure::{Failure, Outcome};
 use crate::json::{Object, Value, json, refused};
 use crate::writes::{self, Writes};
-use crate::{reasons, totp};
+use crate::{browser_slots, reasons, totp};
 
 /// The seconds that a fill may wait for its start.
 pub const FILL_START_TIMEOUT: f64 = 4.0;
@@ -111,11 +111,27 @@ impl Broker {
                 let filled = self.writes.fill(self, &request, &connected);
                 filled.unwrap_or_else(|error: Failure| error.answer("password operation failed"))
             }
+            "pin-passkey" => {
+                let _vault = self.lock_vault();
+                match browser_slots::refuse_extension(&request) {
+                    Ok(()) => self.passkeys.pin(self, &request),
+                    Err(error) => refused(error.0),
+                }
+            }
+            // This waits for the page, so it holds no lock of the vault.
+            "passkey-result" => {
+                let open = || connected() && !self.session.state().closing;
+                self.passkeys.result(self, &request, &open)
+            }
+            "commit-passkey" => {
+                let _vault = self.lock_vault();
+                self.passkeys.commit(self, &request)
+            }
             _ => refused("unknown action"),
         }
     }
 
-    pub(super) fn locked_answer(&self) -> Value {
+    pub(crate) fn locked_answer(&self) -> Value {
         if !self.locked() {
             return refused("vault busy at lock boundary; retry after the current operation");
         }
@@ -130,6 +146,7 @@ impl Broker {
             }
         };
         add(json!({"ok": true, "version": crate::VERSION, "lock_timeout_seconds": self.session.timeout}));
+        add(self.extension.capabilities(self));
         add(writes::page_lifetime_capabilities());
         add(writes::sso_capabilities());
         add(writes::passwordless_capabilities());
@@ -141,6 +158,8 @@ impl Broker {
         add(writes::entry_edit_capabilities());
         add(writes::secret_save_capabilities());
         add(totp::capabilities());
+        add(self.passkeys.capabilities());
+        add(self.passkey_window.capabilities());
         add(writes::generated_capabilities());
         add(json!({
             "blank_entry_protocol": writes::BLANK_ENTRY_PROTOCOL,

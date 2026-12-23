@@ -1,6 +1,7 @@
 //! The broker's local socket: one request and one answer for each connection.
 
 use super::Broker;
+use crate::extension_route::SocketHost;
 use crate::json::{Value, refused};
 use crate::protocol::{ProtocolError, receive_message, send_message};
 use crate::runtime::{
@@ -48,7 +49,7 @@ fn is_waiting(connection: &UnixStream) -> bool {
 }
 
 /// Answer one connection. A failure here never stops the listener.
-fn answer(mut connection: UnixStream, broker: &Broker) {
+fn answer(mut connection: UnixStream, broker: &Arc<Broker>) {
     // Any local user can reach the socket of a broker in its own account. Only the user that it serves and
     // its own account get a byte read.
     let checks_peer = cfg!(target_os = "macos") || serves_another_user();
@@ -63,6 +64,13 @@ fn answer(mut connection: UnixStream, broker: &Broker) {
     let deadline = Instant::now() + CONNECTION_TIMEOUT;
     let response = match receive_message(&mut connection, Some(deadline)) {
         Err(_) => connection_error(),
+        Ok(request) if request.get("action").is_some_and(|action| action == "extension-attach") => {
+            // The host of a browser extension keeps its connection, and the route sends its own answers.
+            if let Ok(connection) = SocketHost::new(connection) {
+                broker.extension.attach(broker, Box::new(connection), &request);
+            }
+            return;
+        }
         Ok(request) => {
             let ready = || is_waiting(&connection);
             catch_unwind(AssertUnwindSafe(|| broker.dispatch(&request, Some(&ready))))
@@ -127,6 +135,8 @@ pub fn serve(path: &Path, broker: &Arc<Broker>, stop: Option<BorrowedFd<'_>>) ->
         .map_err(RuntimeError::from)
         .and_then(|()| accept_all(&listener, broker, stop, &workers));
     drop(listener);
+    // A connection of a browser extension has no end of its own.
+    broker.extension.close();
     workers.wait();
     unlink_socket_if_same(folder, name, identity)?;
     result

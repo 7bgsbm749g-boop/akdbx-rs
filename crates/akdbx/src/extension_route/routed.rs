@@ -1,0 +1,142 @@
+//! One manager of card, identity or code pins for every route.
+
+use super::FillRoute;
+use super::hub::ExtensionHub;
+use super::pins::{ExtensionPin, PinKind};
+use crate::android_route::{AndroidPin, AndroidTargets};
+use crate::browser_slots::{PinError, refuse_extension};
+use crate::card_processor::CheckoutKind;
+use crate::field_targets::{FieldPin, FieldTargets, Fill, PinContext};
+use crate::json::{Object, Value, json};
+use crate::native_fields::{NativeFields, NativePin};
+use crate::target_error::TargetError;
+use std::sync::Arc;
+
+const FILL_TIME: f64 = 4.0;
+
+/// A field of a native application, an Android device, the extension or the debugging route.
+pub enum RoutedPin<P> {
+    Native(NativePin),
+    Android(Box<AndroidPin>),
+    Extension(Box<ExtensionPin>),
+    Cdp(P),
+}
+
+impl<P: FieldPin> FieldPin for RoutedPin<P> {
+    fn field(&self) -> &str {
+        match self {
+            RoutedPin::Native(pin) => pin.field.as_deref().unwrap_or_default(),
+            RoutedPin::Android(pin) => pin.purpose.as_deref().unwrap_or_default(),
+            RoutedPin::Extension(pin) => &pin.mode,
+            RoutedPin::Cdp(pin) => pin.field(),
+        }
+    }
+
+    fn digit_boxes(&self) -> Option<i64> {
+        match self {
+            RoutedPin::Extension(pin) => pin.digit_boxes(),
+            RoutedPin::Cdp(pin) => pin.digit_boxes(),
+            _ => None,
+        }
+    }
+}
+
+/// Adds the extension route to a manager of the debugging route. Its own pins, and those of applications and
+/// devices, belong to other managers, which the lock ends by itself.
+pub struct RoutedTargets<C> {
+    pub cdp: C,
+    hub: Arc<ExtensionHub>,
+    native: Option<Arc<NativeFields>>,
+    android: Option<Arc<AndroidTargets>>,
+}
+
+impl<C: FieldTargets> RoutedTargets<C> {
+    pub fn new(
+        cdp: C,
+        hub: Arc<ExtensionHub>,
+        native: Option<Arc<NativeFields>>,
+        android: Option<Arc<AndroidTargets>>,
+    ) -> Self {
+        RoutedTargets { cdp, hub, native, android }
+    }
+}
+
+impl<C: FieldTargets> FieldTargets for RoutedTargets<C> {
+    type Pin = RoutedPin<C::Pin>;
+
+    fn kind(&self) -> CheckoutKind {
+        self.cdp.kind()
+    }
+
+    fn capabilities(&self) -> Object {
+        self.cdp.capabilities()
+    }
+
+    fn pin(&self, request: &Object, context: PinContext<'_>) -> Result<Value, PinError> {
+        let route = match request.get("route") {
+            None => Some(self.hub.default_route),
+            Some(route) => route.as_str().and_then(FillRoute::parse),
+        };
+        let mut request = request.clone();
+        match route.ok_or(TargetError::Unavailable)? {
+            FillRoute::Extension => {
+                refuse_extension(&request)?;
+                request.insert("route".into(), json!(FillRoute::Extension.name()));
+                Ok(self.hub.pin_element(self.kind(), &request, &(context.approved)())?)
+            }
+            FillRoute::Cdp => {
+                request.shift_remove("route");
+                self.cdp.pin(&request, context)
+            }
+        }
+    }
+
+    fn take(&self, token: &str) -> Result<Self::Pin, TargetError> {
+        let kind = self.kind();
+        if let Some(native) = &self.native {
+            let pin = native.take(token, Some(kind.name())).map_err(|_| TargetError::Unavailable)?;
+            if let Some(pin) = pin {
+                return Ok(RoutedPin::Native(pin));
+            }
+        }
+        if let Some(android) = &self.android
+            && let Some(pin) = android.take(token)?
+        {
+            // A pin for another kind is used up.
+            let same = pin.mode.name() == kind.name();
+            return if same { Ok(RoutedPin::Android(Box::new(pin))) } else { Err(TargetError::Unavailable) };
+        }
+        match self.hub.take(token, PinKind::Checkout(kind))? {
+            Some(pin) => Ok(RoutedPin::Extension(Box::new(pin))),
+            None => self.cdp.take(token).map(RoutedPin::Cdp),
+        }
+    }
+
+    fn fill(&self, pin: Self::Pin, fill: &Fill<'_>) -> Value {
+        let gone = || crate::native_fields::fill_failure(false, self.kind().name());
+        match pin {
+            RoutedPin::Native(pin) => self.native.as_ref().map_or_else(gone, |native| {
+                native.fill(&pin, fill.value, fill.field, fill.ready, fill.deadline, fill.notify_page)
+            }),
+            RoutedPin::Android(pin) => self.android.as_ref().map_or_else(gone, |android| {
+                let deadline = fill.deadline.unwrap_or_else(|| self.hub.clock.now() + FILL_TIME);
+                android.fill_element(*pin, fill.value, fill.field, fill.ready, deadline, fill.notify_page)
+            }),
+            RoutedPin::Extension(pin) => self.hub.fill_element(&pin, fill),
+            RoutedPin::Cdp(pin) => self.cdp.fill(pin, fill),
+        }
+    }
+
+    fn prune(&self) {
+        self.hub.prune();
+        self.cdp.prune();
+    }
+
+    fn clear(&self) {
+        self.cdp.clear();
+    }
+
+    fn close(&self) {
+        self.cdp.close();
+    }
+}
