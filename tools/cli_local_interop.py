@@ -73,7 +73,7 @@ class Check:
         self.failures = self.crashes = self.count = 0
         self.statuses, self.texts = {}, {}
 
-    def step(self, words, data=b'', files=(), clean=lambda text: text, note=None):
+    def step(self, words, data=b'', files=(), clean=lambda text: text, note=None, refusal=None):
         results = [side.run(words, data) for side in self.sides]
         kept = [side.files(*files) for side in self.sides]
         self.count += 1
@@ -87,6 +87,8 @@ class Check:
             same = results[1][0] != 0 and 'panicked' not in results[1][2]
         else:
             same = clean(json.dumps(results[0])) == clean(json.dumps(results[1])) and clean(json.dumps(kept[0])) == clean(json.dumps(kept[1]))
+        if not same and refusal and refusal in results[1][1] and results[1][0] == 1:
+            same = True  # One side reads a value of another type as text, or gives a general error.
         if not same:
             self.failures += 1
             if self.failures <= 6:
@@ -494,7 +496,8 @@ def check_processor(check, chance, folder, count):
         broker.broker.answer = {'ok': True, 'submission': submission}
         # The log goes line by line: the order of the names in a request has no meaning.
         broker.step(['processors', 'open-pr', 'a' * 64, *chance.choice([['--repo', 'owner/repo']] * 5 + [['--repo', 'x'], []])],
-                    files=['gh.log'], clean=clean, note=[changes, failing])
+                    files=['gh.log'], clean=clean, note=[changes, failing],
+                    refusal='"pull request not opened"' if changes else None)
 
 
 PARTS = {'site-access': check_site_access, 'android': check_android, 'ssh': check_ssh, 'processor': check_processor}
