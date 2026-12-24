@@ -411,7 +411,7 @@ fn a_cdp_profile_goes_to_the_daemon_and_later_runs_keep_it() {
     assert_eq!(lab.option("--password-browser-profile"), None);
     assert!(outcome.has("next", "--no-cdp-profile chose no CDP profile"));
     // An older broker cannot take the connection on macOS.
-    let old = lab.home.join(format!("akdbx-0.92.0-py3-none-{}.whl", wheel::platform_tag(true)));
+    let old = lab.home.join(format!("akdbx-0.92.0-py3-none-{}.whl", wheel::platform_tag(Platform::Macos)));
     write(&old, wheel_bytes("0.92.0", &wheel::PROGRAMS));
     let words = ["--cdp-profile", "/x", "--wheel", old.to_str().unwrap()];
     for more in [&["--dry-run"][..], &[]] {

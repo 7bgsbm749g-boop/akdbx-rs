@@ -24,7 +24,6 @@ pub mod https;
 #[cfg(test)]
 mod tests;
 
-#[cfg(unix)]
 pub(crate) use https::get;
 pub use https::{ChildCommand, Request, Response, child_main, run_child};
 

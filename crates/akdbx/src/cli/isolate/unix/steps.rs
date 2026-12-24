@@ -1,44 +1,17 @@
 //! The steps of a run and of its undo, in their order.
 
-use super::chain::{exists, indented, read_text, write_root_file};
+use super::chain::{exists, read_text, write_root_file};
 use super::*;
 use std::time::Instant;
 
 const START_TIMEOUT: Duration = Duration::from_secs(90);
 
-/// The browser extension trusts one broker key; a broker in another account has another key.
-fn extension_pairing(who: &str) -> String {
-    format!(
-        "The browser extension trusts one broker key. To pair it with {who}: in its popup, click Reset broker \
-         trust... and then Reset and pair again when the address stays the same, or Forget this broker... and then \
-         Forget and confirm again when the address changes (see \"Reset\" and \"Forget\" in docs/private-pages.md)."
-    )
-}
-
-/// Whether an akdbx version is another one or newer. An unknown version counts as this akdbx.
-fn at_least(version: &str, wanted: [u64; 3]) -> bool {
-    let mut parts = version.splitn(3, '.');
-    let mut number = || {
-        let part = parts.next()?;
-        part[..part.bytes().take_while(u8::is_ascii_digit).count()].parse::<u64>().ok()
-    };
-    let found = [number(), number(), number()];
-    let is_plain = version.split('.').take(2).all(|part| part.bytes().all(|c| c.is_ascii_digit()));
-    match found {
-        [Some(major), Some(minor), Some(patch)] if is_plain => [major, minor, patch] >= wanted,
-        _ => true,
-    }
-}
-
+/// The end of what a failed command wrote to its standard error.
 fn error_end(result: &Finished, empty: &str) -> String {
     match process::last(crate::text::strip(&result.stderr), 300) {
         "" => empty.to_owned(),
         text => text.to_owned(),
     }
-}
-
-fn parsed(text: &str) -> Object {
-    serde_json::from_str(text).unwrap_or_default()
 }
 
 impl Isolation<'_> {
@@ -47,9 +20,9 @@ impl Isolation<'_> {
     /// Get the programs now, before the user's broker stops.
     pub(super) fn plan_install(&mut self) -> Result<()> {
         let named = self.option_path("wheel")?;
-        let complete = wheel::is_complete(&self.system, &self.names.venv)?;
+        let complete = programs::is_complete(&self.system, &self.names.venv)?;
         if let Some(path) = named {
-            let wheel = wheel::read_file(&path, self.system.macos)?;
+            let wheel = programs::read_wheel(&path, self.system.platform())?;
             self.broker_version.clone_from(&wheel.version);
             self.wheel = Some(wheel);
         } else {
@@ -58,7 +31,7 @@ impl Isolation<'_> {
                 return Ok(());
             }
             if !self.dry {
-                self.wheel = Some(wheel::release(&self.system)?);
+                self.wheel = Some(wheel::release(self.system.fetch, self.system.platform())?);
             }
         }
         self.install_needed = true;
@@ -106,7 +79,7 @@ impl Isolation<'_> {
         self.save_record()?;
         let text = format!("install akdbx in {} from {source}", self.names.venv.display());
         self.change(text, |this| match &this.wheel {
-            Some(wheel) => wheel::install(&this.system, &this.names.venv, wheel),
+            Some(wheel) => programs::install(&this.system, &this.names.venv, wheel),
             None => refused("there is no wheel to install"),
         })?;
         Ok(())
@@ -393,7 +366,7 @@ impl Isolation<'_> {
         if self.is_without_cdp() {
             return (None, "extension");
         }
-        (self.set.cdp_profile.as_deref().map(show), &self.set.default_route)
+        (self.set.cdp_profile.as_deref().map(show), self.set.default_route)
     }
 
     /// The first akdbx whose broker in its own account takes the Chrome connection on this system.
@@ -513,17 +486,7 @@ impl Isolation<'_> {
     /// Which route pins use, and the oldest command line of the user that passes the Chrome connection.
     fn cdp_note(&self) -> String {
         let Some(profile) = &self.set.cdp_profile else {
-            let start = "Pins use the browser extension route:";
-            let again = "To use the CDP route, run this command again with --cdp-profile DIR (a private Chrome \
-                         profile folder of yours)";
-            return if self.set.cdp_from_flag {
-                format!("{start} --no-cdp-profile chose no CDP profile. {again}.")
-            } else {
-                format!(
-                    "{start} akdbx setup saved no CDP profile for you. {again}, or run akdbx setup with a CDP profile \
-                     and then this command."
-                )
-            };
+            return no_cdp_note(self.set.cdp_from_flag);
         };
         let profile = profile.display();
         let route = if self.set.default_route == "cdp" {

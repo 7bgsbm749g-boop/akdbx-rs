@@ -26,17 +26,17 @@ fn read() -> Option<Value> {
     (count > 0).then(|| serde_json::from_str(&line).expect("a JSON line"))
 }
 
-fn tell(value: &Value) {
+pub fn tell(value: &Value) {
     let mut out = io::stdout().lock();
     writeln!(out, "{value}").and_then(|()| out.flush()).expect("a writable output");
 }
 
-fn ask(name: &str, arguments: Value) -> Value {
+pub fn ask(name: &str, arguments: Value) -> Value {
     tell(&json!({"ask": name, "arguments": arguments}));
     read().expect("an answer")
 }
 
-fn text(value: &Value) -> String {
+pub fn text(value: &Value) -> String {
     value.as_str().expect("a text").to_owned()
 }
 
@@ -63,7 +63,7 @@ fn run(argv: &[String], limits: Limits) -> Result<Finished, RunError> {
     Ok(Finished { status, stdout: text(&answer["stdout"]), stderr: text(&answer["stderr"]) })
 }
 
-fn parse(job: &Value) -> Matches {
+pub fn parse(job: &Value) -> Matches {
     let words = job["words"].as_array().expect("the words").iter().map(|word| OsString::from(text(word)));
     commands::parser().parse(words).unwrap_or_else(|exit| panic!("{}", exit.error))
 }
@@ -298,7 +298,11 @@ fn run_setup(job: &Value) -> i32 {
 pub fn main() {
     rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
     while let Some(job) = read() {
-        let code = if job["command"] == "isolate" { run_isolate(&job) } else { run_setup(&job) };
+        let code = match job["command"].as_str() {
+            Some("isolate") => run_isolate(&job),
+            Some("isolate-windows") => super::windows::run(&job),
+            _ => run_setup(&job),
+        };
         tell(&json!({"code": code}));
     }
 }

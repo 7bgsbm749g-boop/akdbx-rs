@@ -1,6 +1,7 @@
 //! Copies of files, and access lists that the kernel keeps.
 
 use super::*;
+use crate::cli::isolate::{aside_name, stamp};
 use crate::posix_acl::{self, ACCESS, DEFAULT, GROUP_OBJ, MASK, NO_ID, OTHER, USER, USER_OBJ, pack};
 use std::fs::File;
 use std::os::fd::AsFd;
@@ -124,9 +125,7 @@ fn a_copy_is_complete_or_absent() {
 
 #[test]
 fn a_long_vault_name_is_cut_to_fit_when_it_is_kept_aside() {
-    let name = |stem: String, stamp: &str| {
-        aside_name(&Path::new("/home/alice").join(stem + ".kdbx"), stamp).into_string().unwrap()
-    };
+    let name = |stem: String, stamp: &str| aside_name(&(stem + ".kdbx"), stamp);
     let long = name("v".repeat(250), &stamp());
     assert!(long.len() == 255 && long.ends_with(".kdbx") && long.contains(".before-akdbx-undo-"));
     assert_eq!(name("vault".into(), "STAMP"), "vault.before-akdbx-undo-STAMP.kdbx");

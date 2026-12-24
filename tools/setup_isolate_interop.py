@@ -26,6 +26,7 @@ from setup_isolate_cases import Crash  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = ROOT / 'target/debug/examples/setup_isolate'
+KINDS = ['isolate-linux', 'isolate-macos', 'isolate-windows', 'setup']
 
 
 class Program:
@@ -127,7 +128,7 @@ def work(task):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--kind', action='append', choices=['isolate-linux', 'isolate-macos', 'setup'])
+    parser.add_argument('--kind', action='append', choices=KINDS)
     parser.add_argument('--count', type=int, default=600, help='sequences of each kind')
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--only', type=int, help='one sequence of a kind')
@@ -137,7 +138,7 @@ def main():
     options = parser.parse_args()
     cargo = shutil.which('cargo') or str(Path.home() / '.cargo/bin/cargo')
     subprocess.run([cargo, 'build', '-q', '-j', '3', '-p', 'akdbx', '--example', 'setup_isolate'], cwd=ROOT, check=True)
-    kinds = options.kind or ['isolate-linux', 'isolate-macos', 'setup']
+    kinds = options.kind or KINDS
     if options.only is not None:
         tasks = [(kind, options.seed, options.only, 1, options.seconds) for kind in kinds]
     else:

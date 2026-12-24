@@ -1,6 +1,7 @@
 //! Private files and folders: opened through checked handles.
 
 use super::handle::{denied, is_code, is_missing, os_error, own, pcwstr, raw, wide};
+use super::privileges::{BACKUP, Privileges};
 use super::process::ticks;
 use super::security::{Descriptor, check_access, file_access, private_descriptor};
 use std::ffi::OsString;
@@ -80,6 +81,14 @@ impl FileInfo {
         self.attributes & FILE_ATTRIBUTE_READONLY.0 != 0
     }
 
+    pub fn is_folder(&self) -> bool {
+        self.attributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0
+    }
+
+    pub fn is_link(&self) -> bool {
+        self.attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+    }
+
     /// The volume and the number of the file: the same for every name of it.
     pub fn place(&self) -> (u32, u64) {
         (self.volume, self.index)
@@ -87,9 +96,7 @@ impl FileInfo {
 
     /// A file with one name, or a folder, that is no link to another place.
     fn check_kind(&self, folder: bool) -> io::Result<()> {
-        let is_folder = self.attributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
-        let link = self.attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0;
-        if link || is_folder != folder || !folder && self.links != 1 {
+        if self.is_link() || self.is_folder() != folder || !folder && self.links != 1 {
             return Err(denied(IRREGULAR));
         }
         Ok(())
@@ -132,6 +139,37 @@ pub(super) fn create_file(path: impl AsRef<std::ffi::OsStr>, how: &Open<'_>) -> 
         .map(|handle| own(handle))
         .map_err(os_error)
     }
+}
+
+/// Open a file or folder to look at its owner, access list and kind. A link is opened itself.
+pub fn look(path: &Path) -> io::Result<OwnedHandle> {
+    let how = Open {
+        access: LOOK,
+        share: FILE_SHARE_READ | FILE_SHARE_WRITE,
+        creation: OPEN_EXISTING,
+        flags: FILE_FLAG_OPEN_REPARSE_POINT.0 | FILE_FLAG_BACKUP_SEMANTICS.0,
+        descriptor: None,
+    };
+    create_file(path, &how)
+}
+
+/// Open a file for reading that may be private to another account, as an administrator can.
+pub fn open_any(path: &Path) -> io::Result<File> {
+    let _privileges = Privileges::enable(&[BACKUP])?;
+    let how = Open {
+        access: GENERIC_READ.0,
+        share: FILE_SHARE_READ,
+        creation: OPEN_EXISTING,
+        flags: FILE_FLAG_BACKUP_SEMANTICS.0,
+        descriptor: None,
+    };
+    create_file(path, &how).map(File::from)
+}
+
+/// The names in a folder that may be private to another account, as an administrator can read them.
+pub fn names_of_any(folder: &Path) -> io::Result<std::fs::ReadDir> {
+    let _privileges = Privileges::enable(&[BACKUP])?;
+    std::fs::read_dir(folder)
 }
 
 /// How to open a file or folder with [`checked`]. The default is a private file, for reading.

@@ -6,6 +6,7 @@ mod wheels;
 
 use super::chain::*;
 use super::system::PosixEntry;
+use super::wheel::Platform;
 use super::*;
 use crate::cli::commands;
 use crate::macos_acl::Entry;
@@ -53,7 +54,7 @@ fn wheel_bytes(version: &str, programs: &[&str]) -> Vec<u8> {
 }
 
 fn wheel_name(version: &str) -> String {
-    format!("akdbx-{version}-py3-none-{}.whl", wheel::platform_tag(false))
+    format!("akdbx-{version}-py3-none-{}.whl", wheel::platform_tag(Platform::Linux))
 }
 
 type Grant = (String, u32, u16, bool);
@@ -290,8 +291,11 @@ impl Lab {
         write(&sync.join(".vault.kdbx.akdbx-merge-0123/receipt.json"), r#"{"state": "saved"}"#);
         symlink("/etc/passwd", sync.join(".vault.kdbx.akdbx-link")).unwrap();
         write(&sync.join("other.kdbx"), "another vault");
-        let wheel =
-            base.join(format!("akdbx-{}-py3-none-{}.whl", crate::VERSION, wheel::platform_tag(is_macos)));
+        let wheel = base.join(format!(
+            "akdbx-{}-py3-none-{}.whl",
+            crate::VERSION,
+            wheel::platform_tag(if is_macos { Platform::Macos } else { Platform::Linux })
+        ));
         write(&wheel, wheel_bytes(crate::VERSION, &wheel::PROGRAMS));
         let unit = [
             ("LoadState", "loaded"),

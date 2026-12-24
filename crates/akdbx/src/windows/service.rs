@@ -52,9 +52,19 @@ use windows::Win32::UI::WindowsAndMessaging::DEVICE_NOTIFY_CALLBACK;
 use windows::core::PWSTR;
 
 /// The first word of the command line that runs the service.
-pub const COMMAND: &str = "windows-service";
+pub const COMMAND: &str = super::names::SERVICE_COMMAND;
 const NAME: &str = "akdbx";
 const LOG_NAME: &str = "service.log";
+/// Variables that change what a broker serves. The command line of the service alone decides that: a variable of the
+/// whole computer must not turn the SSH agent on, move its pipe, or add a browser profile or secret sinks.
+const IGNORED: [&str; 6] = [
+    "AKDBX_SSH_AGENT",
+    "AKDBX_SSH_AGENT_SOCKET",
+    "AKDBX_BROWSER_PROFILE_ROOT",
+    "AKDBX_PASSWORD_BROWSER_PROFILE",
+    "AKDBX_CARD_BROWSER_PROFILE",
+    "AKDBX_SECRET_SINKS",
+];
 
 const WTS_SESSION_LOGOFF: u32 = 6;
 pub(super) const WTS_SESSION_LOCK: u32 = 7;
@@ -167,7 +177,7 @@ impl Events {
     }
 }
 
-fn session_text(session: u32, kind: WTS_INFO_CLASS) -> io::Result<String> {
+pub(super) fn session_text(session: u32, kind: WTS_INFO_CLASS) -> io::Result<String> {
     let (mut text, mut size) = (PWSTR::null(), 0);
     // SAFETY: both places are valid. A successful call gives a text with its end mark, which is copied and then freed
     // once.
@@ -420,6 +430,10 @@ unsafe extern "system" fn service_main(_count: u32, _words: *mut PWSTR) {
 
 /// The entry point of the service: the arguments are the command line of the broker. Return the exit status.
 pub fn main(words: &[OsString]) -> i32 {
+    for name in IGNORED {
+        // SAFETY: the functions of Windows that read and set the environment lock it.
+        unsafe { std::env::remove_var(name) };
+    }
     let served = || -> io::Result<()> {
         let status = Status { handle: 0, state: SERVICE_STOPPED, checkpoint: 0, starting: true };
         let host = Host { words: words.to_vec(), stop: Arc::new(Event::new()?), status: Mutex::new(status) };

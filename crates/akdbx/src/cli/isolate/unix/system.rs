@@ -1,6 +1,6 @@
 //! What the isolate command uses of the computer. Tests give a scripted one.
 
-use super::Fault;
+use super::wheel::{Fetch, Platform};
 use crate::cli::process::Runner;
 use crate::json::Value;
 use crate::macos_acl::Entry;
@@ -249,8 +249,6 @@ impl Paths {
     }
 }
 
-pub type Fetch<'a> = dyn Fn(&str, usize) -> Result<Vec<u8>, Fault> + 'a;
-
 #[derive(Clone)]
 pub struct System<'a> {
     pub run: &'a Runner<'a>,
@@ -277,4 +275,10 @@ pub struct System<'a> {
     pub program: PathBuf,
     /// Whether this process is root.
     pub is_root: bool,
+}
+
+impl System<'_> {
+    pub fn platform(&self) -> Platform {
+        if self.macos { Platform::Macos } else { Platform::Linux }
+    }
 }

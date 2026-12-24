@@ -22,7 +22,6 @@ const SECRET_SINK_HELPER: &str = "secret-sink-helper";
 pub fn run(words: &[OsString]) -> Option<i32> {
     let (name, arguments) = words.split_first()?;
     // These take their arguments as the system gives them.
-    #[cfg(unix)]
     if name == super::isolate::account::COMMAND {
         return Some(super::isolate::account::main(arguments));
     }

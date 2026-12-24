@@ -621,7 +621,8 @@ mod tests {
         server.on_shutdown(move || hook.store(true, Ordering::SeqCst));
         server.shutdown();
         assert!(closed.load(Ordering::SeqCst));
-        assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+        // A process that another test starts can hold a copy of the listener until it runs.
+        wait_until("closed port", || TcpStream::connect(("127.0.0.1", port)).is_err());
         let mut server = LoopbackHttpsServer::bind(origin, context()).unwrap();
         server.start(Arc::new(Echo::default())).unwrap();
         assert_eq!(files.ask(port).unwrap(), b"x");

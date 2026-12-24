@@ -40,6 +40,9 @@ def load(kind):
     if kind == 'setup':
         import setup_cases
         return setup_cases
+    if kind == 'isolate-windows':
+        import isolate_windows_cases
+        return isolate_windows_cases
     import isolate_cases
     isolate_cases.choose(macos=kind == 'isolate-macos')
     return isolate_cases

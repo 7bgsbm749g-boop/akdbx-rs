@@ -29,6 +29,11 @@ pub const PROCESS_DUP_HANDLE: u32 = 0x0040;
 const MUTATIONS: u32 = 0x1000_0000 | 0x4000_0000 | 0x000D_0152;
 const ADD_SUBDIRECTORY: u32 = 0x4;
 const INHERIT_ONLY: u8 = 0x8;
+/// The flags for the files and the folders below, and those of an entry's scope.
+const BELOW: u8 = 0x3;
+const SCOPE: u8 = 0xF;
+/// The entry comes from the folder above.
+const INHERITED: u8 = 0x10;
 
 pub const UNTRUSTED_OWNER: &str = "Windows path must have a trusted owner and a restrictive DACL";
 pub const UNSUPPORTED_ENTRY: &str = "unsupported Windows access control entry";
@@ -86,6 +91,16 @@ impl Entry {
     fn applies(&self) -> bool {
         self.flags & INHERIT_ONLY == 0
     }
+
+    /// The object has the entry itself, not from the folder above.
+    pub fn is_explicit(&self) -> bool {
+        self.flags & INHERITED == 0
+    }
+
+    /// Files or folders in the object get the entry too.
+    pub fn goes_below(&self) -> bool {
+        self.flags & BELOW != 0
+    }
 }
 
 /// Who owns an object and who may use it. Without a list everybody may.
@@ -132,6 +147,19 @@ impl Access {
         self.check(&MACHINE_OWNERS, mask, NOT_INSTALLED, CHANGEABLE)
     }
 
+    /// An explicit entry gives `sid` at least these rights, for exactly this scope: the object alone, or (`below`) also
+    /// the files and folders in it.
+    pub fn gives(&self, sid: &str, rights: u32, below: bool) -> bool {
+        let scope = if below { BELOW } else { 0 };
+        self.entries.iter().flatten().any(|entry| {
+            entry.kind == Kind::Allowed
+                && entry.is_explicit()
+                && entry.flags & SCOPE == scope
+                && entry.sid == sid
+                && entry.mask & rights == rights
+        })
+    }
+
     /// `client` owns the object, or an entry lets it change the object.
     pub fn changeable_by(&self, client: &str) -> bool {
         self.owner == client
@@ -147,6 +175,31 @@ impl Access {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_entry_counts_for_its_account_its_rights_and_exactly_its_scope() {
+        let gives = |kind, flags, mask, sid: &str, below| {
+            let entry = Entry { kind, flags, mask, sid: sid.to_owned() };
+            let access = Access { owner: SYSTEM.to_owned(), entries: Some(vec![entry]) };
+            access.gives("S-1-5-21-1", 0x6, below)
+        };
+        assert!(gives(Kind::Allowed, 0, 0x7, "S-1-5-21-1", false));
+        assert!(gives(Kind::Allowed, 3, 0x6, "S-1-5-21-1", true));
+        for (kind, flags, mask, sid, below) in [
+            (Kind::Allowed, 0, 0x7, "S-1-5-21-1", true),
+            (Kind::Allowed, 3, 0x7, "S-1-5-21-1", false),
+            // Only for new files, only for folders, and from the folder above.
+            (Kind::Allowed, 0xB, 0x7, "S-1-5-21-1", true),
+            (Kind::Allowed, 0x2, 0x7, "S-1-5-21-1", true),
+            (Kind::Allowed, 0x10, 0x7, "S-1-5-21-1", false),
+            (Kind::Allowed, 0, 0x5, "S-1-5-21-1", false),
+            (Kind::Allowed, 0, 0x7, "S-1-5-21-11", false),
+            (Kind::Denied, 0, 0x7, "S-1-5-21-1", false),
+        ] {
+            assert!(!gives(kind, flags, mask, sid, below), "{kind:?} {flags} {mask} {sid} {below}");
+        }
+        assert!(!Access { owner: SYSTEM.to_owned(), entries: None }.gives("S-1-5-21-1", 0, false));
+    }
 
     const USER: &str = "S-1-5-21-1-2-3-1001";
     const OTHER: &str = "S-1-5-21-1-2-3-1002";

@@ -14,7 +14,6 @@ mod fill_log;
 mod general;
 mod http;
 mod identity;
-#[cfg(unix)]
 pub mod isolate;
 mod lifetime;
 mod locate;
@@ -92,7 +91,7 @@ fn run(mut args: Matches) -> Step<i32> {
     }
     if command == "isolate" {
         // It makes the account of the broker, so it looks for no broker.
-        return isolate(&args);
+        return isolate::run(&args);
     }
     read_url_files(&mut args)?;
     locate::broker_uid(&mut args)?;
@@ -142,24 +141,6 @@ fn run(mut args: Matches) -> Step<i32> {
         command if messages::COMMANDS.contains(&command) => sms::run(&args, &client),
         _ => general::run(&args, &client),
     }
-}
-
-#[cfg(unix)]
-fn isolate(args: &Matches) -> Step<i32> {
-    isolate::run(args)
-}
-
-#[cfg(not(unix))]
-fn isolate(args: &Matches) -> Step<i32> {
-    let error = "akdbx isolate is not available in this build for this system";
-    if args.flag("json") {
-        output::say(&crate::json::spaced(
-            &crate::json::json!({"ok": false, "error": error, "changes": [], "notes": []}),
-        ));
-    } else {
-        output::say(&format!("akdbx isolate: {error}"));
-    }
-    Ok(2)
 }
 
 /// Put the address from each `--...-url-file` into its plain option.
