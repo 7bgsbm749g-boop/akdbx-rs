@@ -1,0 +1,7 @@
+#!/bin/bash
+# build the Windows tests and print where they are
+S=$(dirname $(dirname $0))
+win.sh windows test -p akdbx --lib --test windows_parts --test windows_fields -j 4 --no-run > $S/w.log 2>&1
+grep -oE "(undefined symbol|unable to find)[^\"]{0,160}" $S/w.log | sort | uniq -c | head -20
+grep -A9 "^error\|^warning" $S/w.log | cut -c1-200 | head -60
+grep Executable $S/w.log

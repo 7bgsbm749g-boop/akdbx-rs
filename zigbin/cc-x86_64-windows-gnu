@@ -1,0 +1,4 @@
+#!/bin/bash
+args=(); skip=0
+for a in "$@"; do case $a in --target=*|-arch|arm64|-mmacosx-version-min=*) ;; *) args+=("$a");; esac; done
+exec /home/ubuntu/.cache/akdbx-rs-ref/zig/bin/python -m ziglang cc -target x86_64-windows-gnu "${args[@]}"

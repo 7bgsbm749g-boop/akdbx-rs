@@ -1,0 +1,12 @@
+#!/bin/bash
+# all Windows tests in 6 parts; prints the failures and the tests without a result
+S=$(dirname $(dirname $0)); rm -f $S/part.*
+wr 30 --list 2>/dev/null | tr -d '\r' | grep ": test" | sed 's/: test//' | sort > $S/all
+grep -E "^merge::" $S/all > $S/part.m; grep -vE "^merge::" $S/all > $S/rest
+split -n l/3 $S/part.m $S/part.m.; rm $S/part.m; split -n l/3 $S/rest $S/part.r.
+for p in $S/part.*; do (wr 100 --exact $(cat $p) --test-threads 3 > $p.log 2>&1; echo "exit $?" >> $p.log) & done
+(cd $S/../; cd /home/ubuntu/.t3/worktrees/akdbx-rs/422da613-fb6dcbb981eea64d/crates/akdbx; WINEPREFIX=$S/wine WINEDEBUG=-all timeout 60 wine $(ls -t ../../target/x86_64-pc-windows-gnu/debug/build/akdbx/*/out/windows_parts-*.exe | head -1) > $S/parts.log 2>&1) &
+wait
+cat $S/part.*.log $S/parts.log | tr -d '\r' > $S/wall.log
+sed -nE 's/^test ([^ ]+) .*(ok|FAILED|ignored)$/\1/p' $S/wall.log | sort > $S/done; echo "no result:"; comm -23 $S/all $S/done
+grep -E "^test result|^exit" $S/wall.log; grep -A7 panicked $S/wall.log | grep -v "RUST_BACK\|^$" | cut -c1-300

@@ -1,0 +1,2 @@
+#!/bin/bash
+exec /home/ubuntu/.cache/akdbx-rs-ref/zig/bin/python -m ziglang ar "$@"

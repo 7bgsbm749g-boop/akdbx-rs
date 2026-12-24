@@ -1,0 +1,8 @@
+#!/bin/bash
+# rustc passes flags of the binutils tool that the LLVM one does not know.
+args=(); skip=0
+for a in "$@"; do
+  if [ $skip = 1 ]; then skip=0; continue; fi
+  case $a in -f|--temp-prefix) skip=1;; --no-leading-underscore) ;; *) args+=("$a");; esac
+done
+exec "$HOME/.cache/akdbx-rs-ref/zig/bin/python" -m ziglang dlltool "${args[@]}"

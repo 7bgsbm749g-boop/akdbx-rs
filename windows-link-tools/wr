@@ -1,0 +1,5 @@
+#!/bin/bash
+# run Windows unit tests with wine: wr SECONDS ARGS
+S=$(dirname $(dirname $0)); export WINEPREFIX=$S/wine WINEDEBUG=-all DISPLAY=
+cd /home/ubuntu/.t3/worktrees/akdbx-rs/422da613-fb6dcbb981eea64d/crates/akdbx
+t=$1; shift; exec timeout $t wine $(ls -t ../../target/x86_64-pc-windows-gnu/debug/build/akdbx/*/out/akdbx-*.exe | head -1) "$@"

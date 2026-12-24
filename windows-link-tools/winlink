@@ -1,0 +1,12 @@
+#!/bin/bash
+# zig brings its own C runtime, and names the wait functions by their system library.
+args=()
+for a in "$@"; do
+  case $a in
+    @*) f=${a#@}; sed -i -E 's/^"?-l(msvcrt|pthread|gcc|gcc_eh|:libpthread\.a)"?$//; s/-lsynchronization/-lapi-ms-win-core-synch-l1-2-0/' "$f"; args+=("$a");;
+    -lmsvcrt|-lpthread|-l:libpthread.a|-lgcc|-lgcc_eh) ;;
+    -lsynchronization) args+=(-lapi-ms-win-core-synch-l1-2-0);;
+    *) args+=("$a");;
+  esac
+done
+exec "$HOME/.cache/akdbx-rs-ref/zigbin/cc-x86_64-windows-gnu" "${args[@]}" -lunwind
