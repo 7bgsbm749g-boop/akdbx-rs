@@ -1,5 +1,6 @@
 //! The headers of an HTTP message.
 
+use crate::text::is_space;
 use std::io::{self, BufRead, Read};
 
 pub(crate) const LONGEST_LINE: usize = 65536;
@@ -47,8 +48,12 @@ impl Headers {
 
     /// The first header of this name, or an empty text.
     pub(crate) fn get(&self, name: &str) -> &str {
-        let found = self.0.iter().find(|(known, _)| known.eq_ignore_ascii_case(name));
-        found.map_or("", |(_, value)| value)
+        self.all(name).next().unwrap_or_default()
+    }
+
+    pub(crate) fn all(&self, name: &str) -> impl Iterator<Item = &str> {
+        let found = self.0.iter().filter(move |(known, _)| known.eq_ignore_ascii_case(name));
+        found.map(|(_, value)| value.as_str())
     }
 }
 
@@ -85,4 +90,22 @@ fn parse(block: &str) -> Vec<(String, String)> {
         *value = value.trim_start_matches([' ', '\t', '\n']).trim_end_matches('\n').to_owned();
     }
     headers
+}
+
+/// A whole number with an optional sign, and single underscores between digits. A number that does not fit is
+/// the largest or smallest one.
+pub(crate) fn whole_number(text: &str) -> Option<i64> {
+    let text = text.trim_matches(is_space);
+    let (negative, digits) = match text.strip_prefix(['-', '+']) {
+        Some(digits) => (text.starts_with('-'), digits),
+        None => (false, text),
+    };
+    let groups =
+        digits.split('_').all(|group| !group.is_empty() && group.bytes().all(|b| b.is_ascii_digit()));
+    // Longer numbers are not converted.
+    if !groups || digits.len() > 4300 {
+        return None;
+    }
+    let number = digits.replace('_', "").parse().unwrap_or(i64::MAX);
+    Some(if negative { -number } else { number })
 }

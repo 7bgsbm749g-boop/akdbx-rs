@@ -1,0 +1,26 @@
+<li>On iOS 16 and earlier, iOS can ask you to confirm each time a message automation runs. Then a text is forwarded only after you tap the notification. Update to iOS 17 or later if you can.</li>
+<li>Open the <strong>Shortcuts</strong> app. Tap the <strong>Automation</strong> tab at the bottom, then <strong>Create Personal Automation</strong> (or <strong>+</strong> first).</li>
+<li>Scroll the list and tap <strong>Message</strong>.</li>
+<li>Tap <strong>Message Contains</strong>, type <code>code</code> and tap <strong>Done</strong>. Tap <strong>Next</strong>.</li>
+<li>Tap <strong>Add Action</strong>, type <code>Get Contents of URL</code> in the search bar and tap it.</li>
+<li data-url>Tap the <strong>Webhook URL</strong> box below to copy it. Then tap the grey <strong>URL</strong> in the action and paste. The action now shows the <code>https://</code> address.</li>
+<li>Tap <strong>Show More</strong> in the action. Set <strong>Method</strong> to <strong>POST</strong>. Keep <strong>Request Body</strong> as <strong>JSON</strong> (the default).</li>
+<li>Tap <strong>Add new field</strong> and choose <strong>Text</strong>. Type <code>text</code> on the left.</li>
+<li>In that row, tap the grey <strong>Text</strong> on the right. Above the keyboard, tap <strong>Shortcut Input</strong>. The row now shows <code>text</code> and a blue <strong>Shortcut Input</strong>. Choose <strong>Content</strong> if asked. Use the variable so the value changes with each message.</li>
+<li>Optional, so the agent sees who sent the text: tap <strong>Add new field</strong>, choose <strong>Text</strong> and type <code>from</code>. Fill its value the same way. Then tap the blue <strong>Shortcut Input</strong> in the <code>from</code> row and choose <strong>Sender</strong>.</li>
+<li>Tap <strong>Next</strong>. If you see <strong>Ask Before Running</strong>, turn it off and tap <strong>Don't Ask</strong>. Tap <strong>Done</strong>.</li>
+<li>Reopen <strong>Automation</strong> in Shortcuts. Check that the saved <strong>Message</strong> automation for <code>code</code> is turned on. The <strong>Play</strong> button can run without a message. Use the next step to test.</li>
+<li data-test="Your test code is 482913" data-words="code">From another phone, send <code>Your test code is 482913</code> to this iPhone. If Shortcuts asks to connect, check the destination before you allow it.</li>
+<li>Now make a second automation the same way, for texts that say <code>OTP</code> instead of <code>code</code> (many banks and shops send only <code>OTP</code>). It uses the same webhook URL.</li>
+<li>Open the <strong>Shortcuts</strong> app. Tap the <strong>Automation</strong> tab at the bottom, then <strong>Create Personal Automation</strong> (or <strong>+</strong> first).</li>
+<li>Scroll the list and tap <strong>Message</strong>.</li>
+<li>Tap <strong>Message Contains</strong>, type <code>OTP</code> and tap <strong>Done</strong>. Tap <strong>Next</strong>.</li>
+<li>Tap <strong>Add Action</strong>, type <code>Get Contents of URL</code> in the search bar and tap it.</li>
+<li data-url>Tap the <strong>Webhook URL</strong> box below to copy it. Then tap the grey <strong>URL</strong> in the action and paste. The action now shows the <code>https://</code> address.</li>
+<li>Tap <strong>Show More</strong> in the action. Set <strong>Method</strong> to <strong>POST</strong>. Keep <strong>Request Body</strong> as <strong>JSON</strong> (the default).</li>
+<li>Tap <strong>Add new field</strong> and choose <strong>Text</strong>. Type <code>text</code> on the left.</li>
+<li>In that row, tap the grey <strong>Text</strong> on the right. Above the keyboard, tap <strong>Shortcut Input</strong>. The row now shows <code>text</code> and a blue <strong>Shortcut Input</strong>. Choose <strong>Content</strong> if asked. Use the variable so the value changes with each message.</li>
+<li>Optional, so the agent sees who sent the text: tap <strong>Add new field</strong>, choose <strong>Text</strong> and type <code>from</code>. Fill its value the same way. Then tap the blue <strong>Shortcut Input</strong> in the <code>from</code> row and choose <strong>Sender</strong>.</li>
+<li>Tap <strong>Next</strong>. If you see <strong>Ask Before Running</strong>, turn it off and tap <strong>Don't Ask</strong>. Tap <strong>Done</strong>.</li>
+<li>Reopen <strong>Automation</strong> in Shortcuts. Check that the saved <strong>Message</strong> automation for <code>OTP</code> is turned on. The <strong>Play</strong> button can run without a message. Use the next step to test.</li>
+<li data-test="Your OTP is 482913" data-words="otp">From another phone, send <code>Your OTP is 482913</code> to this iPhone. If Shortcuts asks to connect, check the destination before you allow it.</li>

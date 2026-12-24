@@ -12,6 +12,7 @@ mod unix {
         unlinkat,
     };
     use rustix::io::Errno;
+    use rustix::net::{AddressFamily, SocketAddrUnix, SocketType};
     use std::fmt;
     use std::io;
     use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -348,6 +349,13 @@ mod unix {
         }
     }
 
+    /// Connect without a wait: a listener whose queue is full would hold the call until a place is free.
+    fn probe(path: &Path) -> Result<(), Errno> {
+        let socket = rustix::net::socket(AddressFamily::UNIX, SocketType::STREAM, None)?;
+        rustix::io::ioctl_fionbio(&socket, true)?;
+        rustix::net::connect(&socket, &SocketAddrUnix::new(path)?)
+    }
+
     /// Remove a socket that nothing serves. A live or unclear one, or one that changes meanwhile, stays.
     pub fn remove_stale_socket(path: &Path, folder: BorrowedFd<'_>, name: &str) -> Result<(), RuntimeError> {
         let before = match statat(folder, name, AtFlags::SYMLINK_NOFOLLOW) {
@@ -360,10 +368,9 @@ mod unix {
                 path.display()
             )));
         }
-        match UnixStream::connect(anchored_socket_path(folder, name)?) {
-            Ok(_) => return refused("socket is already serving a live endpoint"),
-            Err(error)
-                if matches!(error.kind(), io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound) => {}
+        match probe(&anchored_socket_path(folder, name)?) {
+            Ok(()) => return refused("socket is already serving a live endpoint"),
+            Err(Errno::CONNREFUSED | Errno::NOENT) => {}
             Err(_) => return refused("cannot prove existing socket is stale"),
         }
         let after = match statat(folder, name, AtFlags::SYMLINK_NOFOLLOW) {

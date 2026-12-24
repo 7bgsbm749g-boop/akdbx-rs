@@ -55,7 +55,7 @@ impl Setup {
 struct Page;
 
 impl ConnectionHandler for Page {
-    fn handle(&self, connection: &mut Connection) {
+    fn handle(&self, connection: &mut dyn Connection) {
         let mut line = Vec::new();
         let mut byte = [0];
         while connection.read(&mut byte).is_ok_and(|count| count == 1) && byte != *b"\n" {

@@ -51,6 +51,12 @@ pub trait Targets: Send + Sync {
 
     /// Take the field of a reference. This uses up the reference, also when the fill then fails.
     fn consume(&self, broker: &Broker, target: Option<&Value>) -> Option<Box<dyn Pin>>;
+
+    /// End the references whose time is over.
+    fn prune(&self) {}
+
+    /// End every reference and make no new one, because the page server ended.
+    fn close(&self) {}
 }
 
 /// The place of the routes in a component.
@@ -67,6 +73,18 @@ impl Route {
 
     fn get(&self) -> Arc<dyn Targets> {
         self.0.read().clone()
+    }
+
+    pub fn prune(&self) {
+        if let Some(targets) = self.get() {
+            targets.prune();
+        }
+    }
+
+    pub fn close(&self) {
+        if let Some(targets) = self.get() {
+            targets.close();
+        }
     }
 
     /// The answer to a pin request for a `card` or an `identity` field.
