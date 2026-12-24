@@ -173,6 +173,14 @@ impl<C: FieldTargets + 'static> cards::Targets for Routes<C> {
         let field = pin.field().to_owned();
         Some(Box::new(Taken { targets: self.0.clone(), pin: Some(pin), field, digits }))
     }
+
+    fn prune(&self) {
+        FieldTargets::prune(&*self.0);
+    }
+
+    fn close(&self) {
+        FieldTargets::close(&*self.0);
+    }
 }
 
 impl<C: FieldTargets> cards::Pin for Taken<C> {

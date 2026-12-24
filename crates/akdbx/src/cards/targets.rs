@@ -76,15 +76,11 @@ impl Route {
     }
 
     pub fn prune(&self) {
-        if let Some(targets) = self.get() {
-            targets.prune();
-        }
+        self.get().prune();
     }
 
     pub fn close(&self) {
-        if let Some(targets) = self.get() {
-            targets.close();
-        }
+        self.get().close();
     }
 
     /// The answer to a pin request for a `card` or an `identity` field.

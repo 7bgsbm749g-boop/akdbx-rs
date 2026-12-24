@@ -34,6 +34,25 @@ def shown(value):
 PARSER = cli.parser()
 
 
+def without_interpreter(parser):
+    """The `isolate` help of a program that needs no Python: the reference text with only that part changed."""
+    def replaced(text, *parts):
+        for old, new in parts:
+            assert old in text, old
+            text = text.replace(old, new)
+        return text
+    parser.description = replaced(
+        parser.description,
+        (' with a Python whose files only root can change (--python)', ''),
+        (' with a Python for all users (--python)', ''))
+    option = next(action for action in parser._actions if '--python' in action.option_strings)
+    option.help = 'accepted for older scripts, and has no effect: akdbx is a program that needs no Python'
+
+
+without_interpreter(next(action for action in PARSER._actions
+                         if isinstance(action, argparse._SubParsersAction))._name_parser_map['isolate'])
+
+
 def reference(words):
     output, error = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(output), contextlib.redirect_stderr(error):

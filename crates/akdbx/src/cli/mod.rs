@@ -14,6 +14,8 @@ mod fill_log;
 mod general;
 mod http;
 mod identity;
+#[cfg(unix)]
+pub mod isolate;
 mod lifetime;
 mod locate;
 mod namecheap;
@@ -22,6 +24,7 @@ mod output;
 mod pairing;
 mod passkey;
 mod pins;
+pub mod process;
 mod processor;
 pub mod programs;
 mod receipt;
@@ -34,6 +37,8 @@ mod scripted;
 mod secret;
 #[cfg(unix)]
 mod serve;
+pub mod setup;
+mod shell;
 mod site_access;
 mod sms;
 mod ssh;
@@ -52,6 +57,10 @@ pub fn main(words: impl IntoIterator<Item = OsString>) -> i32 {
     let words: Vec<OsString> = words.into_iter().collect();
     if let Some(status) = programs::run(&words) {
         return status;
+    }
+    #[cfg(unix)]
+    if let Some((_, words)) = words.split_first().filter(|(first, _)| *first == isolate::account::COMMAND) {
+        return isolate::account::main(words);
     }
     match commands::parser().parse(words) {
         Ok(args) => finish(run(args)),
@@ -81,16 +90,21 @@ fn run(mut args: Matches) -> Step<i32> {
             ));
         }
     }
-    if ["serve", "setup", "isolate", "extension"].contains(&command.as_str()) {
+    if command == "extension" {
         return stop(&format!("akdbx {command} is not available in this build"));
     }
     if command == "site-access" {
         // The shared database needs no broker, vault or socket.
         return site_access::run(&args);
     }
+    if command == "isolate" {
+        // It makes the account of the broker, so it looks for no broker.
+        return isolate(&args);
+    }
     read_url_files(&mut args)?;
     locate::broker_uid(&mut args)?;
     let origin = locate::unlock_origin(&args);
+    let socket_explicit = args.is_set("socket");
     let socket = locate::socket(&mut args)?;
     #[cfg(unix)]
     if command == "serve" {
@@ -102,6 +116,10 @@ fn run(mut args: Matches) -> Step<i32> {
         broker_uid: args.int("broker_uid").and_then(|uid| uid.try_into().ok()).unwrap_or(u32::MAX),
         unlock_origin: origin.origin,
     };
+    if command == "setup" {
+        let origin = origin.explicit.then(|| client.unlock_origin.clone());
+        return setup::run(&args, &client, socket_explicit, origin);
+    }
     match command.as_str() {
         "relay" => relay::run(&args, &client, origin.explicit),
         "codename" => codename::run(&args, &client),
@@ -144,6 +162,24 @@ fn lock_watch(client: &Client) -> Step<i32> {
     let helper = || std::process::Command::new("");
     let stop = desktop_lock::Stop::default();
     Ok(lock_watch::run(&client.socket, client.broker_uid, &connect, &helper, &stop))
+}
+
+#[cfg(unix)]
+fn isolate(args: &Matches) -> Step<i32> {
+    isolate::run(args)
+}
+
+#[cfg(not(unix))]
+fn isolate(args: &Matches) -> Step<i32> {
+    let error = "akdbx isolate is not available in this build for this system";
+    if args.flag("json") {
+        output::say(&crate::json::spaced(
+            &crate::json::json!({"ok": false, "error": error, "changes": [], "notes": []}),
+        ));
+    } else {
+        output::say(&format!("akdbx isolate: {error}"));
+    }
+    Ok(2)
 }
 
 /// Put the address from each `--...-url-file` into its plain option.

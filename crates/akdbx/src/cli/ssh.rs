@@ -3,9 +3,9 @@
 //! Every command prints public data only: public keys, fingerprints and paths. The private keys stay in the
 //! broker, which signs through its ssh-agent endpoint.
 
+use super::external::{self, text};
 use super::files::write_private;
 use super::output::{Step, say, warn};
-use super::external::{self, text};
 use super::receipt::Fields;
 use super::request::{Call, RequestError, Requests};
 use crate::args::Matches;

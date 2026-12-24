@@ -1,5 +1,6 @@
 //! ZIP archives in memory: written with fixed times, so that the same files always give the same archive, and
-//! read strictly enough to compare a signed add-on with what was submitted.
+//! read strictly enough to compare a signed add-on with what was submitted, or to take the programs out of a
+//! release.
 
 use flate2::Compression;
 use flate2::Crc;

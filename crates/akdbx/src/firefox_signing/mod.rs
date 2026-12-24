@@ -23,8 +23,9 @@
 pub mod https;
 #[cfg(test)]
 mod tests;
-pub(crate) mod zip;
 
+#[cfg(unix)]
+pub(crate) use https::get;
 pub use https::{ChildCommand, Request, Response, child_main, run_child};
 
 use crate::clock::Clock;
@@ -33,6 +34,7 @@ use crate::random;
 use crate::site_url::UrlParts;
 use crate::text;
 use crate::versions;
+use crate::zip;
 use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine};
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};

@@ -32,12 +32,12 @@ mod here {
         load_devices, read_private_file,
     };
     use crate::cli::android::peer_check;
+    use crate::cli::external::{find, is_program};
     use crate::cli::files::{make_folder, write_new};
     use crate::cli::http;
-    use crate::cli::external::{find, is_program};
-    use crate::firefox_signing::zip::Archive;
     use crate::json::{self, Object, json};
     use crate::versions::sha256_hex;
+    use crate::zip::Archive;
     use rustix::fs::{Access, FlockOperation, Mode, OFlags, access, flock, open};
     use std::ffi::OsStr;
     use std::io::{self, BufRead, IsTerminal, Read, Write};

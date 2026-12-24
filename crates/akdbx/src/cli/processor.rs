@@ -5,10 +5,10 @@
 //! send an origin to the built-in list; `open-pr` then opens the signed pull request with `gh`. Every command
 //! prints public data only: origins, links, public keys and signatures.
 
+use super::external::{self, text};
 use super::lifetime;
 use super::output::{Step, answer, stop};
 use super::pins::is_token;
-use super::external::{self, text};
 use super::receipt::Fields;
 use super::request::{Call, Failed, Requests};
 use crate::args::Matches;

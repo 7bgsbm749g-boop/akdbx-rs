@@ -100,5 +100,6 @@ pub mod vault_lock;
 pub mod versions;
 pub mod web;
 pub mod writes;
+mod zip;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
