@@ -931,7 +931,9 @@ mod tests {
     #[test]
     fn a_long_name_disables_writes() {
         let (_folder, path) = vault_file();
-        let long = path.with_file_name("a".repeat(180) + ".kdbx");
+        // The lock of the vault still fits beside it, but the longer names of a save do not.
+        let length = 225 - units(&parent(&path).join(".kdbx").to_string_lossy());
+        let long = path.with_file_name("a".repeat(length) + ".kdbx");
         std::fs::rename(&path, &long).unwrap();
         let (store, _) = open(&long);
         assert!(!store.writable() && !store.merge_writable());

@@ -176,6 +176,7 @@ mod tests {
         assert!(item.access().unwrap().gives(own, 0x001F_01FF, false));
         // Wine does not keep the protection of a list.
         let text = item.security().unwrap();
-        assert!(text.starts_with(&format!("O:{own}D:{}", if is_wine() { "" } else { "P" })), "{text}");
+        assert!(is_wine() || text.contains("D:P"), "{text}");
+        assert_eq!(item.access().unwrap().owner, *own);
     }
 }
