@@ -6,13 +6,21 @@ pub mod names;
 pub mod rules;
 
 #[cfg(windows)]
+pub mod accounts;
+#[cfg(windows)]
+pub mod exact;
+#[cfg(windows)]
 pub mod files;
 #[cfg(windows)]
 pub mod handle;
 #[cfg(windows)]
 pub mod lock_helper;
 #[cfg(windows)]
+pub mod logon;
+#[cfg(windows)]
 pub mod pipe;
+#[cfg(windows)]
+pub mod privileges;
 #[cfg(windows)]
 pub mod process;
 #[cfg(windows)]
@@ -22,7 +30,11 @@ pub mod security;
 #[cfg(windows)]
 pub mod service;
 #[cfg(windows)]
+pub mod services;
+#[cfg(windows)]
 pub mod socket;
+#[cfg(windows)]
+pub mod tasks;
 
 /// Run a part of akdbx that has a process of its own, when the command line names one, and return its exit status.
 #[cfg(windows)]

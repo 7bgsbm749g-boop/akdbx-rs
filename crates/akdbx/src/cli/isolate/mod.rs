@@ -148,14 +148,6 @@ fn parsed(text: &str) -> Object {
     serde_json::from_str(text).unwrap_or_default()
 }
 
-/// The end of what a failed command wrote to its standard error.
-fn error_end(result: &Finished, empty: &str) -> String {
-    match process::last(crate::text::strip(&result.stderr), 300) {
-        "" => empty.to_owned(),
-        text => text.to_owned(),
-    }
-}
-
 /// Whether an akdbx version is another one or newer. An unknown version counts as this akdbx.
 fn at_least(version: &str, wanted: [u64; 3]) -> bool {
     let mut parts = version.splitn(3, '.');

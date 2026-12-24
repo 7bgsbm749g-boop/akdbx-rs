@@ -21,8 +21,7 @@ mod vault;
 use super::wheel::{self, Wheel};
 use super::{
     Fault, PLACE_KEEP, PLACE_MOVE, RECORD_VERSION, Result, account, answer, at_least, choose_routes,
-    error_end, extension_pairing, indented, is_given, is_yes, list, no_cdp_note, parsed, print, refused,
-    text,
+    extension_pairing, indented, is_given, is_yes, list, no_cdp_note, parsed, print, refused, text,
 };
 use crate::args::{Matches, repr};
 use crate::cli::output::{Step, say};

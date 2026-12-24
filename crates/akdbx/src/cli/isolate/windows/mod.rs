@@ -22,6 +22,8 @@ pub mod path;
 mod placement;
 mod plan;
 mod record;
+#[cfg(windows)]
+mod system;
 mod trust;
 mod undo;
 
@@ -388,6 +390,7 @@ pub fn run_with(args: &Matches, computer: Computer) -> i32 {
 
 #[cfg(windows)]
 pub fn run(args: &Matches) -> crate::cli::output::Step<i32> {
-    let computer = Computer { host: todo!(), fetch: &super::wheel::fetch, say: &crate::cli::output::say };
+    let computer =
+        Computer { host: &system::ThisComputer, fetch: &super::wheel::fetch, say: &crate::cli::output::say };
     Ok(run_with(args, computer))
 }

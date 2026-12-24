@@ -6,6 +6,14 @@ use std::time::Instant;
 
 const START_TIMEOUT: Duration = Duration::from_secs(90);
 
+/// The end of what a failed command wrote to its standard error.
+fn error_end(result: &Finished, empty: &str) -> String {
+    match process::last(crate::text::strip(&result.stderr), 300) {
+        "" => empty.to_owned(),
+        text => text.to_owned(),
+    }
+}
+
 impl Isolation<'_> {
     // ----- checks before the first change
 

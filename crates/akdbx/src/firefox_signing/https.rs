@@ -241,7 +241,6 @@ fn connect(
 
 /// The answer to one plain GET request without credentials, with a body of at most `limit` bytes. A redirect is
 /// given back, not followed.
-#[cfg(unix)]
 pub(crate) fn get(url: &str, timeout: Duration, limit: usize) -> Option<Response> {
     let parts = UrlParts::parse(url).ok()?;
     let usable = parts.scheme == "https"

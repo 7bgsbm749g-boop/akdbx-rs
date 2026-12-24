@@ -17,7 +17,8 @@ use std::time::Duration;
 use windows::Win32::Foundation::{ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, FILETIME, HANDLE};
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_INFORMATION_CLASS,
-    TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenIntegrityLevel, TokenSessionId, TokenUser,
+    TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenIntegrityLevel, TokenSessionId,
+    TokenUser,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
@@ -85,6 +86,14 @@ pub fn own_identity() -> io::Result<&'static Identity> {
     // SAFETY: the pseudo handle of this process is always valid.
     let own = identity(unsafe { GetCurrentProcess() })?;
     Ok(OWN.get_or_init(|| own))
+}
+
+/// Whether this process has the full rights of an administrator.
+pub fn is_elevated() -> io::Result<bool> {
+    // SAFETY: the pseudo handle of this process is always valid.
+    let elevation = token_information(&token(unsafe { GetCurrentProcess() })?, TokenElevation)?;
+    // SAFETY: a successful call filled the buffer with one 32-bit number.
+    Ok(unsafe { elevation.as_ptr().cast::<u32>().read() } != 0)
 }
 
 fn open_process(pid: u32, access: PROCESS_ACCESS_RIGHTS) -> io::Result<OwnedHandle> {
