@@ -44,14 +44,24 @@ pub struct Identity {
     pub session: u32,
 }
 
+/// A part of a process token that is one 32-bit number. Windows refuses a buffer of another size for some of them.
+fn token_number(token: &OwnedHandle, kind: TOKEN_INFORMATION_CLASS) -> io::Result<u32> {
+    let (mut number, mut size) = (0_u32, 0);
+    let place = Some((&raw mut number).cast::<c_void>());
+    // SAFETY: `place` has room for the number, whose size the call gets.
+    unsafe { GetTokenInformation(raw(token), kind, place, size_of::<u32>() as u32, &mut size) }
+        .map_err(os_error)?;
+    Ok(number)
+}
+
 /// Part of a process token, in memory with the alignment of a pointer.
 fn token_information(token: &OwnedHandle, kind: TOKEN_INFORMATION_CLASS) -> io::Result<Vec<u64>> {
     let mut size = 0;
     // SAFETY: the first call only asks for the size.
     let _ = unsafe { GetTokenInformation(raw(token), kind, None, 0, &mut size) };
     let mut data = vec![0_u64; (size as usize).div_ceil(size_of::<u64>()).max(1)];
-    let room = (data.len() * size_of::<u64>()) as u32;
-    // SAFETY: `data` is a buffer of `room` bytes.
+    let room = size;
+    // SAFETY: `data` is a buffer of at least `room` bytes.
     unsafe { GetTokenInformation(raw(token), kind, Some(data.as_mut_ptr().cast()), room, &mut size) }
         .map_err(os_error)?;
     Ok(data)
@@ -69,11 +79,11 @@ fn token(process: HANDLE) -> io::Result<OwnedHandle> {
 fn identity(process: HANDLE) -> io::Result<Identity> {
     let token = token(process)?;
     let user = token_information(&token, TokenUser)?;
-    let session = token_information(&token, TokenSessionId)?;
-    // SAFETY: a successful call filled the buffers with these structures; the SID is in the same buffer.
+    let session = token_number(&token, TokenSessionId)?;
+    // SAFETY: a successful call filled the buffer with this structure; the SID is in the same buffer.
     unsafe {
         let user = user.as_ptr().cast::<TOKEN_USER>().read();
-        Ok(Identity { sid: sid_text(user.User.Sid)?, session: session.as_ptr().cast::<u32>().read() })
+        Ok(Identity { sid: sid_text(user.User.Sid)?, session })
     }
 }
 
@@ -91,9 +101,8 @@ pub fn own_identity() -> io::Result<&'static Identity> {
 /// Whether this process has the full rights of an administrator.
 pub fn is_elevated() -> io::Result<bool> {
     // SAFETY: the pseudo handle of this process is always valid.
-    let elevation = token_information(&token(unsafe { GetCurrentProcess() })?, TokenElevation)?;
-    // SAFETY: a successful call filled the buffer with one 32-bit number.
-    Ok(unsafe { elevation.as_ptr().cast::<u32>().read() } != 0)
+    let token = token(unsafe { GetCurrentProcess() })?;
+    Ok(token_number(&token, TokenElevation)? != 0)
 }
 
 fn open_process(pid: u32, access: PROCESS_ACCESS_RIGHTS) -> io::Result<OwnedHandle> {
@@ -340,4 +349,20 @@ pub fn uptime() -> f64 {
         value as f64
     };
     read(QueryPerformanceCounter) / FREQUENCY.get_or_init(|| read(QueryPerformanceFrequency).max(1.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn this_process_has_an_account_and_known_rights() {
+        let own = own_identity().unwrap();
+        assert!(own.sid.starts_with("S-1-5-"), "{own:?}");
+        is_elevated().unwrap();
+        // SAFETY: the pseudo handle of this process is always valid.
+        let process = unsafe { GetCurrentProcess() };
+        assert_eq!(identity(process).unwrap(), *own);
+        assert!(integrity(process).unwrap() > 0);
+    }
 }
