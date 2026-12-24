@@ -122,8 +122,8 @@
         [dashboard + "/whitelisted-ips", dashboard + "/whitelisted-ips/"].includes(url));
   }
 
-  const dashboardVisible = el => el instanceof HTMLElement && !el.closest("[inert],[aria-hidden=true]") &&
-    el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true}) && el.getClientRects().length > 0;
+  const dashboardRendered = el => el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true}) && el.getClientRects().length > 0;
+  const dashboardVisible = el => el instanceof HTMLElement && !el.closest("[inert],[aria-hidden=true]") && dashboardRendered(el);
   const dashboardLabel = text => text.trim().toLowerCase().replace(/\s+/g, " ").replace(/[ *:]+$/, "");
 
   const uniqueDashboardId = node => node.id &&
@@ -246,6 +246,114 @@
     return keyTarget(url).selector ?? null;
   }
 
+  const fieldLabels = el => [el.placeholder, el.getAttribute("aria-label"), ...Array.from(el.labels || [], l => l.innerText)]
+    .filter(Boolean);
+  const isTextField = el => el.matches("input,textarea") && ["text", "tel", "textarea"].includes(el.type) && !el.readOnly;
+  // undefined: not one of the named controls. null: a field with two meanings.
+  function dashboardRole(el, texts) {
+    if (el.matches("input,textarea") && !el.matches("input[type=button],input[type=submit]")) {
+      if (el.type === "password" && !el.readOnly) return "password";
+      if (!isTextField(el)) return undefined;
+      const labels = texts.map(dashboardLabel);
+      const ip = labels.some(s => /^(?:enter )?(?:ipv4|ip)(?: address)?$/.test(s));
+      const description = labels.some(s => /^(?:ip )?(?:description|name)(?: \(optional\))?$/.test(s));
+      return ip && description ? null : ip ? "ip" : description ? "description" : undefined;
+    }
+    const name = dashboardLabel(el instanceof HTMLInputElement ? el.value : el.innerText || el.getAttribute("aria-label") || "");
+    if (name === "edit") return "edit";
+    if (/^\+? ?add ip(?: address)?$/.test(name)) return "add_ip";
+    return name === "save changes" ? "save" : undefined;
+  }
+
+  // The element at the centre of el, and that point in whole viewport pixels. A click on a field's own label
+  // reaches the field, so a label drawn over its field does not cover it.
+  function dashboardHit(el) {
+    const r = el.getBoundingClientRect(), x = Math.floor(r.left + r.width / 2), y = Math.floor(r.top + r.height / 2);
+    if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return null;
+    const top = document.elementFromPoint(x, y), label = top?.closest("label");
+    return {x, y, top, front: el.contains(top) || Boolean(label && label.control === el &&
+      !label.contains(top.closest("a,button,input,select,textarea,summary,[role],[tabindex],[contenteditable]")))};
+  }
+
+  // The text nodes in el whose own element is rendered and that hold a word, also in buttons and in aria-hidden
+  // parts: any of them can change what a label means. The text in a textarea is its value.
+  function dashboardWords(el) {
+    const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), words = [];
+    while (text.nextNode()) {
+      const {data, parentElement} = text.currentNode;
+      if (/[\p{L}\p{N}]/u.test(data) && !parentElement.closest("textarea") && dashboardRendered(parentElement)) words.push(text.currentNode);
+    }
+    return words;
+  }
+  const dashboardText = el => dashboardLabel(dashboardWords(el).map(node => node.data).join(" "));
+
+  // Something covers the list's Add IP button. Accept it only as an overlay whose first words are the title Add IP
+  // and whose one IP field is in front. Everything else is refused, because markup cannot tell what other words
+  // mean. For the same reason, words after the title, and in buttons and links before it, are not weighed.
+  // Returns null when nothing usable covers the button.
+  function overlayControls(add, heading, ip) {
+    const cover = dashboardHit(add).top;
+    if (!cover || cover.contains(add)) return null;
+    // The outermost positioned wrapper of el without the list's own button or heading. It must hold the element
+    // that covers the button, or el must lie directly over that element.
+    const overlayOf = el => {
+      const at = dashboardHit(el);
+      if (!at?.front) return null;
+      let layer = null;
+      for (let n = el.matches("iframe") ? el : el.parentElement; n && !n.contains(add) && !n.contains(heading); n = n.parentElement) {
+        if (["fixed", "absolute"].includes(getComputedStyle(n).position)) layer = n;
+      }
+      return layer && (layer.contains(cover) || document.elementsFromPoint(at.x, at.y).includes(cover)) ? layer : null;
+    };
+    // The first name that a field has: its linked text, the words of the nearest wrapper with any if it is the only
+    // field there, or its placeholder. A later one never overrides an earlier one that says something else.
+    const texts = el => {
+      const refs = (el.getAttribute("aria-labelledby") ?? "").split(/\s+/).map(id => id && document.getElementById(id));
+      const linked = refs.filter(Boolean).map(ref => ref.innerText).join(" ") || el.getAttribute("aria-label") ||
+        Array.from(el.labels || [], l => l.innerText).join(" ");
+      if (linked) return [linked];
+      let row = el.parentElement;
+      while (row && !dashboardText(row)) row = row.parentElement;
+      const alone = row?.querySelectorAll("input:not([type=hidden]),textarea,select").length === 1;
+      return [alone ? dashboardText(row) : el.placeholder];
+    };
+    const usable = el => dashboardVisible(el) && !el.matches(":disabled,[aria-disabled=true]");
+    const inFront = [...document.querySelectorAll("input,textarea,iframe")].filter(overlayOf);
+    const layers = new Set(inFront.map(overlayOf));
+    const found = [...layers].flatMap(layer => [...layer.querySelectorAll("input,textarea")])
+      .filter(el => usable(el) && dashboardRole(el, texts(el)) === "ip");
+    if (found.length > 1) return {reason: "ip-controls-ambiguous"};
+    if (!found.length) {
+      const fields = inFront.filter(el => isTextField(el) || el.type === "password");
+      if (fields.length) return {reason: fields.some(dashboardVisible) ? "ip-form-unrecognized" : "ip-dialog-hidden"};
+      return {reason: inFront.some(el => el.matches("iframe")) ? "ip-dialog-frame" : "ip-overlay-unrecognized"};
+    }
+    const field = found[0], layer = [...layers].find(el => el.contains(field));
+    const title = el => /^add ip(?: address)?$/.test(dashboardText(el));
+    let named = dashboardWords(layer).find(node => !node.parentElement.closest("a,button,[role=button]"))?.parentElement;
+    while (named && named !== layer && !title(named)) named = named.parentElement;
+    if (!named || named === layer || dashboardHit(named)?.front === false ||
+        ![...layer.querySelectorAll("h1,h2,h3,h4,h5,h6,legend,[role=heading]")].every(el => !dashboardText(el) || title(el))) {
+      return {reason: "ip-dialog-unsupported"};
+    }
+    const spot = dashboardHit(field);
+    if (!spot?.front) return {reason: spot ? "ip-controls-obscured" : "ip-controls-unavailable"};
+    const matches = new Map(), controls = {};
+    for (const el of layer.querySelectorAll("a,button,[role=button],input,textarea")) {
+      const role = usable(el) && dashboardRole(el, el.matches("input,textarea") ? texts(el) : []);
+      if (["ip", "description", "password", "save"].includes(role)) matches.set(role, matches.has(role) ? null : el);
+    }
+    const oneForm = layer.querySelectorAll("form").length < 2;
+    for (const [role, el] of matches) {
+      // A footer button can sit outside the overlay's only form. Never use a control of another form.
+      const owner = el && (el.form || el.closest("form"));
+      if (!el || owner !== field.form && (owner || !oneForm)) continue;
+      const at = dashboardHit(el);
+      if (at?.front) controls[role] = {x: at.x, y: at.y, focused: el === document.activeElement};
+    }
+    return {controls, ip_listed: false, ip_entered: field.value.trim() === ip};
+  }
+
   // Only named controls in the IP section. Never return labels, input values or arbitrary DOM attributes.
   function namecheapControls(url, ip) {
     if (!onDashboard(url)) return {reason: "page-inactive"};
@@ -304,42 +412,28 @@
     let obscured = false;
     const point = (el, control = false) => {
       if (!dashboardVisible(el)) return null;
-      const r = el.getBoundingClientRect(), x = Math.floor(r.left + r.width / 2), y = Math.floor(r.top + r.height / 2);
-      if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return null;
-      if (!el.contains(document.elementFromPoint(x, y))) {
+      const at = dashboardHit(el);
+      if (!at) return null;
+      if (!at.front) {
         if (control) obscured = true;
         return null;
       }
-      return {x, y, focused: el === document.activeElement};
+      return {x: at.x, y: at.y, focused: el === document.activeElement};
     };
-    const matches = new Map(), controls = {};
+    const matches = new Map(), controls = {}, addButtons = [];
     for (const el of document.querySelectorAll("a,button,[role=button],input,textarea")) {
       if (!dashboardVisible(el) || el.matches(":disabled,[aria-disabled=true]")) continue;
       const directEdit = el === editButton || !dialogs.length && !listPage && el instanceof HTMLAnchorElement &&
         [dashboard + "/whitelisted-ips", dashboard + "/whitelisted-ips/"].includes(el.href);
       if (!inSection(el) && !inList(el) && !directEdit) continue;
-      let role;
-      if (el.matches("input,textarea") && !el.matches("input[type=button],input[type=submit]")) {
-        if (el.readOnly) continue;
-        const labels = [el.placeholder, el.getAttribute("aria-label"), ...Array.from(el.labels || [], l => l.innerText)]
-          .filter(Boolean).map(dashboardLabel);
-        if (el.type === "password") role = "password";
-        else if (["text", "tel", "textarea"].includes(el.type)) {
-          if (labels.some(s => /^(?:enter )?(?:ipv4|ip)(?: address)?$/.test(s))) role = "ip";
-          if (labels.some(s => /^(?:description|ip description|name)(?: \(optional\))?$/.test(s))) role = role ? null : "description";
-        }
-      } else {
-        const name = dashboardLabel(el instanceof HTMLInputElement ? el.value : el.innerText || el.getAttribute("aria-label") || "");
-        if (name === "edit") role = "edit";
-        if (/^\+? ?add ip(?: address)?$/.test(name)) role = "add_ip";
-        if (name === "save changes") role = "save";
-      }
+      const role = dashboardRole(el, fieldLabels(el));
       const owner = el.form || el.closest("form");
       if (role === "edit" && !directEdit && !inSection(el)) continue;
       if (role === "add_ip" && !inSection(el) && !inList(el)) continue;
       if (["edit", "add_ip"].includes(role) && (dialogs.length || owner !== (heading?.closest("form") ?? null))) continue;
       if (!inSection(el) && role !== "edit" && role !== "add_ip" && !(heading && inList(el) && owner)) continue;
       if (role) matches.set(role, matches.has(role) ? null : el);
+      if (role === "add_ip") addButtons.push(el);
     }
     const dependent = ["password", "description", "save"];
     for (const [role, el] of matches) {
@@ -368,11 +462,18 @@
       const index = Array.prototype.indexOf.call(cell.parentElement.children, cell);
       if (index === column) ++rows;
     }
+    const covered = addButtons.filter(el => dashboardHit(el)?.front === false);
+    const over = listPage && rows !== 1 && covered.length === 1 ? overlayControls(covered[0], heading, ip) : null;
+    if (over?.controls) return over;
+    // A refusal is final, also when the list's own rules match the fields of a form. Only the list's own Edit button
+    // stays usable, and only while no field or frame lies in front.
+    const listed = Object.keys(controls);
+    if (over && !(over.reason === "ip-overlay-unrecognized" && listed.length && listed.every(role => role === "edit"))) return over;
     if (!Object.keys(controls).length && rows !== 1) {
       if (rows > 1 || [...matches.values()].includes(null)) return {reason: "ip-controls-ambiguous"};
       // An unbound form never reached the hit test. Scrolling cannot bind it.
       if (!matches.has("ip") && dependent.some(role => matches.has(role))) return {reason: "ip-form-unrecognized"};
-      if (obscured) return {reason: "ip-controls-obscured"};
+      if (obscured) return {reason: dialogs.length ? "ip-dialog-obscured" : "ip-controls-obscured"};
       if (matches.size) return {reason: "ip-controls-unavailable"};
       return {reason: heading ? "ip-layout" : "ip-panel-missing"};
     }
@@ -1279,7 +1380,7 @@
       const item = pins.get(id);
       return Boolean(item && item.kind === "password" && item.mode === "totp" && item.state.check() && item.state.acceptsTotp(digits));
     },
-    namecheapLayout: 4, namecheapControls, pin, explain, diagnose, geometry, release, fill, read, guard, guardOwned, guardCheck, count, probe, probeFill, liveOtp, liveCode,
+    namecheapLayout: 5, namecheapControls, pin, explain, diagnose, geometry, release, fill, read, guard, guardOwned, guardCheck, count, probe, probeFill, liveOtp, liveCode,
     popupTotp, popupCodePin,
     releaseGuard: id => guards.delete(id),
     ownerListen, ownerHeard, ownerDone, ownerProbe, ownerGuard, ownerOnce, ownerCheck, ownerRelease,

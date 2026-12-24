@@ -229,7 +229,7 @@ field that the agent chose, and that field must be one the user can see.
 
 | Check | Route | What it stops | Can a page that targets it get past it? |
 | --- | --- | --- | --- |
-| DOM checks. Every pin: `display: none`, `visibility`, `opacity: 0`, zero size, off-screen, `inert`; focus (every pin except card pins); visible owners of child frames. Card, address and code pins: the style guard (filter, mask, clip, blend; only an ancestor `clip-path: inset()` that holds the whole field) and the `elementFromPoint` hit test at the field centre, through each parent frame. Read pins: the hit test at the start, centre and end of each line of the secret's text (of the box for a text input), or a 5 x 5 grid over a QR code. | CDP and extension | Hidden, transparent, zero-size, off-screen and inert targets; for card, address and code fields also clipped fields and an opaque cover that takes pointer events; a hidden login frame | Yes: a cover with a hole at the tested points, or a click-through cover. |
+| DOM checks. Every pin: `display: none`, `visibility`, `opacity: 0`, zero size, off-screen, `inert`; focus (every pin except card pins); visible owners of child frames. Card, address and code pins: the style guard (filter, mask, clip, blend; only an ancestor `clip-path: inset()` that holds the whole field) and the `elementFromPoint` hit test at the field centre, through each parent frame. Read pins: the hit test at the start, centre and end of each line of the secret's text (of the box for a text input; nine points along the shown part for one line under a see-through layer with the same text), or a 5 x 5 grid over a QR code. | CDP and extension | Hidden, transparent, zero-size, off-screen and inert targets; for card, address and code fields also clipped fields and an opaque cover that takes pointer events; a hidden login frame | Yes: a cover with a hole at the tested points, or a click-through cover. |
 | CDP native hit test (`DOM.getNodeForLocation`) for card, address and code fields, at the pin and before and after the write, in the browser's own coordinates through every frame | CDP | A cover that takes pointer events at the field centre, also over an out-of-process frame | Yes: a cover with a hole at the tested point, or a click-through cover. |
 | Click-through cover refusal (removed in 0.61.4) | CDP | An opaque `pointer-events: none` cover at the field centre | It refused real checkouts (Amazon draws each card input's outline as a click-through layer over the input), a cover with a hole beat it, the extension route never had it, and the page that holds the field gets the value anyway. |
 | `IntersectionObserver` v2 occlusion test (removed in 0.53.0) | Extension, Chromium, with Enhanced security | Any box over the element | It refused ordinary pages (5 of 9 test pages: a floating label, a copy button, a cookie banner elsewhere), Firefox has no such test, and it ran only beside the pixel check. |
@@ -239,6 +239,18 @@ Password pins have no style guard and no hit test, on both routes: a cover
 over a visible, focused password field does not stop its fill. Read pins
 (`capture-secret`, `capture-totp`) have no style guard. A cover over a secret
 does not change the text that akdbx saves: the page shows that text itself.
+From 0.102.8 a read pin also takes text that a box with hidden or scrolled
+overflow cuts off at its end, and saves the whole text, also the part that is
+not on screen. It does so only under a see-through layer with exactly the same
+text, which pages lay over a shortened key so that a person can select all of
+it. The layer and its boxes must have no visible text, background, border, outline,
+shadow, stroke, decoration or generated content, and nothing else that takes pointer
+events may lie between it and the text. Other ways to hide the text under the layer
+(for example a clip-path on it, a negative z-index, `::first-line`) are not seen;
+the saved text is still the whole text of the layer. Cut-off text without such a layer refuses,
+because the box can hold only the start of a key whose end is in the next box, and
+so does text cut off at its start or by the window's edge. A fully visible box is
+saved as it is, also when it holds only a part of the key.
 The toolbar popup's login, card and TOTP fills check that the focused field and
 its form partners are visible (no style guard, no hit test); its address and
 texted-code fills use the agent pin checks. Native field and Android pins have

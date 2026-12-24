@@ -266,7 +266,8 @@ affected.
 In Firefox the extension runs the same DOM checks as in Chromium: hidden,
 transparent, zero-size, off-screen and inert targets refuse. Card, address and
 code fields also refuse a clip and a cover that takes pointer events at the
-field centre, and a read pin refuses a cover over its text; password pins have
+field centre, and a read pin refuses a cover over its text (a see-through layer with
+the same text is no cover); password pins have
 no hit test. The DOM hit test
 (`elementFromPoint`) skips a click-through cover (`pointer-events: none`,
 `inert`, a popover `::backdrop`), as the Chromium CDP route does from 0.61.4,

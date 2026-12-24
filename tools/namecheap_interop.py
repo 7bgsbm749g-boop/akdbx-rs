@@ -25,7 +25,7 @@ PARTS = [b'<', b'>', b'/', b'"', b"'", b' ', b'\n', b'\r', b'\t', b'&', b';', b'
          b'\xef\xbb\xbf', b'\xc3\xa9', b'\xff', b'\0', b'<!--x-->', b'<![CDATA[1]]>', b'<!DOCTYPE a>', b'<?x y?>', b'<?x?>', b'<?xml version="1.0"?>',
          b'xmlns=""', b'xmlns:p="q"', b'p:', b'xml:lang="a"', b'x:y="1"', b'<Error/>', b'<Error xmlns=""/>', b'<TotalItems>3</TotalItems>',
          b'<Paging></Paging>', b'<Paging><TotalItems/></Paging>', b'<DomainGetListResult/>', b' Status="OK"', b' Status="ERROR"', b'OK', b'n:',
-         b'<CommandResponse/>', b'<RequestedCommand>x</RequestedCommand>', b'\xe2\x80\x83', b'\x0b', b']]>', b'=', b':', b'\xef\xbf\xbe']
+         b'<CommandResponse/>', b'<RequestedCommand>x</RequestedCommand>', b'<Error Number="12"/>', b' Number="1010101"', b'L', b'l', b'\xe2\x80\x83', b'\x0b', b']]>', b'=', b':', b'\xef\xbf\xbe']
 
 
 class Socket:
@@ -52,10 +52,12 @@ def python_answer(reply):
     try:
         response = connection.getresponse()
         if response.status != 200:
-            raise ValueError
+            raise namecheap.ApiFailure('api-http-status', response.status)
         total = namecheap._total(response.read(namecheap.MAX_BODY + 1))
-    except Exception:
-        total = None
+    except namecheap.ApiFailure as exc:
+        total = exc.result
+    except (OSError, http.client.HTTPException):
+        total = {'reason': 'api-network'}
     return [server.sent.decode(), total]
 
 
@@ -115,11 +117,11 @@ def main():
     failures = totals = 0
     for data, other in zip(replies, answers, strict=True):
         expected = python_answer(data)
-        totals += expected[1] is not None
+        totals += isinstance(expected[1], int)
         if expected != json.loads(other):
             failures += 1
             if failures <= 10:
-                print(data[:1200], '\n  python:', expected[1], '\n  other: ', other[-60:])
+                print(data[:1200], '\n  python:', expected[1], '\n  other: ', other[-90:])
     print(f'{count} replies ({totals} with a total), {failures} differences')
     return failures != 0
 

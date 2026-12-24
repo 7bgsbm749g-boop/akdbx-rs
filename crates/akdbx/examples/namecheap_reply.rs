@@ -1,5 +1,5 @@
 //! Read HTTP replies as JSON strings with one character per byte, one per line. Print the request that is sent
-//! and the number of domains in the reply.
+//! and the number of domains in the reply, or why it has none.
 
 use akdbx::json::{Value, json, spaced};
 use akdbx::namecheap::exchange;
@@ -33,6 +33,7 @@ fn main() {
         let mut server = Server { sent: Vec::new(), reply: Cursor::new(reply) };
         let total = exchange(&mut server, "ApiUser=a&PageSize=10");
         let sent: Value = String::from_utf8(server.sent).expect("a text").into();
-        println!("{}", spaced(&json!([sent, total])));
+        let answer = total.map_or_else(|failure| Value::Object(failure.fields()), Value::from);
+        println!("{}", spaced(&json!([sent, answer])));
     }
 }

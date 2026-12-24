@@ -83,6 +83,17 @@ The `Release` workflow then:
   (`tools/build_npm_package.py`), installs it on Linux, Windows and macOS and
   runs it, and after the GitHub release publishes it to npm with provenance.
 
+## macOS jobs
+
+GitHub's macOS runners are scarce, so the macOS jobs of `Tests` run only for a
+change that is specific to macOS (`tools/ci_macos.py`): a file in `crates` with
+`macos` in its name, or a line that names macOS or Darwin in `crates`,
+`Cargo.toml` or `tools/check_install.sh`. A pull request is compared with its
+base branch, and a tag with the previous version tag. In other pull requests
+these jobs are skipped, and nothing waits for them. A release still builds and
+installs the macOS wheels every time, because each platform has its own
+programs.
+
 ## npm
 
 The npm package `akdbx` (`npm/`) holds the five release wheels and their SHA-256.

@@ -47,6 +47,10 @@ const KEY_REASONS: &[&str] = &[
 const IP_REASONS: &[&str] = &[
     "ip-panel-ambiguous",
     "ip-dialog-unsupported",
+    "ip-dialog-hidden",
+    "ip-dialog-frame",
+    "ip-dialog-obscured",
+    "ip-overlay-unrecognized",
     "ip-controls-ambiguous",
     "ip-controls-unavailable",
     "ip-controls-obscured",
@@ -54,6 +58,61 @@ const IP_REASONS: &[&str] = &[
     "ip-layout",
     "ip-panel-missing",
 ];
+
+/// Why a request for the domains failed. The first two mean that nothing was sent to Namecheap.
+const API_REASONS: &[&str] = &[
+    "api-not-sent",
+    "api-login",
+    "api-timeout",
+    "api-network",
+    "api-http-status",
+    "api-error",
+    "api-reply-format",
+    "api-reply-command",
+    "api-reply-total",
+];
+
+/// The one number that a reason can carry: its name and its limit.
+fn number_of(reason: &str) -> Option<(&'static str, u64)> {
+    match reason {
+        "api-http-status" => Some(("http_status", 1000)),
+        "api-error" => Some(("error_number", 1_000_000_000)),
+        _ => None,
+    }
+}
+
+/// A failed request for the domains: a fixed reason and at most one number, never text from the reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ApiFailure {
+    pub reason: &'static str,
+    pub number: Option<u64>,
+}
+
+impl ApiFailure {
+    pub const fn new(reason: &'static str) -> ApiFailure {
+        ApiFailure { reason, number: None }
+    }
+
+    /// The fields for the answer.
+    pub fn fields(self) -> Object {
+        let mut fields = Object::new();
+        fields.insert("reason".to_owned(), json!(self.reason));
+        if let (Some((name, _)), Some(number)) = (number_of(self.reason), self.number) {
+            fields.insert(name.to_owned(), json!(number));
+        }
+        fields
+    }
+}
+
+/// True for the fields of an [`ApiFailure`].
+fn is_api_failure(fields: &Object) -> bool {
+    let reason = fields.get("reason").and_then(Value::as_str).filter(|reason| API_REASONS.contains(reason));
+    let Some(reason) = reason else { return false };
+    let number = number_of(reason);
+    fields.iter().filter(|(name, _)| *name != "reason").all(|(name, value)| {
+        number.is_some_and(|(own, limit)| name == own && value.as_u64().is_some_and(|value| value < limit))
+    })
+}
 
 /// A page diagnosis that the caller may see.
 fn is_known_reason(reason: &Value, pin: bool) -> bool {
@@ -94,45 +153,66 @@ pub trait Extension {
     fn namecheap_controls(&self, request: &Object) -> Option<Value>;
 }
 
-/// Connect to the API and send the form: the number of domains, or `None` when the outcome is unknown.
-type Call<'a> = &'a dyn Fn(ClientConfig, &str) -> Option<u64>;
+/// Connect to the API and send the form: the number of domains, or why it is unknown.
+type Call<'a> = &'a dyn Fn(ClientConfig, &str) -> Result<u64, ApiFailure>;
 
 /// The API user and key of the entry, when the request, the entry's site and the key's owner are right.
-fn credential(broker: &Broker, request: &Object) -> Option<(String, Zeroizing<String>)> {
+fn credential(broker: &Broker, request: &Object) -> Result<(String, Zeroizing<String>), ApiFailure> {
     let _vault = broker.lock_vault();
-    let found = broker.resolve(request.get("handle")).ok()?;
-    let (vault, entry) = (found.vault(), found.entry);
-    let user = entry.username(vault)?;
-    let origin = https_origin(ORIGIN).ok()?;
-    if !json::has_only(request, &["action", "client_ip", "handle"])
-        || !allowed_origins(vault, entry).contains(&origin)
-        || !is_user(user)
-        || !entry.is_protected(vault, OWNER)
-        || entry.field(vault, OWNER) != Some(user)
-        || !captured_fields(vault, entry).iter().any(|field| field == FIELD)
+    let found = broker.resolve(request.get("handle")).map_err(|_| NOT_SENT)?;
+    if !json::has_only(request, &["action", "client_ip", "handle"]) || ip(request.get("client_ip")).is_none()
     {
-        return None;
+        return Err(NOT_SENT);
     }
-    let key = entry.field(vault, FIELD).filter(|key| is_key(key))?;
-    Some((user.to_owned(), Zeroizing::new(key.to_owned())))
+    let (vault, entry) = (found.vault(), found.entry);
+    let login = || {
+        let user = entry.username(vault)?;
+        let origin = https_origin(ORIGIN).ok()?;
+        if !allowed_origins(vault, entry).contains(&origin)
+            || !is_user(user)
+            || !entry.is_protected(vault, OWNER)
+            || entry.field(vault, OWNER) != Some(user)
+            || !captured_fields(vault, entry).iter().any(|field| field == FIELD)
+        {
+            return None;
+        }
+        let key = entry.field(vault, FIELD).filter(|key| is_key(key))?;
+        Some((user.to_owned(), Zeroizing::new(key.to_owned())))
+    };
+    login().ok_or(ApiFailure::new("api-login"))
 }
 
-fn domains(broker: &Broker, request: &Object, ready: &dyn Fn() -> bool, call: Call) -> Option<Value> {
+const NOT_SENT: ApiFailure = ApiFailure::new("api-not-sent");
+
+/// The answer after the form went out. An error means that nothing was sent.
+fn domains(
+    broker: &Broker,
+    request: &Object,
+    ready: &dyn Fn() -> bool,
+    call: Call,
+) -> Result<Value, ApiFailure> {
     let (user, key) = credential(broker, request)?;
-    let ip = ip(request.get("client_ip"))?;
-    let config = reply::tls()?;
-    if !ready() {
-        return None;
-    }
+    let ip = ip(request.get("client_ip")).ok_or(NOT_SENT)?;
+    let config = reply::tls().filter(|_| ready()).ok_or(NOT_SENT)?;
     // No character of these values needs an escape in a form.
     let form = Zeroizing::new(format!(
         "ApiUser={user}&ApiKey={}&UserName={user}&Command={COMMAND}&ClientIp={ip}&PageSize=10",
         *key
     ));
-    Some(match call(config, &form) {
-        Some(total) => json!({"ok": true, "total": total}),
-        None => json!({"ok": false, "error": "Namecheap request unconfirmed", "delivery": "uncertain"}),
+    Ok(match call(config, &form) {
+        Ok(total) => json!({"ok": true, "total": total}),
+        Err(failure) => with_failure(
+            json!({"ok": false, "error": "Namecheap request unconfirmed", "delivery": "uncertain"}),
+            failure,
+        ),
     })
+}
+
+fn with_failure(mut answer: Value, failure: ApiFailure) -> Value {
+    if let Value::Object(answer) = &mut answer {
+        answer.extend(failure.fields());
+    }
+    answer
 }
 
 /// True for the controls of a page: each with its place in the window, in CSS pixels.
@@ -196,8 +276,9 @@ pub fn dispatch(
 }
 
 fn domains_answer(broker: &Broker, request: &Object, ready: &dyn Fn() -> bool, call: Call) -> Value {
-    domains(broker, request, ready, call)
-        .unwrap_or_else(|| json::refused("Namecheap request refused or unavailable"))
+    domains(broker, request, ready, call).unwrap_or_else(|failure| {
+        with_failure(json::refused("Namecheap request refused or unavailable"), failure)
+    })
 }
 
 /// A command of the command line.
@@ -267,6 +348,13 @@ pub fn run(
             && is_known_reason(&result["reason"], pin);
         if refusal || reason {
             return Some((Value::Object(result), 1));
+        }
+        if matches!(command, Command::Domains { .. }) && result.get("ok")? == false {
+            result.retain(|name, _| !["ok", "error", "delivery"].contains(&name.as_str()));
+            return is_api_failure(&result).then(|| {
+                result.shift_insert(0, "ok".to_owned(), json!(false));
+                (Value::Object(result), 1)
+            });
         }
         if result.shift_remove("ok")? != true {
             return None;

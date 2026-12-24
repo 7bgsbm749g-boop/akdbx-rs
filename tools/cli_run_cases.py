@@ -28,7 +28,7 @@ ADMITTED = {'ok': True, 'mode': 'admission', 'policy': 'snapshot-admission-v1', 
             'check': False, 'state': 'saved'}
 
 CAPABILITIES = {
-    'ok': True, 'version': '0.102.6', 'locked': False, 'unlock_blocked': True, 'lock_timeout_seconds': 3600,
+    'ok': True, 'version': '0.102.9', 'locked': False, 'unlock_blocked': True, 'lock_timeout_seconds': 3600,
     'unlock_link_protocol': 1, 'unlock_notifications_supported': True, 'unlock_notifications_protocol': 1,
     'unlock_notifications_until_unlock': True, 'unlock_notifications_blocked_event': True,
     'totp_supported': True, 'totp_protocol': 1, 'totp_capture_protocol': 1, 'totp_qr_capture_protocol': 1,
@@ -100,7 +100,7 @@ DELIVERED = {'ok': True, 'state': 'delivered', 'sink': 'api', 'field': 'client_s
 TOTP_CAPTURED = {'ok': True, 'state': 'pending', 'totp_configured': False, 'metadata': META,
                  'capture_delivery': extension_route.CAPTURE_DELIVERY}
 STORED = {'ok': True, 'state': 'saved', 'saved': 'created', 'metadata': META}
-SHOWN = {'ok': True, 'shown': 'Laptop', 'codename': 'Laptop', 'computer_name': 'box', 'codename_protocol': 1, 'version': '0.102.6'}
+SHOWN = {'ok': True, 'shown': 'Laptop', 'codename': 'Laptop', 'computer_name': 'box', 'codename_protocol': 1, 'version': '0.102.9'}
 RELAY_STATE = {'ok': True, 'relay': {'connected': True, 'renewal_error': 'e' * 400, 'moved': ['a' * 300, 1, 'b', 'c', 'd']},
                'active_origin': 'https://abc.akdbx.link:8443'}
 

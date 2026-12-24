@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/kdbx", "crates/akdbx", "crates/launchers"]
 
 [workspace.package]
-version = "0.102.6"
+version = "0.102.9"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/7bgsbm749g-boop/akdbx-rs"

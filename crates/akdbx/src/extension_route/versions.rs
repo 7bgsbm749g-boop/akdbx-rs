@@ -47,6 +47,8 @@ pub const TEL_NATIONAL: Version = (0, 30, 3);
 pub const BDAY: Version = (0, 32, 0);
 /// The API page of Namecheap.
 pub const NAMECHEAP: Version = (0, 32, 4);
+/// The check of the form for an IP address.
+pub const NAMECHEAP_IP: Version = (0, 32, 5);
 
 const LONGEST: usize = 23;
 

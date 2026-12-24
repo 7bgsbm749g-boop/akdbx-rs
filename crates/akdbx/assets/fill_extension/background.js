@@ -476,7 +476,7 @@ async function handleCall(message) {
     await inject(tab, doc);
     const data = await run(tab, doc, (url, ip) => {
       const content = globalThis.__akdbxContent;
-      return content.namecheapLayout === 4 ? content.namecheapControls(url, ip) : {reason: "page-reload"};
+      return content.namecheapLayout === 5 ? content.namecheapControls(url, ip) : {reason: "page-reload"};
     }, [url, ip]);
     if (!data || channel !== session) return {ok: false};
     return {sealed: await sealCapture(data, facts, "namecheap-controls", session.captureKey)};
@@ -772,7 +772,7 @@ async function pin(message) {
       (kind, value, url, top, cross) => {
         // An open document can still hold an older isolated script.
         const content = globalThis.__akdbxContent;
-        if (kind === "read" && value.read_kind === "namecheap" && content.namecheapLayout !== 4) return null;
+        if (kind === "read" && value.read_kind === "namecheap" && content.namecheapLayout !== 5) return null;
         if (kind === "identity" && value.field.startsWith("bday") && content.birthDates !== true) return null;
         return content.pin(kind, value, url, top, cross);
       },

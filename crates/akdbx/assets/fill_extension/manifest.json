@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "akdbx",
-  "version": "0.32.4",
+  "version": "0.32.6",
   "icons": {"16": "icon-16.png", "32": "icon-32.png", "48": "icon-48.png", "128": "icon-128.png"},
   "description": "Fill saved logins, cards and addresses, and answer passkey requests, from your local akdbx broker.",
   "minimum_chrome_version": "127",

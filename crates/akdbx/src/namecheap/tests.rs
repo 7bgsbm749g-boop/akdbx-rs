@@ -84,7 +84,7 @@ impl Write for Server {
     }
 }
 
-fn reply(status: &str, body: &str) -> Option<u64> {
+fn reply(status: &str, body: &str) -> Result<u64, ApiFailure> {
     let text = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n{body}", body.len());
     exchange(Server(Vec::new(), Cursor::new(text.into_bytes())), "")
 }
@@ -98,7 +98,8 @@ fn a_login_gets_its_number_of_domains_once() {
         reply("200 OK", XML)
     };
     assert_eq!(domains_answer(&broker, &request, &|| true, &call), json!({"ok": true, "total": 1}));
-    let refused = json!({"ok": false, "error": "Namecheap request refused or unavailable"});
+    let refused = json!({
+        "ok": false, "error": "Namecheap request refused or unavailable", "reason": "api-not-sent"});
     assert_eq!(domains_answer(&broker, &request, &|| true, &call), refused);
     let form = "ApiUser=SyntheticLogin&ApiKey=4abc4abc4abc4abc4abc4abc4abc4abc&UserName=SyntheticLogin\
                 &Command=namecheap.domains.getList&ClientIp=192.0.2.1&PageSize=10";
@@ -107,66 +108,135 @@ fn a_login_gets_its_number_of_domains_once() {
 
 #[test]
 fn a_wrong_login_or_request_sends_nothing() {
-    let nothing = |_: &mut Vault, _: akdbx_kdbx::Entry| {};
-    let same = |_: &mut Object| {};
-    let check = |(broker, mut request): (Arc<Broker>, Object), change: &dyn Fn(&mut Object), ready: bool| {
-        change(&mut request);
+    let check = |(broker, request): (Arc<Broker>, Object), ready: bool, reason: &str| {
         let called = Cell::new(false);
         let call = |_: ClientConfig, _: &str| {
             called.set(true);
-            Some(1)
+            Ok(1)
         };
-        assert_eq!(domains_answer(&broker, &request, &|| ready, &call)["ok"], false);
+        let error = "Namecheap request refused or unavailable";
+        let answer = domains_answer(&broker, &request, &|| ready, &call);
+        assert_eq!(answer, json!({"ok": false, "error": error, "reason": reason}));
         assert!(!called.get());
     };
-    check(login("https://ap.www.namecheap.com.invalid/", nothing), &same, true);
-    check(login(DASHBOARD, |vault, entry| entry.set_field(vault, OWNER, "another", Some(true))), &same, true);
-    check(login(DASHBOARD, |vault, entry| entry.set_field(vault, OWNER, USER, Some(false))), &same, true);
-    check(login(DASHBOARD, |vault, entry| entry.set_field(vault, FIELD, KEY, Some(false))), &same, true);
-    check(
-        login(DASHBOARD, |vault, entry| entry.set_field(vault, FIELD, "not-a-key", Some(true))),
-        &same,
-        true,
-    );
-    check(
-        login(DASHBOARD, |vault, entry| {
-            entry.remove_field(vault, CAPTURED_FIELDS);
-        }),
-        &same,
-        true,
-    );
-    for ip in ["192.0.2.1&Command=extra", "192.0.2.01", "::1", ""] {
-        let change = |request: &mut Object| drop(request.insert("client_ip".to_owned(), json!(ip)));
-        check(login(DASHBOARD, nothing), &change, true);
+    let nothing = |_: &mut Vault, _: akdbx_kdbx::Entry| {};
+    check(login("https://ap.www.namecheap.com.invalid/", nothing), true, "api-login");
+    for (name, value, protected) in
+        [(OWNER, "another", true), (OWNER, USER, false), (FIELD, KEY, false), (FIELD, "not-a-key", true)]
+    {
+        let changed = login(DASHBOARD, |vault, entry| entry.set_field(vault, name, value, Some(protected)));
+        check(changed, true, "api-login");
     }
-    let extra = |request: &mut Object| drop(request.insert("command".to_owned(), json!("extra")));
-    check(login(DASHBOARD, nothing), &extra, true);
-    check(login(DASHBOARD, nothing), &same, false);
+    let unmarked = login(DASHBOARD, |vault, entry| {
+        entry.remove_field(vault, CAPTURED_FIELDS);
+    });
+    check(unmarked, true, "api-login");
+    let asked = |name: &str, value: &str| {
+        let (broker, mut request) = login(DASHBOARD, nothing);
+        request.insert(name.to_owned(), json!(value));
+        (broker, request)
+    };
+    for ip in ["192.0.2.1&Command=extra", "192.0.2.01", "::1", ""] {
+        check(asked("client_ip", ip), true, "api-not-sent");
+    }
+    check(asked("command", "extra"), true, "api-not-sent");
+    check(asked("handle", "unknown"), true, "api-not-sent");
+    check(login(DASHBOARD, nothing), false, "api-not-sent");
+}
+
+/// A reply with these errors.
+fn api_error(status: &str, errors: &str) -> String {
+    format!(
+        "<ApiResponse Status=\"{status}\" xmlns=\"http://api.namecheap.com/xml.response\">\n  <Errors>{errors}\
+         </Errors>\n  <Warnings />\n  <RequestedCommand />\n</ApiResponse>"
+    )
 }
 
 #[test]
-fn an_unclear_outcome_has_one_answer() {
-    let (broker, request) = login(DASHBOARD, |_, _| {});
-    let answer = domains_answer(&broker, &request, &|| true, &|_, _| None);
-    let uncertain = json!({"ok": false, "error": "Namecheap request unconfirmed", "delivery": "uncertain"});
-    assert_eq!(answer, uncertain);
-    for (status, body) in [
-        ("302 Found", XML.to_owned()),
-        ("500 Error", KEY.to_owned()),
-        ("200 OK", String::new()),
-        ("200 OK", "invalid".to_owned()),
-        ("200 OK", XML.replace("\"OK\"", "\"ERROR\"")),
-        ("200 OK", XML.replace("getList", "other")),
-        ("200 OK", XML.to_owned() + &" ".repeat(reply::MAX_BODY)),
-        ("200 OK", XML.replace("<Errors/>", "<Errors><Error>private</Error></Errors>")),
-        ("200 OK", XML.replace("<ApiResponse", "<!DOCTYPE test><ApiResponse")),
-        ("200 OK", XML.replace("xml.response", "other")),
-        ("200 OK", XML.replace("<TotalItems>1<", "<TotalItems>1234567890<")),
-        ("200 OK", XML.replace("<TotalItems>", "<TotalItems>1</TotalItems><TotalItems>")),
+fn a_failure_has_a_fixed_reason_and_at_most_a_number() {
+    let format = |body: String| ("200 OK", body, json!({"reason": "api-reply-format"}));
+    let error = |status, errors: &str, number: Option<u64>| {
+        let failure = ApiFailure { reason: "api-error", number };
+        ("200 OK", api_error(status, errors), Value::Object(failure.fields()))
+    };
+    let command = |body: String| ("200 OK", body, json!({"reason": "api-reply-command"}));
+    let total = |body: String| ("200 OK", body, json!({"reason": "api-reply-total"}));
+    for (status, body, failure) in [
+        ("302 Found", XML.to_owned(), json!({"reason": "api-http-status", "http_status": 302})),
+        ("500 Error", KEY.to_owned(), json!({"reason": "api-http-status", "http_status": 500})),
+        ("99 Error", KEY.to_owned(), json!({"reason": "api-network"})),
+        format(String::new()),
+        format("invalid".to_owned()),
+        format(XML.to_owned() + &" ".repeat(reply::MAX_BODY)),
+        format(XML.replace("<ApiResponse", "<!DOCTYPE test><ApiResponse")),
+        format(XML.replace("xml.response", "other")),
+        error("ERROR", "<Error Number=\"1010101\">private</Error>", Some(1_010_101)),
+        error("ERROR", "<Error Number=\"1\">private</Error><Error Number=\"2\"/>", Some(1)),
+        error("OK", "<Error Number=\"1010101\">private</Error>", Some(1_010_101)),
+        error("ERROR", &format!("<Error Number=\"{KEY}\"/>"), None),
+        error("ERROR", "<Error Number=\"1234567890\"/>", None),
+        error("ERROR", "<Error>private</Error>", None),
+        error("ERROR", "", None),
+        command(XML.replace("getList", "other")),
+        command(XML.replace("getList", "getLists")),
+        command(XML.replace("Type=\"namecheap.domains.getList\"", "Type=\"namecheap.domains.check\"")),
+        command(XML.replace("<RequestedCommand>namecheap.domains.getList</RequestedCommand>", "")),
+        total(XML.replace("<TotalItems>1<", "<TotalItems>private<")),
+        total(XML.replace("<TotalItems>1<", "<TotalItems>1234567890<")),
+        total(XML.replace("<TotalItems>1</TotalItems>", "")),
+        total(XML.replace("<TotalItems>", "<TotalItems>1</TotalItems><TotalItems>")),
     ] {
-        assert_eq!(reply(status, &body), None, "{status} {}", &body[..body.len().min(80)]);
+        let found = reply(status, &body).unwrap_err();
+        assert_eq!(Value::Object(found.fields()), failure, "{status} {}", &body[..body.len().min(80)]);
+
+        // The broker's answer and the line of the command have the same reason and nothing else of the reply.
+        let (broker, request) = login(DASHBOARD, |_, _| {});
+        let answer = domains_answer(&broker, &request, &|| true, &|_, _| Err(found));
+        let mut expected =
+            json!({"ok": false, "error": "Namecheap request unconfirmed", "delivery": "uncertain"});
+        let mut shown = json!({"ok": false});
+        for (name, value) in failure.as_object().unwrap() {
+            expected[name] = value.clone();
+            shown[name] = value.clone();
+        }
+        assert_eq!(answer, expected);
+        assert_eq!(print(&domains_command(), answer), (shown, 1));
     }
-    assert_eq!(reply("200 OK", &XML.replace("xmlns=", "xmlns:x='y' xmlns=")), Some(1));
+}
+
+#[test]
+fn a_slow_reply_is_a_timeout_and_a_broken_one_a_network_failure() {
+    struct Broken(io::ErrorKind);
+    impl Read for Broken {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(self.0.into())
+        }
+    }
+    impl Write for Broken {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    for (kind, reason) in [
+        (io::ErrorKind::TimedOut, "api-timeout"),
+        (io::ErrorKind::WouldBlock, "api-timeout"),
+        (io::ErrorKind::ConnectionReset, "api-network"),
+    ] {
+        assert_eq!(exchange(Broken(kind), ""), Err(ApiFailure::new(reason)));
+    }
+}
+
+#[test]
+fn the_name_of_the_command_can_have_another_case() {
+    for name in ["namecheap.domains.getlist", "NameCheap.Domains.GETLIST"] {
+        assert_eq!(reply("200 OK", &XML.replace(COMMAND, name)), Ok(1));
+        assert_eq!(reply("200 OK", &XML.replacen(COMMAND, name, 1)), Ok(1));
+    }
+    assert_eq!(reply("200 OK", &XML.replace("xmlns=", "xmlns:x='y' xmlns=")), Ok(1));
 }
 
 #[test]
@@ -178,13 +248,13 @@ fn a_reply_can_come_in_chunks() {
         rest.len()
     );
     let send = |text: &str| exchange(Server(Vec::new(), Cursor::new(text.as_bytes().to_vec())), "");
-    assert_eq!(send(&text), Some(1));
-    assert_eq!(send(&text[..text.len() - 40]), None);
+    assert_eq!(send(&text), Ok(1));
+    assert_eq!(send(&text[..text.len() - 40]), Err(ApiFailure::new("api-network")));
 }
 
 /// The answer from a local server with a certificate for `name`, that `roots` trust when `trusted`.
 #[expect(deprecated, reason = "the program has no other provider")]
-fn secured_reply(name: &str, trusted: bool) -> (Option<u64>, bool) {
+fn secured_reply(name: &str, trusted: bool) -> (Result<u64, ApiFailure>, bool) {
     let key = rcgen::generate_simple_self_signed([name.to_owned()]).expect("a certificate");
     let certificate = key.cert.der().clone();
     let mut roots = rustls::RootCertStore::empty();
@@ -216,9 +286,9 @@ fn secured_reply(name: &str, trusted: bool) -> (Option<u64>, bool) {
 
 #[test]
 fn the_form_goes_only_to_the_proven_server() {
-    assert_eq!(secured_reply("api.namecheap.com", true), (Some(1), true));
-    assert_eq!(secured_reply("api.namecheap.com", false), (None, false));
-    assert_eq!(secured_reply("api.example.com", true), (None, false));
+    assert_eq!(secured_reply("api.namecheap.com", true), (Ok(1), true));
+    assert_eq!(secured_reply("api.namecheap.com", false), (Err(ApiFailure::new("api-network")), false));
+    assert_eq!(secured_reply("api.example.com", true), (Err(ApiFailure::new("api-network")), false));
 }
 
 /// An extension with fixed answers that counts the layout checks.
@@ -248,6 +318,10 @@ fn page_command(pin: bool) -> Command {
     }
 }
 
+fn domains_command() -> Command {
+    Command::Domains { handle: "h".to_owned(), client_ip: IP.to_owned() }
+}
+
 const RECEIPT: PinReceipt = PinReceipt { delivery: "extension-dom-v1", seconds: 30 };
 
 fn print(command: &Command, answer: Value) -> (Value, i32) {
@@ -265,6 +339,10 @@ fn only_fixed_diagnoses_reach_the_caller() {
         (true, "key-field-layout"),
         (false, "ip-layout"),
         (false, "ip-controls-obscured"),
+        (false, "ip-dialog-hidden"),
+        (false, "ip-dialog-frame"),
+        (false, "ip-dialog-obscured"),
+        (false, "ip-overlay-unrecognized"),
     ] {
         let other = if pin { "ip-layout" } else { "key-ambiguous" };
         for (data, shown) in [
@@ -357,12 +435,28 @@ fn an_unexpected_answer_is_withheld() {
         withheld(&page_command(true), answer);
     }
 
-    let domains = Command::Domains { handle: "h".to_owned(), client_ip: IP.to_owned() };
+    let domains = domains_command();
     assert_eq!(print(&domains, json!({"ok": true, "total": 7})), (json!({"ok": true, "total": 7}), 0));
     for total in [json!(-1), json!(1_000_000_000), json!(1.0), json!("1"), json!(true)] {
         withheld(&domains, json!({"ok": true, "total": total}));
     }
-    withheld(&domains, json!({"ok": false, "reason": "page-reload"}));
+    for failure in [
+        json!({"reason": "page-reload"}),
+        json!({"reason": KEY}),
+        json!({"reason": [KEY]}),
+        json!({"reason": "api-error", "extra": KEY}),
+        json!({"reason": "api-error", "error_number": KEY}),
+        json!({"reason": "api-error", "error_number": 1_000_000_000}),
+        json!({"reason": "api-error", "error_number": true}),
+        json!({"reason": "api-timeout", "error_number": 1}),
+        json!({"reason": "api-http-status", "error_number": 1}),
+        json!({"reason": "ip-layout"}),
+        json!({"error": KEY}),
+    ] {
+        let mut answer = json!({"ok": false, "error": "x", "delivery": "uncertain"});
+        answer.as_object_mut().unwrap().extend(failure.as_object().unwrap().clone());
+        withheld(&domains, answer);
+    }
     let refusal = json!({"ok": false, "error": "refused"});
     assert_eq!(print(&domains, refusal.clone()), (refusal, 1));
     assert_eq!(run(&domains, &[], RECEIPT, |_| None).1, 1);

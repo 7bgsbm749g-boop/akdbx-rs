@@ -8,8 +8,8 @@ use super::facts::{
 use super::hub::ExtensionHub;
 use super::refusals::{ExtensionError, REFUSED, Result, extension_reason, require};
 use super::versions::{
-    BDAY, CARD_FRAME, CARD_PURPOSE, CHECKOUT_FRAME, CODE, EXPLAIN, FIELD_PURPOSE, NAMECHEAP, PHONE_DIGIT,
-    TEL_NATIONAL, TOTP, Version,
+    BDAY, CARD_FRAME, CARD_PURPOSE, CHECKOUT_FRAME, CODE, EXPLAIN, FIELD_PURPOSE, NAMECHEAP, NAMECHEAP_IP,
+    PHONE_DIGIT, TEL_NATIONAL, TOTP, Version,
 };
 use super::{CAPTURE_PROTOCOL, DELIVERY, MAX_PINS, TTL, qr_version};
 use crate::browser_code;
@@ -467,7 +467,9 @@ impl ExtensionHub {
     pub fn namecheap_controls(&self, request: &Object) -> Result<Value> {
         let (channel, tab_id) = self.one_channel(request).map_err(|_| REFUSED)?;
         let document = document_id(request.get("frame_id")).ok_or(REFUSED)?;
-        require(channel.supports(NAMECHEAP))?;
+        // Without an address this only explains a failed pin of the key.
+        let needs = if request.contains_key("client_ip") { NAMECHEAP_IP } else { NAMECHEAP };
+        require(channel.supports(needs))?;
         let facts = json!({"tab_id": tab_id, "document_id": document, "top_url": request.get("top_url"),
                            "client_ip": request.get("client_ip"), "nonce": random::hex(16)});
         let sealed = channel.seal(SecretObject::new(), &facts, "namecheap-page");

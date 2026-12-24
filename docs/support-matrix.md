@@ -382,7 +382,7 @@ program which the computer does not have says so and does nothing.
 - **AG** The CDP and extension routes refuse a hidden, transparent,
   zero-size, off-screen or inert target. Card, address and code pins also refuse a clipped field and a
   cover that takes pointer events at the field centre, and a read pin a cover
-  over its text; password pins have no hit test. No route refuses a
+  over its text (a see-through layer with the same text is no cover); password pins have no hit test. No route refuses a
   click-through cover (`pointer-events: none`, `inert`, a popover
   `::backdrop`): the DOM hit test skips it, and from 0.61.4 so does the CDP
   route's native hit test (`DOM.getNodeForLocation`). akdbx 0.16.0 to 0.61.3

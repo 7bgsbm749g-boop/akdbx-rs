@@ -28,15 +28,9 @@
   return {focused: !!valid(), node: () => field, points() {
     if (!valid()) return [];
     if (mode !== 'read') return [guard.geometry()];
-    // Match the read guard's visibility probes for every rendered text line.
-    let rects;
-    if (field instanceof HTMLInputElement) {
-      rects = [field.getBoundingClientRect()];
-    } else {
-      const range = document.createRange();
-      range.selectNodeContents(field);
-      rects = Array.from(range.getClientRects());
-    }
+    // The read guard's probes for text that is all on screen. Text cut off by its box
+    // or under a layer with the same text passes that guard but refuses here.
+    const rects = guard.lines();
     if (rects.length > 16) return [];
     return rects.flatMap(r => [r.left + 1, r.left + r.width / 2, r.right - 1].map(x =>
       ({rootX: x + scrollX, rootY: r.top + r.height / 2 + scrollY})));

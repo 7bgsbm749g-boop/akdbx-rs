@@ -393,6 +393,7 @@ socket accepts you and the broker account only.
 
 ## Validation
 
+The macOS CI jobs run only for [a change that is specific to macOS](releasing.md#macos-jobs).
 The `macos` CI job runs every Rust and Node.js test on a real Darwin runner:
 peer credentials, private sockets, encrypted saves, TLS, the extension protocol
 and the lock helper program. The native field tests drive a separate AppKit

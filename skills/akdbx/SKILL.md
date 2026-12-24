@@ -45,7 +45,7 @@ session.
 | Add an authenticator app to a website account (enrollment, such as GitHub 2FA) | [Automatic authenticator enrollment](references/totp-enrollment.md) |
 | Create or change a password, save SSO, email-code or passkey-only accounts, add an origin, edit, move or delete an entry, create a group, store a key file | [Password writes](references/password-writes.md), [write-result notifications](references/write-notifications.md) |
 | Capture a secret a site shows once | [Secret capture](references/secret-capture.md) |
-| Capture an existing Namecheap key, check IP controls or verify the domain count | [Namecheap API Access](references/secret-capture.md#namecheap-api-access-01025) |
+| Capture an existing Namecheap key, check IP controls or verify the domain count | [Namecheap API Access](references/secret-capture.md#namecheap-api-access-01027) |
 | Use a vault SSH key for ssh, or sign Git commits with it | [SSH keys and Git signing](references/ssh.md) |
 | Vault locked: wait for unlock | [Unlock notifications](references/unlock-notifications.md) |
 | Unlock link blocked (`unlock_blocked: true` or `akdbx.unlock-blocked`) | [Blocked unlock link](#blocked-unlock-link) |

@@ -32,7 +32,7 @@ HOSTS = ['www.example.com', 'login.example.com', 'example.com', 'pay.example.com
 SITES = [host for host in HOSTS if host not in ('EXAMPLE.com', 'bücher.example')]
 RESTS = ['', '/', '/login', '/pay?x=1#f', '/v3/elements-inner-card-' + 'a' * 32 + '.html', '?q', '/' + 'x' * 4100, '/a b', '/\x00']
 APPROVED = [[], [], ['https://pay.processor.test'], ['https://pay.processor.test', 'https://js.stripe.com:8443'], ['https://user.github.io']]
-VERSIONS = ['0.3.9', '0.4.0', '0.32.4', '0.32.3', '0.32.5', '1.0.0', '00.1.2', '0.1', '0.1.2.3.4', '0.123456.1', '99999.99999.99999.999999999',
+VERSIONS = ['0.3.9', '0.4.0', '0.32.4', '0.32.3', '0.32.5', '0.32.6', '1.0.0', '00.1.2', '0.1', '0.1.2.3.4', '0.123456.1', '99999.99999.99999.999999999',
             '99999.99999.99999.9999999999', '0.4.0.0', '0.4.0.01', '٠.4.0', ' 0.4.0', '0.4.0\n', '', '-1.0.0', '+1.0.0', '0.32.4.65535']
 JUNK = [None, True, False, 0, 1, -7, -7.0, 1.5, '', 'x', 'public-key', [], ['x'], {}, {'$b64': 'AAAA'}, {'$b64': 'A'}, {'$b64': 'AA=='},
         {'$b64': 'A' * 30, 'x': 1}, {'$b64': 'AB'}, {'$b64': 5}]

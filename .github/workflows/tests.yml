@@ -19,6 +19,36 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    # macOS runners are scarce: every macOS job waits for this answer and is skipped without a macOS change.
+    name: Look for macOS changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      macos: ${{ steps.macos.outputs.macos }}
+      wheels: ${{ steps.platforms.outputs.wheels }}
+      computers: ${{ steps.platforms.outputs.computers }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: macos
+        env:
+          BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
+        run: python3 tools/ci_macos.py
+      - id: platforms
+        name: Platforms with a wheel for the tests
+        env:
+          MACOS: ${{ steps.macos.outputs.macos }}
+        run: |
+          computers='[{"name": "linux", "os": "ubuntu-24.04", "platform": "manylinux_2_17_x86_64"},
+                      {"name": "windows", "os": "windows-latest", "platform": "win_amd64"},
+                      {"name": "macos", "os": "macos-15", "platform": "macosx_11_0_arm64"}]'
+          chosen=$(jq --compact-output --arg macos "$MACOS" 'map(select(.name != "macos" or $macos == "true"))' <<< "$computers")
+          echo "computers=$chosen" >> "$GITHUB_OUTPUT"
+          echo "wheels=$(jq --compact-output 'map(.platform)' <<< "$chosen")" >> "$GITHUB_OUTPUT"
+
   lint:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -107,6 +137,8 @@ jobs:
       - run: cargo test --locked --workspace
 
   macos:
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
     runs-on: macos-15
     timeout-minutes: 60
     steps:
@@ -130,29 +162,21 @@ jobs:
           AKDBX_TEST_APPKIT: '1'
 
   programs:
+    needs: changes
     uses: ./.github/workflows/programs.yml
     with:
-      platforms: '["manylinux_2_17_x86_64", "macosx_11_0_arm64", "win_amd64"]'
+      platforms: ${{ needs.changes.outputs.wheels }}
       artifact: test-wheel
       quick: true
 
   # The programs of the wheel with a real browser.
   browser:
     name: ${{ matrix.name }}-browser
-    needs: programs
+    needs: [changes, programs]
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: linux
-            os: ubuntu-24.04
-            platform: manylinux_2_17_x86_64
-          - name: windows
-            os: windows-latest
-            platform: win_amd64
-          - name: macos
-            os: macos-15
-            platform: macosx_11_0_arm64
+        include: ${{ fromJSON(needs.changes.outputs.computers) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -198,20 +222,11 @@ jobs:
 
   package:
     name: ${{ matrix.name }}-package
-    needs: programs
+    needs: [changes, programs]
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: linux
-            os: ubuntu-24.04
-            platform: manylinux_2_17_x86_64
-          - name: windows
-            os: windows-latest
-            platform: win_amd64
-          - name: macos
-            os: macos-15
-            platform: macosx_11_0_arm64
+        include: ${{ fromJSON(needs.changes.outputs.computers) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
