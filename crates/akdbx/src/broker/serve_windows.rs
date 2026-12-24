@@ -88,6 +88,7 @@ mod tests {
     use crate::clock::Clock;
     use crate::testing::is_wine;
     use crate::windows::pipe::connect;
+    use p256::elliptic_curve::sec1::ToSec1Point;
     use serde_json::{Value, json};
     use std::io::Write;
     use std::time::Duration;
@@ -123,11 +124,26 @@ mod tests {
         // A second broker on this name is refused.
         assert!(is_wine() || serve(Path::new(&name), &broker, None).is_err());
         assert_eq!(ask(&name, &json!({"action": "ping"}))["target_fill_delivery"], "win32-char-v1");
+        let watch = json!({"action": WATCH_ACTION, "lock_watch_protocol": 1});
+        assert_eq!(ask(&name, &watch), *json::refused(WATCH_REFUSAL).as_object().unwrap());
+        let refused = json!({"type": "error", "error": "extension attach refused"});
+        assert_eq!(Value::Object(ask(&name, &json!({"action": "extension-attach"}))), refused);
+        // The end of the broker ends an attached host.
+        let mut host = client(&name);
+        let point = crate::relay::new_key().public_key().to_sec1_point(false);
+        let attach = json!({
+            "action": "extension-attach", "extension_protocol": 1, "browser": "edge",
+            "extension_id": crate::extension_route::EXTENSION_ID,
+            "public_key": crate::quick_unlock::b64u(point.as_bytes()),
+        });
+        send_message(&mut host, &attach).unwrap();
+        assert_eq!(receive_message(&mut host, None).unwrap()["type"], "attached");
         let mut client = client(&name);
         client.write_all(b"\0\0\0\x02[]").unwrap();
         assert_eq!(Value::Object(receive_message(&mut client, None).unwrap()), connection_error());
         stop.set();
         server.join().unwrap().unwrap();
         assert!(connect(&name, None).is_err());
+        assert!(receive_message(&mut host, None).is_err());
     }
 }
