@@ -10,6 +10,7 @@ use parking_lot::Mutex;
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 use tungstenite::Message;
@@ -95,7 +96,7 @@ pub fn connector(tab: &SharedTab) -> Connector {
 pub struct DevTools {
     pub port: u16,
     pub accepted: Arc<Mutex<usize>>,
-    listener: TcpListener,
+    ended: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -105,15 +106,19 @@ impl DevTools {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let accepted = Arc::new(Mutex::new(0));
-        let (accepting, count) = (listener.try_clone().unwrap(), accepted.clone());
+        let ended = Arc::new(AtomicBool::new(false));
+        let (stop, count) = (ended.clone(), accepted.clone());
         let worker = std::thread::spawn(move || {
-            while let Ok((connection, _)) = accepting.accept() {
+            while let Ok((connection, _)) = listener.accept() {
+                if stop.load(Ordering::SeqCst) {
+                    return;
+                }
                 *count.lock() += 1;
                 connection.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
                 serve(connection);
             }
         });
-        DevTools { port, accepted, listener, worker: Some(worker) }
+        DevTools { port, accepted, ended, worker: Some(worker) }
     }
 
     pub fn for_tab(tab: &SharedTab) -> DevTools {
@@ -142,7 +147,9 @@ impl DevTools {
 
 impl Drop for DevTools {
     fn drop(&mut self) {
-        let _ = rustix::net::shutdown(&self.listener, rustix::net::Shutdown::Both);
+        self.ended.store(true, Ordering::SeqCst);
+        // Not every system wakes a waiting listener when its socket is shut down, so a last connection does.
+        let _ = TcpStream::connect(("127.0.0.1", self.port));
         if let Some(worker) = self.worker.take() {
             worker.join().unwrap();
         }
