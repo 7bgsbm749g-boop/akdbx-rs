@@ -178,7 +178,9 @@ fn one_of<'a>(
     }
 }
 
-fn codes(table: &'static [(&'static str, &'static str)]) -> impl Iterator<Item = &'static str> + Clone {
+pub(crate) fn codes(
+    table: &'static [(&'static str, &'static str)],
+) -> impl Iterator<Item = &'static str> + Clone {
     table.iter().map(|(code, _)| *code)
 }
 
@@ -233,7 +235,7 @@ fn check_value(group: &str, name: &str, value: &Value, rule: &Rule) -> Result<Va
     }
 }
 
-fn describe(rule: &Rule) -> &'static str {
+pub(crate) fn describe(rule: &Rule) -> &'static str {
     match rule {
         Rule::Pattern(_, describe) => describe,
         Rule::TimeZone => "an IANA time zone name, for example Europe/London",

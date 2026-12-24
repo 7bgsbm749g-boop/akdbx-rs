@@ -982,11 +982,18 @@ impl Matches {
 
     /// The texts of a list.
     pub fn texts(&self, name: &str) -> Vec<&str> {
-        let text = |value| match value {
-            &Value::Text(ref text) => Some(text.as_str()),
-            _ => None,
-        };
-        self.list(name).iter().filter_map(text).collect()
+        let values = self.list(name).iter();
+        values
+            .filter_map(|value| if let Value::Text(text) = value { Some(text.as_str()) } else { None })
+            .collect()
+    }
+
+    /// The paths of a list.
+    pub fn paths(&self, name: &str) -> Vec<&Path> {
+        let values = self.list(name).iter();
+        values
+            .filter_map(|value| if let Value::Path(path) = value { Some(path.as_path()) } else { None })
+            .collect()
     }
 
     pub fn set(&mut self, name: &str, value: Option<Value>) {

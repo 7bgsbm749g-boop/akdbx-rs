@@ -40,7 +40,9 @@ pub(super) fn commands() -> Vec<Parser> {
                              shell, or Invoke-Expression in PowerShell)",
                         )
                         .arg(
-                            Arg::option("--shell").choices(&["sh", "fish", "powershell"]).default_text("sh"),
+                            Arg::option("--shell")
+                                .choices(&["sh", "fish", "powershell"])
+                                .default_text(if cfg!(windows) { "powershell" } else { "sh" }),
                         ),
                     Parser::new("git-setup")
                         .summary("make Git sign commits with a vault key through the broker agent")

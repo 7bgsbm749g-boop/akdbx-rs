@@ -23,7 +23,7 @@
 pub mod https;
 #[cfg(test)]
 mod tests;
-mod zip;
+pub(crate) mod zip;
 
 pub use https::{ChildCommand, Request, Response, child_main, run_child};
 

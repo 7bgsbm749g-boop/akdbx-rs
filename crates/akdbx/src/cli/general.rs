@@ -4,6 +4,7 @@ use super::capture;
 use super::files::read_webhook_url;
 use super::lifetime;
 use super::output::{Step, answer, refuse, stop, warn};
+use super::pins::{self, EXTENSION_DELIVERY, fills_native_fields};
 use super::receipt::{Fields, has_at_most, is_hex, is_metadata, link_path};
 use super::request::{Call, Failed, RequestError, Requests};
 use crate::args::Matches;
@@ -13,13 +14,12 @@ use crate::json::{Object, Value, has_only, json};
 use crate::native_fields::DELIVERY as NATIVE_DELIVERY;
 use crate::target_error::DELIVERY as WINDOW_DELIVERY;
 use crate::writes::{BLANK_ENTRY_MINUTES, BLANK_ENTRY_PROTOCOL};
-use crate::{browser_slots, clock, devtools_handoff, page_shape, password_frames, paths, reasons};
+use crate::{browser_slots, devtools_handoff, page_shape, password_frames, paths, reasons};
 use std::cell::{Cell, OnceCell};
 use std::net::TcpStream;
 use uuid::Uuid;
 
 pub const METADATA: [&str; 4] = ["title", "username", "url", "group"];
-const EXTENSION_DELIVERY: &str = "extension-dom-v1";
 const ANDROID_DELIVERIES: [&str; 3] = [
     "android-accessibility-set-text-v1",
     "android-chrome-verified-dom-v1",
@@ -27,10 +27,6 @@ const ANDROID_DELIVERIES: [&str; 3] = [
 ];
 const CROSS_SITE_ACTION: &str = "request-cross-site-url";
 const CROSS_SITE_APPROVAL: &str = "private-page-master-password-v1";
-/// The time in which the broker must start a fill, in seconds.
-const FILL_START: f64 = 4.0;
-/// The time for the answer of a fill that can go to an Android device, in seconds.
-const ANDROID_REPLY: u64 = 60;
 const GROUP_TAGS: &str = "keepassium-2.5.171-sequence-v1";
 const GROUP_SELECTION: &str = "keepassxc-2.7.10-selection-v1";
 
@@ -392,23 +388,21 @@ impl Command<'_> {
         let mut call = Call { before_send: Some(&mut mark_sent), handoff, ..Default::default() };
         if self.fills() {
             // The checks before do not use up the short time to start.
-            payload.insert("start_deadline".into(), (clock::monotonic() + FILL_START).into());
-            // A pin does not tell its route, and a fill on an Android device takes longer than another.
-            call.timeout =
-                self.capabilities()?.is_true("android_devices_configured").then_some(ANDROID_REPLY);
+            payload.insert("start_deadline".into(), pins::start_deadline());
+            call.timeout = pins::fill_timeout(self.capabilities()?);
         }
         Ok(self.broker.call(payload.clone(), call)?)
     }
 
     fn broker_uid(&self) -> Option<u32> {
-        // A UID outside the system's range matches no account.
-        self.args.int("broker_uid").map(|uid| uid.try_into().unwrap_or(u32::MAX))
+        pins::broker_uid(self.args)
     }
 
     /// The connection to Chrome that a browser pin passes to a broker in its own account.
     fn browser_connection(&self, payload: &mut Object) -> Result<Option<TcpStream>, Failed> {
-        let uid = self.broker_uid();
-        if !devtools_handoff::ACTIONS.contains(&self.name) || !devtools_handoff::other_account(uid) {
+        if !devtools_handoff::ACTIONS.contains(&self.name)
+            || !devtools_handoff::other_account(self.broker_uid())
+        {
             return Ok(None);
         }
         let broker = self.capabilities()?;
@@ -417,10 +411,7 @@ impl Command<'_> {
             "pin-password-target" if self.args.word("mode") == "read" => self.read_route(broker),
             _ => self.pin_route(broker),
         };
-        match devtools_handoff::client_handoff(uid, broker, payload, route) {
-            Ok(connection) => Ok(connection),
-            Err(error) => Ok(refuse(error.to_string())?),
-        }
+        Ok(pins::connection(self.args, broker, route, payload)?)
     }
 
     fn check_broker(&self, payload: &mut Object) -> Result<(), Failed> {
@@ -1242,10 +1233,6 @@ fn reads_in_extension(broker: &Object) -> bool {
         && broker.string("extension_capture_delivery") == Some(capture::EXTENSION_DELIVERY)
 }
 
-fn fills_native_fields(broker: &Object) -> bool {
-    broker.number("native_field_protocol") == Some(1) && broker.is_true("native_field_supported")
-}
-
 /// The token of a pin and its lifetime.
 fn is_pin(response: &Object) -> bool {
     response.string("target").is_some_and(|target| is_hex(target, 64))
@@ -1312,34 +1299,14 @@ fn is_frame_list(response: &Object) -> bool {
 mod tests {
     use super::*;
     use crate::browser_password::fake::{DevTools, PATH, TOP};
+    use crate::cli::scripted;
     use crate::testing::private_folder;
-    use std::cell::RefCell;
     use std::path::Path;
 
-    /// A broker that gives its status and refuses every other request.
-    struct Scripted {
-        status: Object,
-        requests: RefCell<Vec<(Object, Option<u16>)>>,
-    }
-
-    impl Requests for Scripted {
-        fn call(&self, payload: Object, call: Call<'_>) -> Result<Object, RequestError> {
-            if payload["action"] == "ping" {
-                return Ok(self.status.clone());
-            }
-            let port = call.handoff.map(|socket| socket.peer_addr().unwrap().port());
-            self.requests.borrow_mut().push((payload, port));
-            Ok(object(json!({"ok": false, "error": devtools_handoff::MISSING})))
-        }
-    }
-
-    fn sent(uid: u32, status: Value, words: &[&str]) -> Vec<(Object, Option<u16>)> {
-        let uid = uid.to_string();
-        let line = ["--broker-uid", &uid].into_iter().chain(words.iter().copied());
-        let args = crate::cli::commands::parser().parse(line.map(Into::into)).unwrap();
-        let broker = Scripted { status: object(status), requests: RefCell::default() };
-        let _ = run(&args, &broker);
-        broker.requests.into_inner()
+    /// The requests with the port of the passed connection.
+    fn sent(uid: u32, status: Value, words: &[&str]) -> Vec<(Value, Option<u16>)> {
+        let sent = scripted::sent(run, uid, status, words);
+        sent.into_iter().map(|request| (request.payload, request.port)).collect()
     }
 
     fn status(profile: &Path) -> Value {
@@ -1363,9 +1330,9 @@ mod tests {
         let found = sent(own + 1000, status(&profile), &words);
         let mut expected = plain.clone();
         expected.as_object_mut().unwrap().extend(object(json!({"route": "cdp", "devtools_path": PATH})));
-        assert_eq!(found, [(object(expected), Some(chrome.port))]);
+        assert_eq!(found, [(expected, Some(chrome.port))]);
         // A broker of this user connects to the browser itself.
-        assert_eq!(sent(own, status(&profile), &words), [(object(plain), None)]);
+        assert_eq!(sent(own, status(&profile), &words), [(plain, None)]);
         // Without a safe profile, nothing goes out.
         assert_eq!(sent(own + 1000, status(&profile.join("missing")), &words), []);
         assert_eq!(*chrome.accepted.lock(), 1);
@@ -1374,7 +1341,7 @@ mod tests {
     #[test]
     fn a_lock_goes_to_a_broker_in_another_account() {
         let found = sent(crate::runtime::own_uid() + 1000, json!({"ok": true}), &["lock"]);
-        assert_eq!(found, [(object(json!({"action": "lock"})), None)]);
+        assert_eq!(found, [(json!({"action": "lock"}), None)]);
     }
 }
 

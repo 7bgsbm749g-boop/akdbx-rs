@@ -37,7 +37,7 @@ pub fn add(args: &Matches, payload: &mut Object) {
 }
 
 /// `2026-01-31T23:59:59Z`, by its form only.
-fn is_time(text: &str) -> bool {
+pub fn is_time(text: &str) -> bool {
     let form = b"0000-00-00T00:00:00Z";
     let fits = |(byte, form): (u8, &u8)| if *form == b'0' { byte.is_ascii_digit() } else { byte == *form };
     text.len() == form.len() && text.bytes().zip(form).all(fits)

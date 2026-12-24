@@ -30,6 +30,10 @@ ROOT = Path(__file__).resolve().parents[1]
 ORIGIN = 'https://unlock.test:9443'
 sys.path.insert(0, str(Path(__file__).parent))
 from cli_run_cases import CAPABILITIES, CASES  # noqa: E402
+from cli_run_field_cases import FIELD_CAPABILITIES, FIELD_CASES  # noqa: E402
+
+CAPABILITIES = {**CAPABILITIES, **FIELD_CAPABILITIES}
+CASES = [*CASES, *FIELD_CASES]
 
 # The parser is the same for each command, and it takes most of the time to build.
 cli.parser = functools.cache(cli.parser)
@@ -105,6 +109,16 @@ def changed(chance, value):
     return value
 
 
+def changed_capabilities(chance, capabilities, words):
+    """The capabilities with one random change, more often in one that the command's name points to."""
+    parts = [part.rstrip('s')[:6] for word in words[:2] for part in word.split('-') if len(part) > 2]
+    named = {key: value for key, value in capabilities.items() if any(part in key for part in parts)}
+    if not named or chance.random() < .4:
+        return changed(chance, capabilities)
+    rest = {key: value for key, value in capabilities.items() if key not in named}
+    return {**rest, **changed(chance, named)}
+
+
 def changed_input(chance, data):
     """The input with one random change."""
     place = chance.randrange(len(data) + 1)
@@ -120,9 +134,13 @@ def run_reference(words, data):
             status = cli.main(words)
         except SystemExit as stop:
             status = stop.code
+            if isinstance(status, str):  # A text goes to standard error, and the status is 1.
+                err.write(status + '\n')
+                status = 1
         except Exception as error:
             return 'crash', type(error).__name__, ''
-    return status, out.getvalue(), err.getvalue()
+    # A process ends with the low byte of a negative status.
+    return status % 256 if isinstance(status, int) else status, out.getvalue(), err.getvalue()
 
 
 def run_other(words, data):
@@ -137,6 +155,9 @@ def comparable(requests):
         request = dict(request)
         if 'start_deadline' in request:
             request['start_deadline'] = type(request['start_deadline']).__name__
+        # `--recent` counts back from the present; `--since` in the cases is a small number.
+        if isinstance(request.get('since'), float) and request['since'] > 1e9:
+            request['since'] = 'recent'
         result.append(request)
     return result
 
@@ -165,6 +186,12 @@ def main():
     with tempfile.TemporaryDirectory(dir=os.environ.get('XDG_RUNTIME_DIR')) as folder:
         folder = Path(folder)
         os.environ['HOME'] = str(folder)
+        # No command of a case may reach GitHub.
+        programs = folder / 'programs'
+        programs.mkdir()
+        (programs / 'gh').write_text('#!/bin/sh\necho refused >&2\nexit 1\n')
+        (programs / 'gh').chmod(0o700)
+        os.environ['PATH'] = f'{programs}:/usr/bin:/bin'
         webhook = folder / 'webhook'
         webhook.write_text('https://hooks.test/abc\n')
         webhook.chmod(0o600)
@@ -191,7 +218,7 @@ def main():
                 elif kind < .45:
                     answer = changed(chance, answer)
                 elif kind < .75:
-                    capabilities = changed(chance, capabilities)
+                    capabilities = changed_capabilities(chance, capabilities, words)
                 elif kind < .8:
                     answer = {'ok': False, 'error': 'vault locked', 'unlock_url': ORIGIN + '/?token=abc'}
                 elif kind < .83:
