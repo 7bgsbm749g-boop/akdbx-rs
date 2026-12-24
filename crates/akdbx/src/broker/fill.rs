@@ -8,6 +8,7 @@ use crate::entries::{
     additional_origins, allowed_apps, allowed_origins, is_card, is_identity, is_secret_record,
     passwordless_method,
 };
+use crate::extension_route::{self, ExtensionPin, PinKind};
 use crate::failure::{Failure, Outcome, refuse};
 use crate::field_pin::FieldPin;
 use crate::json::{Object, Value, json, refused};
@@ -225,7 +226,12 @@ impl Broker {
                     Some(pin) => Some(FieldPin::Native(pin)),
                     None => match self.android.take(name)? {
                         Some(pin) => Some(FieldPin::Android(Box::new(pin))),
-                        None => self.passwords.consume(name).ok().map(|pin| FieldPin::Page(Box::new(pin))),
+                        None => match self.extension.take(name, PinKind::Password)? {
+                            Some(pin) => Some(FieldPin::Extension(Box::new(pin))),
+                            None => {
+                                self.passwords.consume(name).ok().map(|pin| FieldPin::Page(Box::new(pin)))
+                            }
+                        },
                     },
                 }
             }
@@ -274,6 +280,10 @@ impl Broker {
                 self.fill_android(*pin, &credential, order, ready)?;
                 delivery
             }
+            Target::Field(FieldPin::Extension(pin)) => {
+                self.fill_extension(&pin, &credential, order, ready)?;
+                extension_route::DELIVERY
+            }
             Target::Field(FieldPin::Page(mut pin)) => {
                 self.fill_page(&mut pin, &credential, order, ready)?;
                 browser_password::DELIVERY
@@ -307,6 +317,9 @@ impl Broker {
         let origins = source.origins();
         match target {
             Target::Field(FieldPin::Page(pin)) if pin.mode() != mode.page() => return Err(NOT_STARTED.into()),
+            Target::Field(FieldPin::Extension(pin)) if pin.mode != mode.name() => {
+                return Err(NOT_STARTED.into());
+            }
             Target::Field(FieldPin::Android(pin)) => {
                 // The pin proved its site, so the entry must name it and the request must not.
                 if order.target_url.is_some() {
@@ -401,6 +414,40 @@ impl Broker {
         if valid() { Ok(()) } else { Err(DeliveryError { started: true }.into()) }
     }
 
+    /// The latest start of a fill in a page. The page's own clock then stops a late write of a code.
+    fn page_deadline(&self, credential: &Credential, order: &Order) -> f64 {
+        credential.validity.map_or(order.start_deadline, |valid| {
+            let left = valid.until - self.wall_clock.now() - CODE_MARGIN;
+            order.start_deadline.min(self.clock.now() + left)
+        })
+    }
+
+    fn fill_extension(
+        &self,
+        pin: &ExtensionPin,
+        credential: &Credential,
+        order: &Order,
+        ready: &dyn Fn() -> bool,
+    ) -> Result<(), Stop> {
+        let deadline = self.page_deadline(credential, order);
+        let ready = || self.clock.now() < deadline && ready() && self.is_valid(credential.validity);
+        let (username, password) = (&credential.username, &credential.password);
+        let mode = order.mode.name();
+        self.extension.deliver_password(
+            pin,
+            mode,
+            username,
+            password,
+            &credential.origins,
+            &ready,
+            deadline,
+        )?;
+        if order.mode == Mode::Totp && !ready() {
+            return Err(DeliveryError { started: true }.into());
+        }
+        Ok(())
+    }
+
     fn fill_page(
         &self,
         pin: &mut PasswordPin,
@@ -408,12 +455,7 @@ impl Broker {
         order: &Order,
         ready: &dyn Fn() -> bool,
     ) -> Result<(), Stop> {
-        let mut deadline = order.start_deadline;
-        if let Some(valid) = credential.validity {
-            // The page's own clock then stops a late write of the code.
-            let left = valid.until - self.wall_clock.now() - CODE_MARGIN;
-            deadline = deadline.min(self.clock.now() + left);
-        }
+        let deadline = self.page_deadline(credential, order);
         let ready = || self.clock.now() < deadline && ready() && self.is_valid(credential.validity);
         let (username, password) = (&credential.username, &credential.password);
         let mode = order.mode.page();
@@ -576,8 +618,13 @@ fn code_site(entry: &EntryRef, target: &Target<'_>, order: &Order) -> Result<Opt
     {
         return Err("autofill not started: TOTP target site mismatch".into());
     }
-    if let Target::Field(FieldPin::Page(pin)) = target
-        && (named != Some(pin.url()) || !totp::https_origin(named).is_ok_and(|origin| origin == site))
+    let page = match target {
+        Target::Field(FieldPin::Page(pin)) => Some(pin.url()),
+        Target::Field(FieldPin::Extension(pin)) => Some(pin.frame_url()),
+        _ => None,
+    };
+    if let Some(page) = page
+        && (named != Some(page) || !totp::https_origin(named).is_ok_and(|origin| origin == site))
     {
         return Err(NOT_STARTED.into());
     }

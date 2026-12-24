@@ -247,11 +247,23 @@ fn the_vault_comes_back_with_the_idle_time_that_was_left() {
     assert!(text.starts_with("restart capture to lock watch: ") && text.ends_with(" ms"), "{text}");
     let left = next.broker.session.state().deadline.unwrap().saturating_duration_since(Instant::now());
     assert!(Duration::from_secs(20) < left && left <= Duration::from_secs(30));
+    assert!(next.broker.approved_extensions().is_empty());
     // A restart never gives more time than the broker's own limit.
     let next = Next::new();
     next.restore(|| (), &unlocked).unwrap();
     let left = next.broker.session.state().deadline.unwrap().saturating_duration_since(Instant::now());
     assert!(left <= Duration::from_secs(60));
+}
+
+#[test]
+fn the_paired_browser_extensions_stay_paired() {
+    let next = Next::with("approved", json!(["ab".repeat(32)]));
+    next.restore(|| (), &unlocked).unwrap();
+    assert_eq!(next.broker.approved_extensions(), [[0xab; 32]]);
+    // The next restart gives them on.
+    let session = capture(&next.broker, service(&next.bench.path)).unwrap();
+    let session: Value = serde_json::from_slice(&session.data).unwrap();
+    assert_eq!(session["approved"], json!(["ab".repeat(32)]));
 }
 
 #[test]

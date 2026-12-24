@@ -11,6 +11,7 @@ use crate::broker::serve::serve;
 use crate::broker::{Broker, Settings};
 use crate::broker_identity::{self, IdentityError, IdentityStore};
 use crate::desktop_lock::watch_locks;
+use crate::extension_route::FillRoute;
 use crate::local_https::is_loopback_origin;
 use crate::notifications::{StateError, StatePaths};
 use crate::relay::{
@@ -455,6 +456,7 @@ fn start_broker(args: &Matches, socket: &Path, profiles: [Option<PathBuf>; 3]) -
         // A broker in its own account has no adb server of the user's devices.
         android_devices: args.path("android_devices").filter(|_| !serves_another_user()).map(Path::to_owned),
         sinks,
+        fill_route: FillRoute::parse(route).unwrap_or_default(),
         ..Settings::default()
     };
     Broker::start(settings).or_else(|_| {

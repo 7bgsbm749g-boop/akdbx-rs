@@ -141,6 +141,73 @@ pub fn string(value: &str, ascii: bool, output: &mut String) {
     output.push('"');
 }
 
+/// The wire form of an object that holds secrets, in one buffer that is wiped at its end and when it grows.
+pub struct SecretObject(zeroize::Zeroizing<String>);
+
+impl Default for SecretObject {
+    fn default() -> Self {
+        SecretObject::new()
+    }
+}
+
+impl SecretObject {
+    pub fn new() -> Self {
+        SecretObject(zeroize::Zeroizing::new("{".to_owned()))
+    }
+
+    /// A buffer that grows by itself would leave its old bytes in free memory.
+    fn reserve(&mut self, more: usize) {
+        if self.0.capacity() - self.0.len() < more {
+            let mut larger = zeroize::Zeroizing::new(String::with_capacity(2 * (self.0.len() + more)));
+            larger.push_str(&self.0);
+            self.0 = larger;
+        }
+    }
+
+    fn name(&mut self, key: &str, size: usize) {
+        self.reserve(6 * key.len() + 4 + size);
+        if self.0.len() > 1 {
+            self.0.push(',');
+        }
+        string(key, true, &mut self.0);
+        self.0.push(':');
+    }
+
+    /// Add a text. A byte of it takes at most six in an escape.
+    pub fn text(mut self, key: &str, value: &str) -> Self {
+        self.name(key, 6 * value.len() + 2);
+        string(value, true, &mut self.0);
+        self
+    }
+
+    /// Add a value that is no secret.
+    pub fn value(mut self, key: &str, value: &Value) -> Self {
+        let value = compact(value);
+        self.name(key, value.len());
+        self.0.push_str(&value);
+        self
+    }
+
+    /// An object that is no secret itself, such as the answer that a page gets.
+    pub fn of(value: &Value) -> Self {
+        let fields = value.as_object().into_iter().flatten();
+        fields.fold(SecretObject::new(), |object, (key, value)| object.value(key, value))
+    }
+
+    pub fn object(mut self, key: &str, value: SecretObject) -> Self {
+        let value = value.finish();
+        self.name(key, value.len());
+        self.0.push_str(&value);
+        self
+    }
+
+    pub fn finish(mut self) -> zeroize::Zeroizing<String> {
+        self.reserve(1);
+        self.0.push('}');
+        self.0
+    }
+}
+
 /// `{"ok": false, "error": message}`: the answer for a refused request.
 pub fn refused(message: impl Into<String>) -> Value {
     json!({"ok": false, "error": message.into()})
@@ -154,6 +221,18 @@ pub fn has_only(object: &Object, keys: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_secret_object_has_the_wire_form() {
+        let value = json!({"a": "\u{1}\u{1F600}é\"", "b": [1, null], "c": {"d": ""}, "é": {}});
+        let inner = SecretObject::new().text("d", "");
+        let text = SecretObject::new()
+            .text("a", "\u{1}\u{1F600}é\"")
+            .value("b", &json!([1, null]))
+            .object("c", inner)
+            .object("é", SecretObject::new());
+        assert_eq!(*text.finish(), compact(&value));
+    }
 
     #[test]
     fn texts_match_python() {

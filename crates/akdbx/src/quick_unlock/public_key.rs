@@ -13,7 +13,7 @@ const ED25519: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.101.112");
 const RSA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.1");
 const RSA_BITS: std::ops::RangeInclusive<usize> = 2048..=16384;
 /// The ASN.1 text before a SHA-256 hash in an RSA signature.
-const SHA256_PREFIX: [u8; 19] =
+pub(crate) const SHA256_PREFIX: [u8; 19] =
     [0x30, 0x31, 0x30, 0x0d, 0x06, 9, 0x60, 0x86, 0x48, 1, 0x65, 3, 4, 2, 1, 5, 0, 4, 0x20];
 
 pub enum PublicKey {

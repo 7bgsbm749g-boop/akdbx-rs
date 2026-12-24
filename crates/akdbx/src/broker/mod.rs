@@ -17,11 +17,15 @@ mod sms;
 
 use crate::android_route::AndroidTargets;
 use crate::broker_identity::Identity;
+use crate::browser_card::BrowserCards;
+use crate::browser_code::BrowserCodes;
+use crate::browser_identity::BrowserIdentities;
 use crate::browser_password::BrowserPasswords;
 use crate::cards::Cards;
 use crate::clock::Clock;
 use crate::desktop_lock::{LockEvents, Lockable};
 use crate::entries::Fields;
+use crate::extension_route::{Digest, ExtensionHub, RoutedTargets};
 use crate::failure::{Failure, Outcome};
 use crate::fill_approvals::FillApprovals;
 use crate::fill_log::{FillLog, Note};
@@ -32,6 +36,8 @@ use crate::native_fields::NativeFields;
 use crate::notifications::{
     CardSaveNotifications, PairingNotifications, SmsNotifications, UnlockNotifications, WriteNotifications,
 };
+use crate::passkey_window::PasskeyWindow;
+use crate::passkeys::PasskeyManager;
 use crate::persistence::{OpenError, VaultStore};
 use crate::random;
 use crate::relay::RelayClient;
@@ -130,9 +136,13 @@ pub struct Broker {
     /// The lock requests that this broker took. One that comes while a session is handed over ends the hand-over.
     locks: AtomicU64,
     pub windows: Box<dyn WindowRoute>,
-    pub native: NativeFields,
+    pub native: Arc<NativeFields>,
     pub passwords: BrowserPasswords,
-    pub android: AndroidTargets,
+    pub android: Arc<AndroidTargets>,
+    /// The fields of cards, identities and codes, on every route.
+    pub card_targets: Arc<RoutedTargets<BrowserCards>>,
+    pub identity_targets: Arc<RoutedTargets<BrowserIdentities>>,
+    pub code_targets: RoutedTargets<BrowserCodes>,
     pub fill_log: FillLog,
     pub fill_approvals: FillApprovals,
     pub unlock_notifications: Arc<UnlockNotifications>,
@@ -143,6 +153,11 @@ pub struct Broker {
     pub sms_notifications: Arc<SmsNotifications>,
     pub cards: Cards,
     pub identities: Identities,
+    /// Fills, captures and passkeys through the browser extension.
+    pub extension: Arc<ExtensionHub>,
+    pub passkeys: PasskeyManager,
+    /// The same passkeys, which a person approves in the extension's window.
+    pub passkey_window: PasskeyWindow,
     pub ssh: SshKeys,
     pub merges: MergeManager,
     pub secrets: SecretCaptures,
@@ -194,16 +209,18 @@ impl Broker {
     }
 
     /// The signed origin that the paired browser extensions follow.
-    pub fn set_identity(&self, _identity: Identity) {}
+    pub fn set_identity(&self, identity: Identity) {
+        self.extension.set_identity(self, Some(Arc::new(identity)));
+    }
 
     /// The route of the pins that name none.
     pub fn default_route(&self) -> &str {
-        "cdp"
+        self.extension.default_route.name()
     }
 
     /// The digests of the keys of the paired browser extensions.
-    pub fn approved_extensions(&self) -> Vec<[u8; 32]> {
-        Vec::new()
+    pub fn approved_extensions(&self) -> Vec<Digest> {
+        self.extension.approved()
     }
 
     pub fn lock_vault(&self) -> ReentrantMutexGuard<'_, ()> {
@@ -357,6 +374,7 @@ impl Broker {
     /// A blocked or replaced link ends every pairing page.
     fn revoke_pairings(&self) {
         self.fill_approvals.revoke_pairings();
+        self.extension.revoke_pairings();
     }
 
     // ----- hooks for the components -----
@@ -372,7 +390,9 @@ impl Broker {
     }
 
     /// The entries that a person selected in a browser belong to an earlier revision now.
-    pub fn clear_selections(&self) {}
+    pub fn clear_selections(&self) {
+        self.extension.clear_selections();
+    }
 
     /// Tell the fill log which entry the running fill uses.
     fn note_entry(&self, entry: &EntryRef) {

@@ -21,7 +21,7 @@
 //! checks, and belong to one vault file. The user can also hide the setup offer for good, when a key that
 //! replaces the master password does not fit their threat model.
 
-mod public_key;
+pub(crate) mod public_key;
 #[cfg(test)]
 mod tests;
 mod vault_id;

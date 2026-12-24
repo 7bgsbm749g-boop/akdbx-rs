@@ -7,7 +7,9 @@ use crate::broker_name::CodenameStore;
 use crate::browser_password::endpoint::endpoint;
 use crate::browser_slots::{self, PinError};
 use crate::devtools_handoff::offered;
+use crate::extension_route::FillRoute;
 use crate::failure::{Failure, Outcome};
+use crate::field_targets::FieldTargets;
 use crate::fill_approvals;
 use crate::fill_log::{self, Note};
 use crate::json::{Object, Value, json, refused};
@@ -16,8 +18,8 @@ use crate::notifications::{self, StateError};
 use crate::target_error::{self, TargetError};
 use crate::writes::{self, App, Kind, Writes};
 use crate::{
-    browser_password, cards, devtools_handoff, identities, password_frames, processor_list, reasons,
-    selection, sms, ssh_keys, totp, totp_capture,
+    browser_password, cards, devtools_handoff, identities, namecheap, page_shape, password_frames,
+    processor_list, reasons, selection, sms, ssh_keys, totp, totp_capture,
 };
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
@@ -179,6 +181,9 @@ impl Broker {
             "subscribe-write" => self.subscribe_save(request, false),
             "write-subscription-status" => subscription(self.write_notifications.status(id, false)),
             "unsubscribe-write" => subscription(self.write_notifications.status(id, true)),
+            "subscribe-pairing" => {
+                subscription(self.extension.subscribe_paired(&self.pairing_notifications, request))
+            }
             "pairing-subscription-status" => subscription(self.pairing_notifications.status(id, false)),
             "unsubscribe-pairing" => subscription(self.pairing_notifications.status(id, true)),
             "codename" => codename(request),
@@ -262,10 +267,29 @@ impl Broker {
                 let _vault = self.lock_vault();
                 totp_capture::capture(self, &request, &connected)
             }
+            _ if namecheap::COMMANDS.contains(&action) => {
+                namecheap::dispatch(self, &*self.extension, &request, &connected)
+            }
             "capture-secret" | "deliver-secret" => self.secrets.dispatch(self, &request, &connected),
             "commit-totp" => {
                 let _vault = self.lock_vault();
                 totp_capture::commit(self, &request)
+            }
+            "pin-passkey" => {
+                let _vault = self.lock_vault();
+                match browser_slots::refuse_extension(&request) {
+                    Ok(()) => self.passkeys.pin(self, &request),
+                    Err(error) => refused(error.0),
+                }
+            }
+            // This waits for the page, so it holds no lock of the vault.
+            "passkey-result" => {
+                let open = || connected() && !self.session.state().closing;
+                self.passkeys.result(self, &request, &open)
+            }
+            "commit-passkey" => {
+                let _vault = self.lock_vault();
+                self.passkeys.commit(self, &request)
             }
             _ if cards::COMMANDS.contains(&action) => {
                 let _vault = self.lock_vault();
@@ -287,7 +311,7 @@ impl Broker {
         }
     }
 
-    pub(super) fn locked_answer(&self) -> Value {
+    pub(crate) fn locked_answer(&self) -> Value {
         if !self.locked() {
             return refused("vault busy at lock boundary; retry after the current operation");
         }
@@ -370,14 +394,35 @@ impl Broker {
 
     // ----- pins -----
 
+    /// The route of a request in a browser, which leaves the request. `None` for an unknown one.
+    pub(crate) fn route(&self, request: &mut Object) -> Option<FillRoute> {
+        match request.shift_remove("route") {
+            // The extension reads only in the top document.
+            None if request.get("mode").is_some_and(|mode| mode == "read")
+                && request.contains_key("frame_origin") =>
+            {
+                Some(FillRoute::Cdp)
+            }
+            None => Some(self.extension.default_route),
+            Some(route) => route.as_str().and_then(FillRoute::parse),
+        }
+    }
+
     fn pin_password(&self, request: &Object) -> Value {
         let mut request = request.clone();
-        match request.remove("route") {
-            None => {}
-            Some(route) if route == "cdp" => {}
-            Some(_) => return target_error::failure(false),
-        }
-        pinned(self.passwords.pin(&request, offered()))
+        let pin = match self.route(&mut request) {
+            None => return target_error::failure(false),
+            Some(FillRoute::Cdp) => self.passwords.pin(&request, offered()),
+            Some(FillRoute::Extension) => {
+                browser_slots::refuse_extension(&request).map_err(Into::into).and_then(|()| {
+                    request.insert("route".to_owned(), json!(FillRoute::Extension.name()));
+                    let read = request.get("mode").is_some_and(|mode| mode == "read");
+                    let hub = &self.extension;
+                    Ok(if read { hub.pin_read(&request) } else { hub.pin_password(&request) }?)
+                })
+            }
+        };
+        pinned(pin)
     }
 
     fn pin_window(&self, request: &Object) -> Value {
@@ -397,10 +442,17 @@ impl Broker {
     fn list_password_frames(&self, request: &Object) -> Value {
         const UNAVAILABLE: &str = "frame list unavailable: page missing, ambiguous, changed or unsupported";
         let mut request = request.clone();
-        if request.remove("route").is_some_and(|route| route != "cdp") {
-            return refused(UNAVAILABLE);
-        }
-        match self.passwords.frames(&request, offered()) {
+        let frames = match self.route(&mut request) {
+            None => return refused(UNAVAILABLE),
+            Some(FillRoute::Cdp) => self.passwords.frames(&request, offered()),
+            Some(FillRoute::Extension) => {
+                browser_slots::refuse_extension(&request).map_err(Into::into).and_then(|()| {
+                    request.insert("route".to_owned(), json!(FillRoute::Extension.name()));
+                    Ok(self.extension.frames(&request)?)
+                })
+            }
+        };
+        match frames {
             Ok(answer) => answer,
             Err(PinError::Slot(error)) => refused(error.0),
             Err(PinError::Target(_)) => refused(UNAVAILABLE),
@@ -408,8 +460,17 @@ impl Broker {
     }
 
     /// The structure of one field for a test. This reads no vault, value or pin.
-    fn capture_page_shape(&self, _request: &Object) -> Value {
-        refused("page shape not captured: target unavailable, changed or unsupported")
+    fn capture_page_shape(&self, request: &Object) -> Value {
+        let approved = || self.approved_processors();
+        page_shape::capture(&self.card_targets.cdp.shape_source(&approved), request, offered())
+            .unwrap_or_else(|error| {
+                refused(match error {
+                    PinError::Slot(error) => error.0,
+                    PinError::Target(_) => {
+                        "page shape not captured: target unavailable, changed or unsupported".to_owned()
+                    }
+                })
+            })
     }
 
     fn request_app_approval(&self, request: &Object) -> Value {
@@ -457,6 +518,11 @@ impl Broker {
         let sources: Object = sources.map(|(name, state)| (name.to_owned(), json!(state.as_str()))).collect();
         add(json!({"version": crate::VERSION, "lock_timeout_seconds": self.session.timeout,
                    "lock_event_sources": sources}));
+        add(self.extension.capabilities(self));
+        add(Value::Object(self.card_targets.capabilities()));
+        add(Value::Object(self.identity_targets.capabilities()));
+        add(Value::Object(self.code_targets.capabilities()));
+        add(Value::Object(page_shape::capabilities()));
         add(identities::capabilities());
         add(writes::page_lifetime_capabilities());
         add(writes::sso_capabilities());
@@ -481,6 +547,8 @@ impl Broker {
         add(self.secrets.capabilities());
         add(Value::Object(self.android.capabilities()));
         add(totp_capture::capabilities());
+        add(self.passkeys.capabilities());
+        add(self.passkey_window.capabilities());
         add(json!({
             "browser_totp_protocol": 1,
             "password_fill_protocol": browser_password::PROTOCOL,

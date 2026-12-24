@@ -256,7 +256,6 @@ fn requested_fields(request: &Object) -> Option<Vec<String>> {
 // ----- the requests -----
 
 /// The identity requests of the broker. Each runs under the vault lock.
-#[derive(Default)]
 pub struct Identities {
     pub targets: Route,
 }

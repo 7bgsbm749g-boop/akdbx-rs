@@ -2,6 +2,9 @@
 
 use super::link::UnlockLink;
 use super::{Broker, OpenVault};
+use crate::extension_route::Digest;
+use crate::field_targets::FieldTargets;
+use crate::json::{Value, refused};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -18,15 +21,18 @@ impl Drop for Closing<'_> {
 impl Broker {
     /// Put an unlocked vault into service. False when one is open already.
     pub fn unlock(&self, vault: OpenVault) -> bool {
-        let mut state = self.state.lock();
-        if state.vault.is_some() {
-            return false;
+        {
+            let mut state = self.state.lock();
+            if state.vault.is_some() {
+                return false;
+            }
+            state.vault = Some(Arc::new(vault));
+            self.session.opened(None);
+            // Under the state lock, as a new subscription: it gets the event, or its receipt says that the vault
+            // is open.
+            self.unlock_notifications.publish(None, None);
         }
-        state.vault = Some(Arc::new(vault));
-        self.session.opened(None);
-        // Under the state lock, as a new subscription: it gets the event, or its receipt says that the vault is
-        // open.
-        self.unlock_notifications.publish(None, None);
+        self.extension.refresh(self);
         true
     }
 
@@ -50,26 +56,53 @@ impl Broker {
         self.locks.load(Ordering::SeqCst)
     }
 
-    /// Open the session that an earlier broker gave, with its idle time. `remaining` is read under the unlock
+    /// Open the session that an earlier broker gave, with its idle time and its paired extensions. `remaining` is read under the unlock
     /// lock, because an unlock attempt can hold that lock for a key derivation. Refused when the vault is open,
     /// the link is blocked, the idle time is over, or a lock request came after `expected_locks`.
     pub fn restore(
         &self,
         vault: OpenVault,
         expected_locks: u64,
-        _approved: &[[u8; 32]],
+        approved: &[Digest],
         remaining: impl FnOnce() -> Option<Duration>,
     ) -> bool {
-        let _unlocks = self.link().map(UnlockLink::lock_unlocks);
-        let mut state = self.state.lock();
-        let Some(left) = remaining().filter(|left| !left.is_zero()) else { return false };
-        if state.vault.is_some() || self.lock_requests() != expected_locks || self.unlock_blocked() {
-            return false;
+        {
+            let _unlocks = self.link().map(UnlockLink::lock_unlocks);
+            let mut state = self.state.lock();
+            let Some(left) = remaining().filter(|left| !left.is_zero()) else { return false };
+            if state.vault.is_some() || self.lock_requests() != expected_locks || self.unlock_blocked() {
+                return false;
+            }
+            state.vault = Some(Arc::new(vault));
+            self.session.opened(Some(left));
+            self.extension.restore_approved(approved);
+            self.unlock_notifications.publish(None, None);
         }
-        state.vault = Some(Arc::new(vault));
-        self.session.opened(Some(left));
-        self.unlock_notifications.publish(None, None);
+        // A browser that attached before now was not paired then, so the waits for it have to hear of it.
+        self.extension.announce(self, approved);
+        self.extension.refresh(self);
         true
+    }
+
+    /// Run one use of a credential that does not come as a request on the socket. The operation has the vault lock.
+    /// Without `activity` it does not restart the idle timer.
+    pub fn answer_with_vault<E>(
+        &self,
+        activity: bool,
+        operation: impl FnOnce() -> Result<Value, E>,
+    ) -> Result<Value, E> {
+        self.session.run(
+            activity,
+            |answer: &Result<Value, E>| answer.as_ref().is_ok_and(|answer| answer["ok"] == true),
+            || {
+                let _vault = self.lock_vault();
+                if self.recovery_required() {
+                    return Ok(refused("save outcome uncertain; restart and unlock"));
+                }
+                operation()
+            },
+            || Ok(self.locked_answer()),
+        )
     }
 
     /// Run an operation that needs the usable vault, for a client that does not send requests. `None` when the
@@ -102,6 +135,18 @@ impl Broker {
             self.session.drain(&mut session);
             session.deadline.unwrap_or(deadline)
         };
+        let captured = self.drop_vault(link, deadline, capture);
+        self.extension.refresh(self);
+        captured
+    }
+
+    /// End everything of the drained session.
+    fn drop_vault<T>(
+        &self,
+        link: Option<&UnlockLink>,
+        deadline: Instant,
+        capture: Option<impl FnOnce(&Arc<OpenVault>, Duration) -> T>,
+    ) -> Option<T> {
         let _closing = Closing(self);
         let _vault = self.lock_vault();
         // The last unlock made a new token. Its address is the one that locked answers name from now on.
@@ -130,6 +175,11 @@ impl Broker {
         self.native.close();
         self.passwords.clear();
         self.android.clear();
+        self.card_targets.clear();
+        self.identity_targets.clear();
+        self.code_targets.clear();
+        self.extension.clear_targets();
+        self.passkey_window.clear();
         captured
     }
 }

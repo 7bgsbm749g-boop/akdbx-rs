@@ -2,12 +2,16 @@
 
 use super::{Broker, HANDLE_TTL, OpenVault, State};
 use crate::android_route::{self, AndroidTargets};
+use crate::browser_card::BrowserCards;
+use crate::browser_code::BrowserCodes;
+use crate::browser_identity::BrowserIdentities;
 use crate::browser_password::BrowserPasswords;
 use crate::browser_password::endpoint::Profile;
 use crate::browser_slots::BrowserSlots;
-use crate::cards::{self, Cards};
+use crate::cards::{self, Cards, Route};
 use crate::clock::Clock;
 use crate::desktop_lock::LockEvents;
+use crate::extension_route::{ExtensionHub, FillRoute, RoutedTargets, Routes};
 use crate::fill_approvals::FillApprovals;
 use crate::fill_log::FillLog;
 use crate::identities::{self, Identities};
@@ -17,6 +21,8 @@ use crate::notifications::{
     CardSaveNotifications, Options, PairingNotifications, SmsNotifications, StateError, StatePaths,
     UnlockNotifications, WriteNotifications,
 };
+use crate::passkey_window::PasskeyWindow;
+use crate::passkeys::PasskeyManager;
 use crate::secrets_capture::SecretCaptures;
 use crate::sink_helper;
 use crate::sms::SmsInbox;
@@ -50,6 +56,8 @@ pub struct Settings {
     pub sinks: sink_helper::Config,
     /// How windows get their keys. `None` takes the way of this system.
     pub windows: Option<Box<dyn WindowRoute>>,
+    /// The route of a fill in a browser whose request names none.
+    pub fill_route: FillRoute,
 }
 
 impl Default for Settings {
@@ -68,6 +76,7 @@ impl Default for Settings {
             android_devices: None,
             sinks: sink_helper::Config::default(),
             windows: None,
+            fill_route: FillRoute::default(),
         }
     }
 }
@@ -168,6 +177,30 @@ impl Broker {
         let events = sms_notifications.clone();
         sms.on_any_text(move |source, message, result| events.publish_any(source, message, result));
         let fields = FillFields { card: &cards::FILL_FIELDS, identity: identities::FILL_FIELDS };
+        let extension = Arc::new(ExtensionHub::new(clock.clone(), settings.fill_route));
+        let native = Arc::new(NativeFields::new(clock.clone(), fields));
+        let android = Arc::new(AndroidTargets::new(
+            settings.android_devices,
+            clock.clone(),
+            android_route::services(&cards::FILL_FIELDS, identities::ANDROID_FILL_FIELDS),
+        ));
+        let card_profile = settings.card_browser_profile.map(Profile::Folder);
+        let other_profile =
+            settings.password_browser_profile.clone().map(Profile::Folder).or_else(|| card_profile.clone());
+        let apps = Some((native.clone(), android.clone()));
+        let card_targets = Arc::new(RoutedTargets::new(
+            BrowserCards::new(card_profile, slots.clone(), clock.clone()),
+            extension.clone(),
+            apps.clone(),
+        ));
+        let identity_targets = Arc::new(RoutedTargets::new(
+            BrowserIdentities::new(other_profile.clone(), slots.clone(), clock.clone()),
+            extension.clone(),
+            apps,
+        ));
+        // The text commands look for a code field of an application or a device by themselves.
+        let codes = BrowserCodes::new(other_profile, slots.clone(), clock.clone());
+        let code_targets = RoutedTargets::new(codes, extension.clone(), None);
         let broker = Arc::new(Broker {
             session: VaultSession::new(settings.lock_timeout, settings.vault.is_some()),
             handle_ttl: HANDLE_TTL,
@@ -175,8 +208,11 @@ impl Broker {
             keyboard_lock: Mutex::new(()),
             state: Mutex::new(State { vault: settings.vault.map(Arc::new), ..Default::default() }),
             writes: Writes::default(),
-            cards: Cards::default(),
-            identities: Identities::default(),
+            cards: Cards { targets: Route::new(Routes(card_targets.clone())) },
+            identities: Identities { targets: Route::new(Routes(identity_targets.clone())) },
+            extension,
+            passkeys: PasskeyManager::default(),
+            passkey_window: PasskeyWindow::default(),
             ssh: SshKeys::default(),
             lock_events: LockEvents::default(),
             restoring: AtomicBool::new(false),
@@ -187,17 +223,16 @@ impl Broker {
             link: OnceLock::new(),
             locks: AtomicU64::new(0),
             windows: settings.windows.unwrap_or_else(|| target::platform(clock.clone(), slots.clone())),
-            native: NativeFields::new(clock.clone(), fields),
+            native,
             passwords: BrowserPasswords::new(
                 settings.password_browser_profile.map(Profile::Folder),
                 slots,
                 clock.clone(),
             ),
-            android: AndroidTargets::new(
-                settings.android_devices,
-                clock.clone(),
-                android_route::services(&cards::FILL_FIELDS, identities::ANDROID_FILL_FIELDS),
-            ),
+            android,
+            card_targets,
+            identity_targets,
+            code_targets,
             fill_log: FillLog::new(wall_clock.clone()),
             fill_approvals: FillApprovals::new(unlock_notifications.clone(), wall_clock.clone()),
             card_save_notifications: CardSaveNotifications::new(state(".card-saves"), card_expiry)?,

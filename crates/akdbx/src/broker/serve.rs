@@ -2,6 +2,7 @@
 
 use super::Broker;
 use crate::devtools_handoff::{self, PassedDevTools};
+use crate::extension_route::SocketHost;
 use crate::json::{Object, Value, refused};
 use crate::lock_watch;
 use crate::protocol::{ProtocolError, receive_message, receive_message_with_fds, send_message};
@@ -86,6 +87,13 @@ fn answer(mut connection: UnixStream, broker: &Arc<Broker>) {
     }
     let response = match receive(&mut connection, takes_connection, broker.default_route()) {
         None => connection_error(),
+        // The host of a browser extension keeps its connection, and the route sends its own answers.
+        Some((request, None)) if has_action(&request, "extension-attach") => {
+            if let Ok(connection) = SocketHost::new(connection) {
+                broker.extension.attach(broker, Box::new(connection), &request);
+            }
+            return;
+        }
         // The desktop user's session reports its screen locks over one long connection.
         Some((request, None)) if has_action(&request, lock_watch::ACTION) => {
             return lock_watch::serve(&mut connection, &request, &**broker);
@@ -157,6 +165,8 @@ pub fn serve(path: &Path, broker: &Arc<Broker>, stop: Option<BorrowedFd<'_>>) ->
             accept_all(&listener, broker, stop, &workers)
         });
     drop(listener);
+    // A connection of a browser extension has no end of its own.
+    broker.extension.close();
     broker.native.close();
     broker.close_notifications();
     workers.wait();

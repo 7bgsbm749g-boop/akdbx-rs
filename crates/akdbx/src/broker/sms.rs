@@ -2,6 +2,11 @@
 
 use super::Broker;
 use crate::android_route::{AndroidPin, Mode};
+use crate::browser_card::BrowserPin;
+use crate::browser_slots;
+use crate::devtools_handoff::offered;
+use crate::extension_route::RoutedPin;
+use crate::field_targets::{FieldPin, FieldTargets, Fill, PinContext};
 use crate::json::{Object, Value, json};
 use crate::native_fields::NativePin;
 use crate::site_url::Origin;
@@ -54,6 +59,31 @@ impl PinnedField for AndroidField<'_> {
     }
 }
 
+struct PageField<'a>(&'a Broker, RoutedPin<BrowserPin>);
+
+impl PinnedField for PageField<'_> {
+    fn purpose(&self) -> &str {
+        self.1.field()
+    }
+
+    /// The text commands compare only the site of a device's field.
+    fn origin(&self) -> Option<&Origin> {
+        None
+    }
+
+    fn fill(
+        self: Box<Self>,
+        value: &str,
+        field: &str,
+        ready: &dyn Fn() -> bool,
+        deadline: f64,
+    ) -> Result<Value, Fault> {
+        let fill =
+            Fill { value, field, ready, deadline: Some(deadline), notify_page: false, approved: &Vec::new };
+        Ok(self.0.code_targets.fill(self.1, &fill))
+    }
+}
+
 struct Window<'a>(Box<dyn WindowPin + 'a>);
 
 impl PinnedWindow for Window<'_> {
@@ -82,8 +112,15 @@ impl SmsBroker for Broker {
         self.writes.public_base()
     }
 
-    fn pin_code_target(&self, _request: &Object) -> Result<Value, PinError> {
-        Err(PinError::Other)
+    fn pin_code_target(&self, request: &Object) -> Result<Value, PinError> {
+        let approved = || self.approved_processors();
+        let context = PinContext { approved: &approved, passed: offered() };
+        self.code_targets.pin(request, context).map_err(|error| match error {
+            browser_slots::PinError::Slot(error) => PinError::Slot(error.0),
+            browser_slots::PinError::Target(error) => {
+                error.reason().map_or(PinError::Other, PinError::Reason)
+            }
+        })
     }
 
     fn take_native(&self, token: &Value) -> Result<Option<Box<dyn PinnedField + '_>>, Fault> {
@@ -98,8 +135,9 @@ impl SmsBroker for Broker {
         Ok(pin.map(|pin| Box::new(AndroidField(self, pin)) as _))
     }
 
-    fn take_page_field(&self, _token: &Value) -> Result<Option<Box<dyn PinnedField + '_>>, Fault> {
-        Ok(None)
+    fn take_page_field(&self, token: &Value) -> Result<Option<Box<dyn PinnedField + '_>>, Fault> {
+        let Some(token) = token.as_str() else { return Ok(None) };
+        Ok(self.code_targets.take(token).ok().map(|pin| Box::new(PageField(self, pin)) as _))
     }
 
     fn take_window(&self, token: &Value, protocol: &Value) -> Result<Box<dyn PinnedWindow + '_>, Fault> {

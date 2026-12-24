@@ -3,6 +3,7 @@
 use crate::android_route::{self, AndroidPin};
 use crate::broker::Broker;
 use crate::browser_password::{self, PasswordPin};
+use crate::extension_route::{self, ExtensionPin, PinKind};
 use crate::json::Value;
 use crate::native_fields::{self, NativePin};
 use crate::site_url::Origin;
@@ -15,6 +16,7 @@ pub const READ_DELIVERY: &str = "chromium-dom-read-v1";
 pub enum FieldPin {
     Native(NativePin),
     Android(Box<AndroidPin>),
+    Extension(Box<ExtensionPin>),
     Page(Box<PasswordPin>),
 }
 
@@ -29,6 +31,10 @@ impl Broker {
         if let Some(pin) = self.android.take(token)? {
             return Ok(FieldPin::Android(Box::new(pin)));
         }
+        let extension = if kind == "read" { PinKind::Read } else { PinKind::Password };
+        if let Some(pin) = self.extension.take(token, extension)? {
+            return Ok(FieldPin::Extension(Box::new(pin)));
+        }
         Ok(FieldPin::Page(Box::new(self.passwords.consume(token)?)))
     }
 }
@@ -39,6 +45,7 @@ impl FieldPin {
         match self {
             FieldPin::Native(pin) => pin.mode == "read",
             FieldPin::Android(pin) => pin.mode == android_route::Mode::Read,
+            FieldPin::Extension(pin) => pin.kind == PinKind::Read,
             FieldPin::Page(pin) => pin.mode() == browser_password::Mode::Read,
         }
     }
@@ -47,13 +54,17 @@ impl FieldPin {
     pub fn read_kind(&self) -> &str {
         match self {
             FieldPin::Page(pin) => pin.read_kind(),
+            FieldPin::Extension(pin) => pin.read_kind(),
             _ => "text",
         }
     }
 
     /// The page of a pin that the browser extension made.
     pub fn top_url(&self) -> Option<&str> {
-        None
+        match self {
+            FieldPin::Extension(pin) => Some(&pin.top_url),
+            _ => None,
+        }
     }
 
     /// The name of the way in which a value leaves the field.
@@ -61,6 +72,7 @@ impl FieldPin {
         match self {
             FieldPin::Native(_) => native_fields::READ_DELIVERY,
             FieldPin::Android(_) => android_route::READ_DELIVERY,
+            FieldPin::Extension(_) => extension_route::CAPTURE_DELIVERY,
             FieldPin::Page(_) => READ_DELIVERY,
         }
     }
@@ -78,6 +90,7 @@ impl FieldPin {
                 broker.native.read(&pin, origins, ready, deadline).map_err(|_| TargetError::Unavailable)
             }
             FieldPin::Android(pin) => broker.android.read(*pin, origins, ready, deadline),
+            FieldPin::Extension(pin) => broker.extension.read(&pin, origins, ready, deadline),
             FieldPin::Page(mut pin) => broker.passwords.read(&mut pin, origins, ready, deadline),
         }
     }

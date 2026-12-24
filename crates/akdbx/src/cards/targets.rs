@@ -53,30 +53,29 @@ pub trait Targets: Send + Sync {
     fn consume(&self, broker: &Broker, target: Option<&Value>) -> Option<Box<dyn Pin>>;
 }
 
-/// The place of the routes in a component. A broker without a browser has none: every pin and fill refuses.
-#[derive(Default)]
-pub struct Route(RwLock<Option<Arc<dyn Targets>>>);
+/// The place of the routes in a component.
+pub struct Route(RwLock<Arc<dyn Targets>>);
 
 impl Route {
-    pub fn set(&self, targets: Arc<dyn Targets>) {
-        *self.0.write() = Some(targets);
+    pub fn new(targets: impl Targets + 'static) -> Self {
+        Route(RwLock::new(Arc::new(targets)))
     }
 
-    fn get(&self) -> Option<Arc<dyn Targets>> {
+    pub fn set(&self, targets: Arc<dyn Targets>) {
+        *self.0.write() = targets;
+    }
+
+    fn get(&self) -> Arc<dyn Targets> {
         self.0.read().clone()
     }
 
     /// The answer to a pin request for a `card` or an `identity` field.
     pub(crate) fn pin(&self, broker: &Broker, request: &Object, kind: &str) -> Value {
-        let pinned = match self.get() {
-            Some(targets) => targets.pin(broker, request),
-            None => Err(PinRefusal::Check(None)),
-        };
-        pinned.unwrap_or_else(|refusal| pin_failure(&refusal, kind))
+        self.get().pin(broker, request).unwrap_or_else(|refusal| pin_failure(&refusal, kind))
     }
 
     pub(crate) fn consume(&self, broker: &Broker, target: Option<&Value>) -> Option<Box<dyn Pin>> {
-        self.get()?.consume(broker, target)
+        self.get().consume(broker, target)
     }
 }
 
