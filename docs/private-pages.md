@@ -411,9 +411,9 @@ it, the operator could get a second certificate for your broker's name and
 serve a fake page there. Every publicly trusted certificate is written to the
 public Certificate Transparency logs, so such a certificate would be visible,
 for example on [crt.sh](https://crt.sh/?q=%25.akdbx.link). Tailscale Serve
-(option 2) has no such point outside your tailnet. The relay's source and
-protocol are public: [akdbx-relay](https://github.com/7bgsbm749g-boop/akdbx-relay)
-(`docs/PROTOCOL.md`).
+(option 2) has no such point outside your tailnet. The relay's
+[source](https://github.com/7bgsbm749g-boop/akdbx/tree/main/crates/relay) and [protocol](relay/PROTOCOL.md) are
+public, and you can [run a relay of your own](relay/README.md).
 
 Limits: the relay accepts a few registrations per network address each day
 and a few certificates per broker each week. When a limit is reached,

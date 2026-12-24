@@ -238,7 +238,8 @@ broker takes attached devices only (after 0.50.1).
 - Qt apps, and native fields on a Wayland compositor.
 - A second operating-system account made by `akdbx isolate`.
 - A physical hardware key, security key or phone.
-- The akdbx-relay server from its own repository.
+- A deployed relay server, Let's Encrypt and Cloudflare. The tests of
+  [the relay server](relay/README.md) use local stand-ins.
 
 A test for one operating system runs in that system's job. A test that needs a
 program which the computer does not have says so and does nothing.

@@ -3,7 +3,8 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -19,9 +20,14 @@ pub fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
     }
 }
 
-/// A port that is free now.
+/// A port of 127.0.0.1 that is free. It is below the range that systems use for outgoing connections, and each
+/// process looks from another place.
 pub fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    static CALLS: AtomicU32 = AtomicU32::new(0);
+    let calls = CALLS.fetch_add(1, Ordering::Relaxed);
+    let first = std::process::id().wrapping_mul(7).wrapping_add(calls);
+    let mut ports = (0..10_000).map(|step| 20_000 + (first.wrapping_add(step) % 10_000) as u16);
+    ports.find(|port| TcpListener::bind(("127.0.0.1", *port)).is_ok()).unwrap()
 }
 
 pub fn command(settings: &[(&str, &str)]) -> Command {
@@ -38,6 +44,8 @@ pub fn command(settings: &[(&str, &str)]) -> Command {
 pub struct Program {
     child: Child,
     log: Arc<Mutex<String>>,
+    /// Collects the log until the program has ended.
+    reader: Option<thread::JoinHandle<()>>,
 }
 
 impl Program {
@@ -59,12 +67,12 @@ impl Program {
         let mut child = command(&all).stderr(Stdio::piped()).spawn().unwrap();
         let log = Arc::new(Mutex::new(String::new()));
         let (lines, written) = (BufReader::new(child.stderr.take().unwrap()).lines(), log.clone());
-        thread::spawn(move || {
+        let reader = thread::spawn(move || {
             for line in lines.map_while(Result::ok) {
                 *written.lock().unwrap() += &(line + "\n");
             }
         });
-        let mut program = Program { child, log };
+        let mut program = Program { child, log, reader: Some(reader) };
         wait_until("the start of the relay", || {
             assert_eq!(program.child.try_wait().unwrap(), None, "{}", program.log());
             program.log().contains(" listening: ")
@@ -78,10 +86,11 @@ impl Program {
 
     /// Ask the relay to end, and wait for it.
     #[cfg(unix)]
-    pub fn stop(mut self, signal: rustix::process::Signal) -> (ExitStatus, String) {
+    pub fn stop(mut self, signal: rustix::process::Signal) -> (std::process::ExitStatus, String) {
         let id = rustix::process::Pid::from_child(&self.child);
         rustix::process::kill_process(id, signal).unwrap();
         let status = self.child.wait().unwrap();
+        self.reader.take().unwrap().join().unwrap();
         (status, self.log())
     }
 }

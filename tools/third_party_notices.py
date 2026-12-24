@@ -13,17 +13,20 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+# The relay server is a separate program that no package contains.
+PACKAGED = {'akdbx', 'akdbx-launchers'}
 TEXT = re.compile(r'(licen[cs]e|copying|notice|unlicense)', re.I)
 
 
 def packages(target):
-    """The crates of the programs: everything that a member reaches over normal dependencies."""
+    """The crates of the programs: everything that a packaged member reaches over normal dependencies."""
     done = subprocess.run(['cargo', 'metadata', '--format-version=1', '--locked', '--filter-platform', target],
                           cwd=ROOT, stdout=subprocess.PIPE, check=True)
     data = json.loads(done.stdout)
     nodes = {node['id']: node for node in data['resolve']['nodes']}
     members = set(data['workspace_members'])
-    waiting, reached = list(members), set(members)
+    waiting = [package['id'] for package in data['packages'] if package['id'] in members and package['name'] in PACKAGED]
+    reached = set(waiting)
     while waiting:
         for dependency in nodes[waiting.pop()]['deps']:
             normal = any(kind['kind'] is None for kind in dependency['dep_kinds'])

@@ -51,6 +51,7 @@ impl Services {
 struct Orders {
     issuer: Arc<AcmeIssuer>,
     store: Arc<Store>,
+    #[cfg_attr(not(unix), expect(dead_code, reason = "it only keeps the files"))]
     folder: tempfile::TempDir,
 }
 
@@ -162,11 +163,13 @@ async fn a_record_that_could_not_be_removed_goes_at_the_next_start() {
 #[tokio::test]
 async fn a_record_of_a_dropped_order_is_found_by_its_name() {
     let services = Services::start();
-    services.dns.zone().create_delay = millis(500);
+    services.dns.zone().create_delay = LONG;
     let orders = services.issuer(&[]);
     // The order ends while the service still creates the record.
-    let _ = timeout(millis(300), orders.issue()).await;
-    wait_until("the record", || services.dns.counts()[0] == 1).await;
+    tokio::select! {
+        _ = orders.issue() => panic!("the order did not wait for its record"),
+        () = wait_until("the record", || services.dns.counts()[0] == 1) => {}
+    }
     let markers = orders.store.txt_markers().unwrap();
     assert_eq!((markers.len(), &markers[0].record_id), (1, &None));
     orders.issuer.cleanup().await;

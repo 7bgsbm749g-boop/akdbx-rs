@@ -161,7 +161,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-rustls",
- "tungstenite",
  "x509-parser",
  "zeroize",
 ]

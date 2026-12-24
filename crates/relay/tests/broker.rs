@@ -37,7 +37,8 @@ fn a_broker_registers_serves_a_page_and_comes_back_after_a_restart() {
     let dns = Cloudflare::start();
     let acme = Acme::start(&dns);
     let directory = acme.url("directory");
-    let mut settings = vec![("ACME_DIRECTORY", directory.as_str())];
+    // All pages of the test come from one address at one time.
+    let mut settings = vec![("ACME_DIRECTORY", directory.as_str()), ("MAX_HANDSHAKES_PER_IP", "64")];
     let of_dns = dns.settings();
     settings.extend(of_dns.iter().map(|(name, value)| (*name, value.as_str())));
     let private = PermissionsExt::from_mode(0o700);

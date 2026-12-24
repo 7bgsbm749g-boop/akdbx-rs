@@ -209,28 +209,33 @@ async fn serve(config: Config) -> Result<(), StartError> {
             "certificate issuance is not configured (Cloudflare token or zone id missing)"
         );
     }
+    let stopped = stop_signal().map_err(|error| StartError::Other(error.to_string()))?;
     let running = Running::start(Relay::new(config, store, issuer)).await?;
-    stop_signal().await.map_err(|error| StartError::Other(error.to_string()))?;
+    stopped.await;
     info!("akdbx_relay", "shutting down");
     running.stop().await;
     Ok(())
 }
 
-/// Wait until the program is asked to end.
+/// Watch for a request to end from now on. The future ends with the first one.
 #[cfg(unix)]
-async fn stop_signal() -> std::io::Result<()> {
+fn stop_signal() -> std::io::Result<impl Future<Output = ()>> {
     use tokio::signal::unix::{SignalKind, signal};
     let (mut interrupt, mut terminate) = (signal(SignalKind::interrupt())?, signal(SignalKind::terminate())?);
-    tokio::select! {
-        _ = interrupt.recv() => {}
-        _ = terminate.recv() => {}
-    }
-    Ok(())
+    Ok(async move {
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+        }
+    })
 }
 
-#[cfg(not(unix))]
-async fn stop_signal() -> std::io::Result<()> {
-    tokio::signal::ctrl_c().await
+#[cfg(windows)]
+fn stop_signal() -> std::io::Result<impl Future<Output = ()>> {
+    let mut interrupt = tokio::signal::windows::ctrl_c()?;
+    Ok(async move {
+        interrupt.recv().await;
+    })
 }
 
 #[cfg(test)]
