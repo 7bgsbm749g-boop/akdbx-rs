@@ -156,6 +156,7 @@ impl VaultSession {
 mod tests {
     use super::*;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
 
     fn run(session: &VaultSession, result: bool) -> Option<bool> {
@@ -190,25 +191,29 @@ mod tests {
     #[test]
     fn the_deadline_waits_for_running_work_and_a_panic_releases_it() {
         let session = Arc::new(VaultSession::new(100, false));
-        session.opened(Some(Duration::from_millis(30)));
+        session.opened(None);
+        let (begin, begun) = std::sync::mpsc::channel();
+        let ended = Arc::new(AtomicBool::new(false));
         let worker = {
-            let session = session.clone();
+            let (session, ended) = (session.clone(), ended.clone());
             thread::spawn(move || {
                 session.run(
                     true,
                     |_: &()| false,
                     || {
+                        begin.send(()).unwrap();
                         thread::sleep(Duration::from_millis(120));
+                        ended.store(true, Ordering::SeqCst);
                         panic!("synthetic")
                     },
                     || (),
                 )
             })
         };
-        thread::sleep(Duration::from_millis(10));
-        let start = Instant::now();
+        begun.recv().unwrap();
+        session.state().deadline = Some(Instant::now() + Duration::from_millis(30));
         assert!(session.wait_until_due());
-        assert!(start.elapsed() >= Duration::from_millis(90));
+        assert!(ended.load(Ordering::SeqCst));
         assert!(worker.join().is_err());
         let state = session.state();
         assert_eq!((state.active, state.active_work), (0, 0));

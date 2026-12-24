@@ -429,10 +429,12 @@ fn a_busy_sink_is_refused_after_a_short_wait() {
 
 fn exchange(config: &Config, request: &[u8]) -> Value {
     let (mut server, mut client) = UnixStream::pair().unwrap();
-    client.write_all(request).unwrap();
-    client.shutdown(Shutdown::Write).unwrap();
-    serve_connection(&Host::system(), &mut server, config);
-    drop(server);
+    thread::scope(|scope| {
+        // A long request does not fit in the socket, and the helper does not read it to its end.
+        scope.spawn(|| (&client).write_all(request).and_then(|()| client.shutdown(Shutdown::Write)));
+        serve_connection(&Host::system(), &mut server, config);
+        drop(server);
+    });
     let mut reply = String::new();
     // A request that was not read to its end resets the connection after the reply.
     let _ = client.read_to_string(&mut reply);

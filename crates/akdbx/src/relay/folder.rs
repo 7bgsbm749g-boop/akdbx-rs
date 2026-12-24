@@ -415,6 +415,6 @@ mod tests {
             (os_error_name(&error), strerror(&error).as_str()),
             ("OSError", "No space left on device")
         );
-        assert_eq!(os_error_name(&io::Error::from_raw_os_error(111)), "ConnectionRefusedError");
+        assert_eq!(os_error_name(&io::ErrorKind::ConnectionRefused.into()), "ConnectionRefusedError");
     }
 }

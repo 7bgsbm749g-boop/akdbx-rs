@@ -199,7 +199,8 @@ mod delivery {
 
     /// The name of the group of a folder that this test made.
     fn nix_group(folder: &std::path::Path) -> String {
-        let output = std::process::Command::new("stat").args(["-c", "%G"]).arg(folder).output().unwrap();
+        let format = if cfg!(target_os = "macos") { ["-f", "%Sg"] } else { ["-c", "%G"] };
+        let output = std::process::Command::new("stat").args(format).arg(folder).output().unwrap();
         String::from_utf8(output.stdout).unwrap().trim().to_owned()
     }
 

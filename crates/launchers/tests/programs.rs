@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 use std::{env, fs};
 
 const STAND_IN: &str = "AKDBX_LAUNCHER_TEST_STAND_IN";
@@ -30,7 +31,7 @@ fn main() {
         replaces_the_process(&launcher);
         #[cfg(windows)]
         ends_with_the_launcher(&launcher);
-        fs::remove_file(folder.join(format!("akdbx{}", env::consts::EXE_SUFFIX))).unwrap();
+        remove(&folder.join(format!("akdbx{}", env::consts::EXE_SUFFIX)));
     }
     fs::remove_dir_all(&folder).unwrap();
     println!("launcher tests passed");
@@ -51,6 +52,15 @@ fn copy(program: &Path, folder: &Path, name: &str) -> PathBuf {
     let to = folder.join(format!("{name}{}", env::consts::EXE_SUFFIX));
     fs::copy(program, &to).unwrap();
     to
+}
+
+/// Remove a program. Windows keeps the file for a moment after the end of its process.
+fn remove(program: &Path) {
+    let until = Instant::now() + Duration::from_secs(20);
+    while let Err(error) = fs::remove_file(program) {
+        assert!(cfg!(windows) && Instant::now() < until, "{error}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn command(launcher: &Path) -> Command {
