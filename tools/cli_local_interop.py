@@ -466,7 +466,8 @@ def check_processor(check, chance, folder, count):
 
     def clean(text):
         text = re.sub(r'(processor/[a-z]+-[a-z.]+-\d{4}-\d\d-\d\d-)[0-9a-f]{6}', r'\1RANDOM', text)
-        return text
+        # Each repository keeps the list in its own folder.
+        return re.sub(r'contents/(src/akdbx|crates/akdbx/assets)/', 'contents/', text)
 
     for _ in range(count):
         answers = {name: json.dumps(value) for name, value in good.items()}
