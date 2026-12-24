@@ -4,15 +4,16 @@ use super::portal;
 use super::request::Request;
 use crate::page_html::escape;
 use std::io::{self, Write};
+use zeroize::Zeroizing;
 
-/// One answer. Its body can hold a page's token, so it has no `Debug`.
+/// One answer. Its body can hold a page's token or a password, so it has no `Debug`.
 pub struct Response {
     pub(crate) status: u16,
     reason: Option<String>,
     /// The headers of the page, or only `extra` for an answer that is no page.
     page: Option<(String, bool)>,
     extra: Vec<(&'static str, String)>,
-    pub(crate) body: Vec<u8>,
+    pub(crate) body: Zeroizing<Vec<u8>>,
     /// An error of the protocol has no body for `HEAD`.
     is_error: bool,
 }
@@ -43,7 +44,7 @@ impl Response {
             reason: None,
             page: Some((content_type.to_owned(), false)),
             extra: Vec::new(),
-            body: body.into(),
+            body: Zeroizing::new(body.into()),
             is_error: false,
         }
     }
@@ -73,17 +74,18 @@ impl Response {
     /// An answer with only these headers.
     pub(crate) fn empty(status: u16, headers: &[(&'static str, &str)]) -> Self {
         let extra = headers.iter().map(|(name, value)| (*name, (*value).to_owned())).collect();
-        Response { status, reason: None, page: None, extra, body: Vec::new(), is_error: false }
+        Response { status, reason: None, page: None, extra, body: Zeroizing::default(), is_error: false }
     }
 
     /// The answer to a request that the server cannot serve.
     pub(crate) fn error(status: u16, reason: &str, explanation: &str) -> Self {
         let text = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-        let body = include_str!("../../assets/site_access_error.html")
+        let body: Zeroizing<Vec<u8>> = include_str!("../../assets/site_access_error.html")
             .replace("{code}", &status.to_string())
             .replace("{explain}", &text(explanation))
             .replace("{message}", &text(reason))
-            .into_bytes();
+            .into_bytes()
+            .into();
         let length = body.len().to_string();
         let headers = [
             ("Connection", "close"),
@@ -131,13 +133,13 @@ impl Response {
 
     /// `bare`: the client knows no headers.
     pub(crate) fn write(&self, method: &str, bare: bool, stream: &mut dyn Write) -> io::Result<()> {
-        let mut data: Vec<u8> = Vec::new();
+        let mut data = Zeroizing::new(Vec::with_capacity(self.body.len() + 1024));
         if !bare {
             // The reason can hold characters of the request, one byte each.
             data.extend(self.head().chars().map(|c| u8::try_from(c).unwrap_or(b'?')));
         }
         if !(self.is_error && method == "HEAD") {
-            data.extend(&self.body);
+            data.extend_from_slice(&self.body);
         }
         stream.write_all(&data)?;
         stream.flush()

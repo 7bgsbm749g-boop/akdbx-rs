@@ -56,6 +56,7 @@ pub mod macos_fields;
 pub mod macos_lock_helper;
 pub mod memory_guard;
 pub mod merge;
+pub mod mobile;
 pub mod namecheap;
 pub mod native_fields;
 pub mod native_merge;

@@ -431,7 +431,7 @@ fn read_decision(
 
 /// Read the form of a POST from the page's own origin. An error is a form that did not arrive whole, and `None`
 /// one whose headers are refused.
-fn read_form(exchange: &mut Exchange<'_>) -> Result<Option<Bytes>, Malformed> {
+pub(super) fn read_form(exchange: &mut Exchange<'_>) -> Result<Option<Bytes>, Malformed> {
     let request = exchange.request;
     let base = exchange.broker.writes.public_base();
     let own = https_origin(base.as_deref()).ok();

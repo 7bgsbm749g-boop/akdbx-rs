@@ -16,6 +16,7 @@ use crate::fill_approvals::FillApprovals;
 use crate::fill_log::FillLog;
 use crate::identities::{self, Identities};
 use crate::merge::MergeManager;
+use crate::mobile::Mobile;
 use crate::native_fields::{FillFields, NativeFields};
 use crate::notifications::{
     CardSaveNotifications, Options, PairingNotifications, SmsNotifications, StateError, StatePaths,
@@ -211,6 +212,7 @@ impl Broker {
             cards: Cards { targets: Route::new(Routes(card_targets.clone())) },
             identities: Identities { targets: Route::new(Routes(identity_targets.clone())) },
             extension,
+            mobile: Mobile::new(clock.clone()),
             passkeys: PasskeyManager::default(),
             passkey_window: PasskeyWindow::default(),
             ssh: SshKeys::default(),

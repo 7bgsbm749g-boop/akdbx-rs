@@ -3,11 +3,11 @@
 //! No command takes a secret as an argument, and the fills print only a receipt.
 
 use super::android_setup;
+use super::lifetime;
 use super::output::{Step, answer, answer_line, refuse, stop};
 use super::pins::{is_token, start_deadline};
 use super::receipt::{Fields, has_at_most, is_hex, is_metadata};
 use super::request::{Call, Requests};
-use super::{device_code, lifetime};
 use crate::android_lifecycle::{Lease, hold, unit_name};
 use crate::android_route::{
     Adb, AndroidError, CHROME_DELIVERY, DELIVERY, Device, FILL_REPLY_TIMEOUT, Mode, PROTOCOL, PeerCheck,
@@ -17,6 +17,7 @@ use crate::args::Matches;
 use crate::cdp_peer::verify_peer;
 use crate::identities::{BDAY_FIELDS, supports_tel_national};
 use crate::json::{Object, Value, has_only, json};
+use crate::mobile::code as device_code;
 use crate::notifications::pairing::is_device;
 use crate::relay::equals;
 use crate::site_url::UrlParts;

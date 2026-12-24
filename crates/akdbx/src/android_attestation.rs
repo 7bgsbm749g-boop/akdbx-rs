@@ -362,4 +362,6 @@ fn check_user(hardware: &der::Authorizations<'_>, software: &der::Authorizations
 }
 
 #[cfg(test)]
+pub(crate) mod synthetic;
+#[cfg(test)]
 mod tests;
