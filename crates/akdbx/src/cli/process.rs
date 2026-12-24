@@ -1,5 +1,6 @@
 //! Run another program with captured output and a time limit; never through a shell.
 
+use super::external::is_program;
 use crate::args::repr;
 use crate::relay::os_error_text;
 use std::fmt;
@@ -176,14 +177,6 @@ pub fn which_in(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
         .filter(|folder| !folder.as_os_str().is_empty())
         .map(named)
         .find(|path| is_program(path))
-}
-
-fn is_program(path: &Path) -> bool {
-    #[cfg(unix)]
-    let allowed = rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok();
-    #[cfg(not(unix))]
-    let allowed = true;
-    allowed && path.is_file()
 }
 
 /// The path of this program as its caller named it, so that a link to it that an update moves stays in use. When the

@@ -37,6 +37,7 @@ CI jobs (all in `.github/workflows/tests.yml`):
 | --- | --- |
 | `linux` | Every Rust test and every Node.js test on Ubuntu. With them: the CDP route in a real Chrome (`crates/akdbx/tests/browser_chrome.rs`) and a GTK app on an X server and accessibility bus of its own (`crates/akdbx/tests/linux_fields.rs`) |
 | `windows` | The Rust and Node.js tests on Windows: named pipes, protected files and process checks of the real system |
+| `windows-isolated` | `akdbx isolate` with a real second account, service and trust file: unlock, save, a moved vault and the undo |
 | `macos` | The Rust and Node.js tests on macOS: the lock helper, and an AppKit app through Accessibility where the runner permits it (`crates/akdbx/tests/macos_fields.rs`) |
 | `linux-browser`, `windows-browser`, `macos-browser` | `tests/e2e`: the built program with a synthetic vault in Chrome for Testing (Google Chrome on Windows): unlock, private pages, logins, generated passwords, codes, cards on the page and in one processor frame, identities, secret and setup-key capture, the QR importer. On Linux and macOS also the built extension: first use, pairing, a password fill and a secret read |
 | `linux-package`, `windows-package`, `macos-package` | The wheel and the npm package, built as the release builds them, installed into clean folders and run |

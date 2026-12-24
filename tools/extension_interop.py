@@ -238,7 +238,7 @@ class Calls:
                 if chance.random() < .3:
                     del place[name]
                 else:
-                    place[name] = chance.choice(JUNK)
+                    place[name] = copy.deepcopy(chance.choice(JUNK))
         text = json.dumps(dict(kind=kind, options=options), ensure_ascii=chance.random() < .5)
         if chance.random() < .06:
             text = chance.choice([text[:-1], text + ' ', '[]', '1', json.dumps(dict(kind='other', options={})), json.dumps(dict(kind=kind)),

@@ -88,7 +88,8 @@ class Check:
         else:
             same = clean(json.dumps(results[0])) == clean(json.dumps(results[1])) and clean(json.dumps(kept[0])) == clean(json.dumps(kept[1]))
         if not same and refusal and results[1][0] == 1 and '"ok": false' in results[1][1]:
-            same = refusal in results[1][1] or refusal in results[0][2]  # One side gives a general error.
+            # One side gives a general error, or finds another fault of a malformed submission first.
+            same = refusal in results[1][1] or refusal in results[0][2] or results[0][0] == 1 and 'invalid submission' in results[1][1]
         if not same:
             self.failures += 1
             if self.failures <= 6:

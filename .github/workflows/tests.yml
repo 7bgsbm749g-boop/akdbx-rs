@@ -169,6 +169,35 @@ jobs:
       artifact: test-wheel
       quick: true
 
+  # `akdbx isolate` makes a real account, a service and a trust file on this runner, which is thrown away after the job.
+  windows-isolated:
+    needs: programs
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+        shell: bash
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: windows-isolated-${{ hashFiles('Cargo.lock') }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-wheel-win_amd64
+          path: wheel
+      - name: A broker in its own account
+        shell: pwsh
+        env:
+          AKDBX_TEST_WINDOWS_ISOLATED: '1'
+        run: |
+          $env:AKDBX_TEST_WHEEL = (Get-ChildItem wheel/*.whl).FullName
+          cargo test --locked -p akdbx --lib isolate::windows::tests::real -- --ignored --test-threads 1 --nocapture
+
   # The programs of the wheel with a real browser.
   browser:
     name: ${{ matrix.name }}-browser

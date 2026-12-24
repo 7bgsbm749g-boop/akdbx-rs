@@ -388,24 +388,14 @@ parts after it describe what it does, for a setup by hand.
   auto-elevation of Windows tools to become administrator without a prompt on
   the secure desktop; a standard account for daily work is better.
 - The [memory block](security.md#security-model) of 0.66.0 applies in the broker account as well.
-- CI (`windows-isolated`) starts a real broker in a second local account with
-  `--client-sid` of the runner's account, which unlocks and searches through the
-  trust file's pipe. The same user without administrator rights (the token that
-  User Account Control gives a program) runs status and search, opens the
-  pipes as both browser hosts do (a ping through the extension host, the
-  capture pipe with its owner check), and cannot read the broker's memory or
-  vault. `akdbx isolate` on the runner (with a CDP profile in the runner's
-  setup answers) also fills a password into a headless Chrome of the runner
-  through the broker account, over the connection that the runner's CLI
-  lends. A third account cannot
-  open the pipes, the desktop user cannot add an instance of the RPC or
-  capture pipe or ask for `GENERIC_WRITE` there (the SSH agent pipe gives it
-  the write access that Windows OpenSSH asks for), and a pipe of the desktop user's left after the broker stops
-  is refused. A second broker account saves a vault in the runner's folder
-  after the `icacls` steps above, as on Linux: without `--client-sid` it
-  refuses, and with an unshared snapshot folder it refuses the save; then the
-  runner reads the saved vault, an editor replaces it, and the broker saves it
-  again.
+- CI (`windows-isolated`) runs `akdbx isolate` on a disposable computer. It
+  makes a second local account without administrator rights, its service and
+  the trust file. The runner's account then unlocks the vault through a fake
+  relay and saves in it, with the vault in the runner's folder and after
+  `--vault-place move`. A second run changes nothing, and `--undo` removes the
+  account, the service and the trust file and gives every file its earlier
+  access list. The job fills no browser page and signs with no SSH key: the
+  tests in the `windows` job check those parts one by one.
 
 ## Native desktop field pins
 
