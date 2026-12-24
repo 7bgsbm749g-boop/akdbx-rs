@@ -436,7 +436,7 @@ class Computer:
             # The one program stands for the interpreter and its module, in units, login jobs, tasks and texts.
             text = re.sub(r'(prefix/bin/)python("?) "?-m"? "?akdbx\.cli"?(?=[ \n]|$)', r'\1akdbx\2', text)
             text = re.sub(r'(prefix/bin/)python(</string>)\s*<string>-m</string>\s*<string>akdbx\.cli</string>', r'\1akdbx\2', text)
-            text = re.sub(r'(prefix/bin/)python(</Command>\s*<Arguments>)-m akdbx\.cli ', r'\1akdbx\2', text)
+            text = re.sub(r'(prefix/bin/)python(</Command>\s*<Arguments>)-m akdbx\.cli ', r'\1akdbx\2windows-background ', text)
             text = text.replace('prefix/bin/python"', 'prefix/bin/akdbx"')
             text = re.sub(r'Python [\d.]+; ', '', text)
             text = re.sub(r'\(JSONDecodeError: [^\n]*?\)(?=\n)', '(JSONDecodeError)', text)

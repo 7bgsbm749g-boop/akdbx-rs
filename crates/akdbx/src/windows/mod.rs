@@ -31,7 +31,7 @@ pub mod socket;
 pub fn run_part(words: &[std::ffi::OsString]) -> Option<i32> {
     let (first, arguments) = words.split_first()?;
     let part = match first.to_str()? {
-        console::COMMAND => console::main,
+        names::BACKGROUND => console::main,
         lock_helper::COMMAND => lock_helper::main,
         service::COMMAND => service::main,
         crate::sink_helper::COMMAND => crate::sink_helper::windows::main,

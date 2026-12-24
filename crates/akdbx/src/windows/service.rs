@@ -184,17 +184,19 @@ fn session_text(session: u32, kind: WTS_INFO_CLASS) -> io::Result<String> {
 /// A session whose user this account cannot read (it has ended, or it has no user) counts as one of the served user: a
 /// lock that may not be needed is safe.
 fn served_session(session: u32) -> bool {
-    let is_other = || -> io::Result<bool> {
-        let served = client_sid().map_or_else(|| own_identity().map(|own| own.sid.clone()), Ok)?;
-        let user = session_text(session, WTSUserName)?;
-        let domain = session_text(session, WTSDomainName)?;
-        if user.is_empty() {
-            return Ok(false);
-        }
-        let account = if domain.is_empty() { user } else { format!(r"{domain}\{user}") };
-        Ok(account_sid(&account)? != served)
-    };
-    !is_other().unwrap_or(false)
+    let served = client_sid().map_or_else(|| own_identity().map(|own| own.sid.clone()), Ok);
+    !served.and_then(|served| is_other_user(session, &served)).unwrap_or(false)
+}
+
+/// The session has a user, who is not the one with this SID.
+fn is_other_user(session: u32, served: &str) -> io::Result<bool> {
+    let user = session_text(session, WTSUserName)?;
+    let domain = session_text(session, WTSDomainName)?;
+    if user.is_empty() {
+        return Ok(false);
+    }
+    let account = if domain.is_empty() { user } else { format!(r"{domain}\{user}") };
+    Ok(account_sid(&account)? != served)
 }
 
 /// The registration of the suspend and resume callback, which computers with Modern Standby call only on request.
@@ -439,7 +441,7 @@ pub fn main(words: &[OsString]) -> i32 {
         Ok(()) => 0,
         Err(error) if is_code(&error, ERROR_FAILED_SERVICE_CONTROLLER_CONNECT) => {
             eprintln!(
-                "akdbx.windows_service runs only as a Windows service; to run the broker here, use akdbx serve"
+                "akdbx windows-service runs only as a Windows service; to run the broker here, use akdbx serve"
             );
             2
         }
@@ -454,6 +456,8 @@ pub fn main(words: &[OsString]) -> i32 {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    use windows::Win32::System::Services::SERVICE_CONTROL_PARAMCHANGE;
 
     #[test]
     fn a_suspend_waits_for_the_lock() {
@@ -500,5 +504,69 @@ mod tests {
             command_line(words("serve -- v.kdbx")),
             Ok(words("serve --no-print-unlock-link -- v.kdbx"))
         );
+    }
+
+    fn own_session() -> u32 {
+        let mut session = 0;
+        // SAFETY: the place for the number is valid.
+        unsafe { ProcessIdToSessionId(std::process::id(), &mut session) }.unwrap();
+        session
+    }
+
+    #[test]
+    fn only_a_session_of_a_known_other_user_does_not_lock() {
+        let session = own_session();
+        if session_text(session, WTSUserName).unwrap_or_default().is_empty() {
+            eprintln!("skipped: the session of this process has no user");
+            return;
+        }
+        assert!(served_session(session));
+        assert!(!is_other_user(session, &own_identity().unwrap().sid).unwrap());
+        assert!(is_other_user(session, "S-1-5-21-1-2-3-1001").unwrap());
+        // Its user cannot be read, so the lock is the safe answer.
+        assert!(served_session(0x7FFF_FFF0));
+    }
+
+    #[test]
+    fn a_refused_power_callback_shows_as_signals_only() {
+        let states = |events: Events| {
+            let (stop, states) = (Stop::default(), Mutex::new(Vec::new()));
+            stop.set();
+            events.listen(&|| {}, &|state| states.lock().push(state), &stop);
+            states.into_inner()
+        };
+        assert_eq!(states(Events::new()), [WatchState::Listening]);
+        let refused = Events::new();
+        refused.state.lock().refused = true;
+        assert_eq!(states(refused), [WatchState::SignalsOnly]);
+    }
+
+    #[test]
+    fn a_service_is_reported_as_running_once_and_never_after_its_end() {
+        // Without the service control manager each report only changes the state here.
+        let host = |starting| {
+            let status = Status { handle: 0, state: SERVICE_START_PENDING, checkpoint: 1, starting };
+            Host { words: vec![], stop: Arc::new(Event::new().unwrap()), status: Mutex::new(status) }
+        };
+        let state = |host: &Host| host.status.lock().state;
+        EVENTS.state.lock().listening = true;
+
+        let running = host(true);
+        running.started();
+        assert_eq!(state(&running), SERVICE_RUNNING);
+        assert_eq!(running.control(SERVICE_CONTROL_INTERROGATE, 0, std::ptr::null()), NO_ERROR);
+        assert_eq!(
+            running.control(SERVICE_CONTROL_PARAMCHANGE, 0, std::ptr::null()),
+            ERROR_CALL_NOT_IMPLEMENTED
+        );
+        assert!(!running.stop.is_set());
+        assert_eq!(running.control(SERVICE_CONTROL_STOP, 0, std::ptr::null()), NO_ERROR);
+        assert!(running.stop.is_set());
+        running.started();
+        assert_eq!(state(&running), SERVICE_STOP_PENDING);
+
+        let failed = host(false);
+        failed.started();
+        assert_eq!(state(&failed), SERVICE_START_PENDING);
     }
 }

@@ -477,8 +477,11 @@ Windows differences:
 - **Start at login** writes `%LOCALAPPDATA%\akdbx\akdbx-broker.task.xml` and
   registers it with `schtasks /Create /TN akdbx-broker /XML FILE`: a logon
   trigger for your user only, an interactive token and the least privilege.
-  It runs the installed `akdbx.exe serve ... --no-print-unlock-link`, so no
-  task output keeps the link; `akdbx status` gives the unlock link. With the relay the task runs
+  It runs the installed `akdbx.exe windows-background ... serve ...
+  --no-print-unlock-link`, so no task output keeps the link; `akdbx status`
+  gives the unlock link. `windows-background` closes the console window that
+  Windows opens for the task; the window can show for a moment at sign-in.
+  With the relay the task runs
   `serve --relay`, which ignores an inherited `AKDBX_UNLOCK_ORIGIN`; setup
   warns when that variable names another origin. Setup starts the
   task with `schtasks /Run` only when no broker answers on your pipe, and never

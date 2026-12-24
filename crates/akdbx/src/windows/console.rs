@@ -11,9 +11,6 @@ use windows::Win32::System::Console::{
 };
 use windows::core::BOOL;
 
-/// The first word of a command line that runs without a console window, for the logon task.
-pub const COMMAND: &str = "windows-background";
-
 static INTERRUPT: OnceLock<Arc<Event>> = OnceLock::new();
 
 /// Take the first Ctrl-C. Windows ends the process at the second one, and at each other event of the console.

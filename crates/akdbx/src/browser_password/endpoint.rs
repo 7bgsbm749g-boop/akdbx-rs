@@ -185,3 +185,46 @@ pub fn read_port_file(folder: std::os::fd::BorrowedFd<'_>, one_link: bool) -> Re
     let read = std::fs::File::from(file).take(MAX_PORT_FILE as u64 + 1).read_to_string(&mut data);
     if read.is_ok() && data.is_ascii() { Ok(data) } else { Err(TargetError::Unavailable) }
 }
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use crate::testing::{create_private_folder, private_folder, share, share_with_writers, write_private};
+
+    #[test]
+    fn only_a_private_profile_with_a_strict_port_file_has_an_endpoint() {
+        const TEXT: &[u8] = b"1234\n/devtools/browser/synthetic-id";
+        let (_keep, folder) = private_folder();
+        let make = |name: &str, text: &[u8]| {
+            let profile = folder.join(name);
+            create_private_folder(&profile);
+            write_private(&profile.join(PORT_FILE), text);
+            profile
+        };
+        let found = endpoint(&make("good", TEXT), &[]).unwrap();
+        assert_eq!(found.to_string(), "ws://127.0.0.1:1234/devtools/browser/synthetic-id");
+
+        let shared_file = make("shared file", TEXT);
+        share(&shared_file.join(PORT_FILE));
+        let shared = make("shared profile", TEXT);
+        share(&shared);
+        let above = folder.join("open");
+        create_private_folder(&above);
+        let below = make("open/profile", TEXT);
+        assert!(endpoint(&below, &[]).is_ok());
+        share_with_writers(&above);
+        let long = format!("12\n/devtools/browser/{}", "a".repeat(300));
+        let refused = [
+            shared_file,
+            shared,
+            below,
+            folder.join("missing"),
+            make("page", b"12\n/devtools/page/id"),
+            make("extra", b"12\n/devtools/browser/id\nextra"),
+            make("long", long.as_bytes()),
+        ];
+        for profile in refused {
+            assert!(endpoint(&profile, &[]).is_err(), "{}", profile.display());
+        }
+    }
+}

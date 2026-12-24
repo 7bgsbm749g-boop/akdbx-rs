@@ -6,7 +6,7 @@ use super::security::{Descriptor, check_access, file_access, private_descriptor}
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::windows::ffi::OsStringExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{
@@ -21,7 +21,7 @@ use windows::Win32::Storage::FileSystem::{
     OPEN_EXISTING, UnlockFileEx,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
-use windows::Win32::System::IO::OVERLAPPED;
+use windows::Win32::System::IO::{DeviceIoControl, OVERLAPPED};
 use windows::Win32::UI::Shell::{
     FOLDERID_LocalAppData, FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
 };
@@ -39,6 +39,9 @@ pub const READ_WRITE: u32 = GENERIC_READ.0 | GENERIC_WRITE.0 | READ_CONTROL;
 pub const LOOK: u32 = 0x80 | READ_CONTROL;
 /// `FILE_ADD_FILE` and `FILE_TRAVERSE`: what a save needs of a folder.
 pub const ADD_FILES: u32 = 0x2 | 0x20 | READ_CONTROL;
+
+/// `FSCTL_SET_REPARSE_POINT`.
+const SET_REPARSE_POINT: u32 = 0x0009_00A4;
 
 const REMOTE: &str = "use a local Windows volume without alternate data streams";
 const IRREGULAR: &str = "Windows paths must be regular, unlinked files or directories";
@@ -266,6 +269,55 @@ pub fn create_private_folder(path: &Path) -> io::Result<()> {
     unsafe { CreateDirectoryW(pcwstr(&name), Some(&descriptor.attributes())) }.map_err(os_error)
 }
 
+/// Make a folder at `link` that leads to the folder `source`. This needs no elevation, as a symbolic link does.
+pub fn create_junction(source: &Path, link: &Path) -> io::Result<()> {
+    std::fs::metadata(source)?.is_dir().then_some(()).ok_or(io::ErrorKind::NotADirectory)?;
+    let shown: Vec<u16> = local(source)?.as_os_str().encode_wide().collect();
+    let data = mount_point(&shown)?;
+    std::fs::create_dir(link)?;
+    let how = Open {
+        access: GENERIC_WRITE.0,
+        share: FILE_SHARE_MODE(0),
+        creation: OPEN_EXISTING,
+        flags: FILE_FLAG_OPEN_REPARSE_POINT.0 | FILE_FLAG_BACKUP_SEMANTICS.0,
+        descriptor: None,
+    };
+    let set = create_file(link, &how).and_then(|folder| {
+        let mut size = 0;
+        let place = Some(data.as_ptr().cast());
+        // SAFETY: the handle is open, the input has this size, and `size` is a valid place.
+        unsafe {
+            let length = data.len() as u32;
+            DeviceIoControl(raw(&folder), SET_REPARSE_POINT, place, length, None, 0, Some(&mut size), None)
+        }
+        .map_err(os_error)
+    });
+    set.inspect_err(|_| {
+        let _ = std::fs::remove_dir(link);
+    })
+}
+
+/// The reparse data (`REPARSE_DATA_BUFFER`) of a mount point that leads to a folder.
+fn mount_point(shown: &[u16]) -> io::Result<Vec<u8>> {
+    const TAG: u32 = 0xA000_0003;
+    /// The four numbers before the names.
+    const NUMBERS: usize = 8;
+    let target: Vec<u16> = r"\??\".encode_utf16().chain(shown.iter().copied()).collect();
+    // Each name has an end mark, which its length does not count.
+    let sizes = [target.len() * 2, shown.len() * 2];
+    let too_long = |_| io::Error::from(io::ErrorKind::InvalidFilename);
+    let number = |size: usize| u16::try_from(size).map_err(too_long);
+    let length = number(NUMBERS + sizes[0] + 2 + sizes[1] + 2)?;
+    let mut data = TAG.to_le_bytes().to_vec();
+    for value in [length, 0, 0, number(sizes[0])?, number(sizes[0] + 2)?, number(sizes[1])?] {
+        data.extend(value.to_le_bytes());
+    }
+    for name in [&target[..], shown] {
+        data.extend(name.iter().chain(&[0]).flat_map(|unit| unit.to_le_bytes()));
+    }
+    Ok(data)
+}
+
 pub fn already_exists(error: &io::Error) -> bool {
     is_code(error, ERROR_ALREADY_EXISTS)
 }
@@ -459,6 +511,18 @@ mod tests {
         let error = result.unwrap_err();
         assert_eq!((error.kind(), error.raw_os_error()), (io::ErrorKind::PermissionDenied, None), "{error}");
         error.to_string()
+    }
+
+    #[test]
+    fn a_mount_point_names_its_folder_twice() {
+        let shown: Vec<u16> = r"C:\a".encode_utf16().collect();
+        let data = mount_point(&shown).unwrap();
+        let names = "\\??\\C:\\a\0C:\\a\0".encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
+        // The tag, the length of the rest, and the place and length of each name without its end mark.
+        let head = [3, 0, 0, 0xA0, 36, 0, 0, 0, 0, 0, 16, 0, 18, 0, 8, 0];
+        assert_eq!(data, [&head[..], &names].concat());
+        assert_eq!(usize::from(data[4]), data.len() - 8);
+        assert!(mount_point(&vec![65; 20_000]).is_err());
     }
 
     #[test]

@@ -2,6 +2,7 @@
 #![cfg(windows)]
 
 use akdbx::broker::{Broker, Settings};
+use akdbx::local_https::LoopbackHttpsServer;
 use akdbx::protocol::{receive_message, send_message};
 use akdbx::web::{LocalPage, Parts, start_local_unlock_server};
 use akdbx::windows::files::{create_private_folder, read_private, write_new};
@@ -147,7 +148,9 @@ impl Lab {
     fn page(&self, url: &str, form: Option<&str>) -> (u16, String) {
         let mut roots = RootCertStore::empty();
         roots.add(CertificateDer::from_pem_file(&self.certificate).unwrap()).unwrap();
-        let config = ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        #[allow(deprecated)] // The replacement needs another cryptography library.
+        let provider = rustls::crypto::ring::default_provider();
+        let config = ClientConfig::builder_with_provider(Arc::new(provider))
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_root_certificates(roots)
@@ -310,29 +313,49 @@ fn a_broker_that_cannot_start_says_why_and_nothing_private() {
     assert_eq!(refused, expected);
 }
 
+/// A broker in this process with its private page, unlocked through that page.
+struct Local {
+    broker: Arc<Broker>,
+    server: LoopbackHttpsServer,
+}
+
+impl Local {
+    fn open(lab: &Lab, pipe: Option<&str>) -> Local {
+        let broker = Broker::start(Settings::default()).unwrap();
+        let page = LocalPage {
+            public_base_url: &lab.origin(),
+            certificate: Some(&lab.certificate),
+            private_key: Some(&lab.key),
+            capture_socket: pipe.map(Path::new),
+            ..LocalPage::default()
+        };
+        let (server, link) =
+            start_local_unlock_server(&broker, lab.vault.clone(), None, page, Parts::default()).unwrap();
+        assert_eq!(lab.submit(&link, MASTER), 200);
+        Local { broker, server }
+    }
+
+    fn ask(&self, request: Value) -> Value {
+        self.broker.dispatch(request.as_object().unwrap(), None)
+    }
+
+    /// Ask for a private page that changes the entry of the synthetic vault.
+    fn prepare(&self, action: &str) -> Value {
+        let found = &self.ask(json!({"action": "search", "query": "Synthetic"}))["entries"][0];
+        let metadata: Value =
+            ["title", "username", "url", "group"].iter().map(|name| (*name, found[name].clone())).collect();
+        self.ask(json!({"action": action, "handle": found["handle"], "metadata": metadata}))
+    }
+}
+
 #[test]
 fn a_setup_from_the_browser_comes_through_the_capture_pipe() {
     let lab = Lab::new();
     // The longest name of a broker pipe: that of its capture pipe is longer.
     let pipe = format!("{:x<width$}", lab.pipe, width = r"\\.\pipe\akdbx-".len() + 160);
     let capture = capture_pipe(&pipe).unwrap();
-    let broker = Broker::start(Settings::default()).unwrap();
-    let origin = lab.origin();
-    let page = LocalPage {
-        public_base_url: &origin,
-        certificate: Some(&lab.certificate),
-        private_key: Some(&lab.key),
-        capture_socket: Some(Path::new(&pipe)),
-        ..LocalPage::default()
-    };
-    let (mut server, link) =
-        start_local_unlock_server(&broker, lab.vault.clone(), None, page, Parts::default()).unwrap();
-    assert_eq!(lab.submit(&link, MASTER), 200);
-    let ask = |request: Value| broker.dispatch(request.as_object().unwrap(), None);
-    let found = &ask(json!({"action": "search", "query": "Synthetic"}))["entries"][0];
-    let metadata: Value =
-        ["title", "username", "url", "group"].iter().map(|name| (*name, found[name].clone())).collect();
-    let prepared = ask(json!({"action": "setup-totp", "handle": found["handle"], "metadata": metadata}));
+    let mut local = Local::open(&lab, Some(&pipe));
+    let prepared = local.prepare("setup-totp");
     let token = text(&prepared["private_url"]).split_once("token=").expect("a token").1;
     let send = |source: &str| {
         let mut connection = connect_capture(&capture, None).unwrap();
@@ -349,8 +372,30 @@ fn a_setup_from_the_browser_comes_through_the_capture_pipe() {
     assert_eq!(send(good), json!({"ok": true, "state": "awaiting-private-confirmation"}));
     assert_eq!(send(good), json!({"ok": false}), "one setup for each page");
     assert_eq!(std::fs::read(&lab.vault).unwrap(), before, "nothing is saved before the user confirms it");
-    server.shutdown();
+    local.server.shutdown();
     // The name is free again.
     Listener::new(&capture).unwrap();
-    broker.close_notifications();
+    local.broker.close_notifications();
+}
+
+#[test]
+fn the_private_pages_save_a_password_and_an_authenticator() {
+    let lab = Lab::new();
+    let mut local = Local::open(&lab, None);
+    assert_eq!(local.ask(json!({"action": "ping"}))["writes_available"], true);
+    let password = local.prepare("update-password");
+    let form = "password=synthetic+update&confirmation=synthetic+update&confirmed=yes";
+    assert_eq!(lab.page(text(&password["private_url"]), Some(form)).0, 200);
+    let status = local.ask(json!({"action": "write-status", "write_handle": password["write_handle"]}));
+    assert_eq!(status["state"], "saved", "{status}");
+    let setup = local.prepare("setup-totp");
+    let form = "setup=JBSWY3DPEHPK3PXP&confirmed=yes";
+    assert_eq!(lab.page(text(&setup["private_url"]), Some(form)).0, 200);
+
+    let saved = Vault::open(&std::fs::read(&lab.vault).unwrap(), Some(MASTER), None).unwrap();
+    let entry = saved.entries().into_iter().find(|entry| entry.title(&saved) == Some("Synthetic")).unwrap();
+    assert_eq!(entry.password(&saved), Some("synthetic update"));
+    assert!(entry.field(&saved, "otp").is_some_and(|setup| setup.starts_with("otpauth://totp/")));
+    local.server.shutdown();
+    local.broker.close_notifications();
 }

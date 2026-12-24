@@ -6,6 +6,7 @@ use crate::args;
 use crate::cli::process::Limits;
 use crate::cli::shell;
 use crate::json::{Value, json};
+use crate::windows::names::BACKGROUND;
 use std::io::Write;
 use std::path::Path;
 
@@ -456,8 +457,11 @@ impl Setup<'_> {
     }
 
     pub(super) fn login_windows(&mut self, broker: &Found) -> Result<(), End> {
-        let argv = self.serve_command(true);
-        let (command, arguments) = (argv[0].clone(), shell::windows_arguments(&argv[1..]));
+        let mut argv = self.serve_command(true);
+        let command = argv.remove(0);
+        // The task scheduler would show a console window for as long as the broker runs.
+        argv.insert(0, BACKGROUND.to_owned());
+        let arguments = shell::windows_arguments(&argv);
         let user = self.system.parts.windows_user().unwrap_or_else(|| {
             let user = self.variable("USERNAME").unwrap_or_default();
             self.variable("USERDOMAIN").map_or_else(|| user.to_owned(), |domain| format!("{domain}\\{user}"))
