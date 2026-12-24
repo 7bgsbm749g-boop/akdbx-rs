@@ -12,7 +12,7 @@ use crate::broker::{Broker, Settings};
 use crate::broker_identity::{self, IdentityError, IdentityStore};
 use crate::desktop_lock::watch_locks;
 use crate::extension_route::FillRoute;
-use crate::local_https::is_loopback_origin;
+use crate::local_https::{LoopbackHttpsServer, is_loopback_origin};
 use crate::notifications::{StateError, StatePaths};
 use crate::relay::{
     self, ClientOptions, Endpoint, Held, LockError, Refresh, RefreshOptions, RelayClient, RelayConfig,
@@ -20,6 +20,7 @@ use crate::relay::{
 };
 use crate::runtime::{serves_another_user, set_client_uid};
 use crate::ssh_agent::{self, AgentServer};
+use crate::web::{LocalPage, Parts, UnixPageServer, start_local_unlock_server, start_unlock_server};
 use crate::{devtools_handoff, memory_guard, paths, runtime, secrets_capture, versions};
 use handoff::Offer;
 use sha2::{Digest, Sha256};
@@ -320,42 +321,82 @@ impl Pages {
 
     fn start(
         &self,
-        _broker: &Arc<Broker>,
-        _database: &Path,
-        _keyfile: Option<&Path>,
-        _socket: &Path,
+        broker: &Arc<Broker>,
+        database: &Path,
+        keyfile: Option<&Path>,
+        socket: &Path,
     ) -> Step<PageServer> {
-        stop("the private pages are not available")
+        let (database, keyfile) = (database.to_owned(), keyfile.map(Path::to_owned));
+        let parts = Parts::default();
+        let Some(https) = &self.https else {
+            let started = start_unlock_server(broker, database, keyfile, socket, &self.base, parts);
+            let (server, url) = started.map_err(|error| failed(&error))?;
+            return Ok(PageServer { url, listener: Listener::Socket(server) });
+        };
+        let page = LocalPage {
+            public_base_url: &self.base,
+            certificate: https.certificate.as_deref(),
+            private_key: https.key.as_deref(),
+            local_port: https.port,
+            capture_socket: Some(socket),
+        };
+        let started = start_local_unlock_server(broker, database, keyfile, page, parts, |_| Ok(()));
+        let Ok((server, url)) = started else {
+            broker.close_notifications();
+            return stop(
+                "could not start HTTPS unlock; check origin, local port, TLS files and permissions (key mode \
+                 0600), and that no other broker uses this port or socket",
+            );
+        };
+        Ok(PageServer { url, listener: Listener::Https(server) })
     }
 }
 
 /// The running pages.
 struct PageServer {
     url: String,
+    listener: Listener,
+}
+
+enum Listener {
+    Socket(UnixPageServer),
+    Https(LoopbackHttpsServer),
 }
 
 impl PageServer {
-    fn port(&self) -> u16 {
-        0
+    fn shutdown(&mut self) {
+        match &mut self.listener {
+            Listener::Socket(server) => server.shutdown(),
+            Listener::Https(server) => server.shutdown(),
+        }
     }
-
-    fn reloader(&self) -> impl Fn(&Path, &Path) -> io::Result<()> + Send + Sync + 'static {
-        |_, _| Ok(())
-    }
-
-    fn shutdown(&mut self) {}
 }
 
 /// The socket of the private pages. With HTTPS of its own the broker takes only the captures of the browser's
 /// native host there.
-fn page_socket(args: &Matches, socket: &Path) -> PathBuf {
-    args.path("unlock_socket").map_or_else(
+#[cfg(not(target_os = "macos"))]
+fn page_socket(args: &Matches, socket: &Path) -> Step<PathBuf> {
+    Ok(args.path("unlock_socket").map_or_else(
         || {
             let old = socket.file_name().is_some_and(|name| name == "agentic-kdbx.sock");
             socket.with_file_name(if old { "agentic-kdbx-unlock.sock" } else { "akdbx-unlock.sock" })
         },
         Path::to_owned,
-    )
+    ))
+}
+
+/// The socket of the private pages, after a check of its folder and of the folder of the broker's socket.
+#[cfg(target_os = "macos")]
+fn page_socket(args: &Matches, socket: &Path) -> Step<PathBuf> {
+    use crate::macos;
+    let is_default = super::locate::default_socket().is_ok_and(|default| default == socket);
+    let pages = args.path("unlock_socket").map_or_else(|| macos::page_socket(socket), Path::to_owned);
+    let refusal = match macos::prepare_runtime(socket, is_default) {
+        Err(error) => Some(error.to_string()),
+        Ok(()) if pages == socket => Some("capture socket must differ from the broker socket".to_owned()),
+        Ok(()) => macos::prepare_runtime(&pages, false).err().map(|error| error.to_string()),
+    };
+    refusal.map_or(Ok(pages), |error| stop(&format!("macOS runtime directory refused: {error}")))
 }
 
 /// Sign the origin of the private pages for the browser extension. A failure never stops the broker: an extension
@@ -475,10 +516,14 @@ fn start_relay(broker: &Broker, relay: &Relay, server: &PageServer) -> Step<Arc<
     let endpoint = Endpoint::parse(&config.relay).map_err(|error| failed(&error))?;
     let certificate = relay.store.certificate(&config.name).ok().flatten();
     let options = ClientOptions { moved: relay.moved.clone(), ..ClientOptions::default() };
-    let reload = server.reloader();
+    // The relay brings its connections to the loopback page, which has a TLS of its own.
+    let Listener::Https(pages) = &server.listener else {
+        return Err(failed(&"the relay needs the loopback HTTPS page"));
+    };
+    let reload = pages.reloader();
     let reload = Box::new(move |path: &Path| reload(path, path));
     let client =
-        RelayClient::new(endpoint, config, relay.store.clone(), server.port(), reload, certificate, options);
+        RelayClient::new(endpoint, config, relay.store.clone(), pages.port(), reload, certificate, options);
     client.start().map_err(|error| failed(&error))?;
     broker.set_relay(client.clone());
     warn(&format!(
@@ -575,6 +620,7 @@ pub fn run(args: &Matches, origin: &UnlockOrigin, socket: &Path) -> Step<i32> {
         );
     }
     let mut handoff = offer.take();
+    let page_socket = page_socket(args, socket)?;
     let profiles = browser_profiles(args)?;
     if args.flag("yes_on_fill") {
         warn(
@@ -584,7 +630,7 @@ pub fn run(args: &Matches, origin: &UnlockOrigin, socket: &Path) -> Step<i32> {
     let pages = Pages::of(args, origin, relay.as_ref())?;
     let broker = start_broker(args, socket, profiles)?;
     check_unlock_block(&broker)?;
-    let server = pages.start(&broker, &database, keyfile.as_deref(), &page_socket(args, socket))?;
+    let server = pages.start(&broker, &database, keyfile.as_deref(), &page_socket)?;
     announce_identity(&broker, socket);
     warn(&link_message(args, &broker, &server.url));
     let client = relay.as_ref().map(|relay| start_relay(&broker, relay, &server)).transpose()?;

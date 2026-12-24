@@ -17,9 +17,20 @@ const SECRET_SINK_HELPER: &str = "secret-sink-helper";
 /// Run the program that the first word names, and return its exit status. `None`: the words are a command line.
 pub fn run(words: &[OsString]) -> Option<i32> {
     let (name, arguments) = words.split_first()?;
+    // These take their arguments as the system gives them.
+    #[cfg(unix)]
+    if name == super::isolate::account::COMMAND {
+        return Some(super::isolate::account::main(arguments));
+    }
+    #[cfg(windows)]
+    if let Some(status) = crate::windows::run_part(words) {
+        return Some(status);
+    }
     let program: fn(&[String]) -> i32 = match name.to_str()? {
         #[cfg(target_os = "linux")]
         crate::android_worker::COMMAND => crate::android_worker::main,
+        #[cfg(target_os = "macos")]
+        crate::macos_lock_helper::COMMAND => |_| crate::macos_lock_helper::run(),
         SITE_ACCESS_SERVER => site_access_server::main,
         SIGNING_REQUEST => |_| firefox_signing::child_main(),
         #[cfg(unix)]

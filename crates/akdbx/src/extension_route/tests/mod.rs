@@ -3,6 +3,7 @@
 
 mod captures;
 mod elements;
+#[cfg(unix)]
 mod pairing;
 mod passwords;
 mod popup;

@@ -4,6 +4,8 @@
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod macos;
 #[cfg(windows)]
 mod windows;
 
@@ -166,9 +168,14 @@ fn sources() -> Vec<Source> {
     windows::sources()
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+/// A broker in its own account runs outside the login session and hears nothing itself.
+#[cfg(target_os = "macos")]
 fn sources() -> Vec<Source> {
-    // A broker in its own account on macOS runs outside the login session and hears nothing itself.
+    if has_lock_watch() { Vec::new() } else { vec![macos::source()] }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn sources() -> Vec<Source> {
     if has_lock_watch() {
         return Vec::new();
     }

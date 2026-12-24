@@ -167,8 +167,7 @@ mod tests {
     use super::*;
     use crate::broker::workers::MAX_WORKERS;
     use crate::clock::Clock;
-    use crate::json::Value;
-    use crate::json::json;
+    use crate::json::{Value, json, refused};
     use crate::testing::private_folder;
     use std::io::{Read, Write};
     use std::os::unix::fs::PermissionsExt;
@@ -222,6 +221,13 @@ mod tests {
         drop(running.stop);
         running.thread.join().unwrap().unwrap();
         assert!(!running.path.exists());
+    }
+
+    #[test]
+    fn a_lock_watch_goes_to_its_own_handler() {
+        let running = start();
+        let answer = ask(&running.path, &json!({"action": "lock-watch", "lock_watch_protocol": 1}));
+        assert_eq!(answer, refused(lock_watch::REFUSAL));
     }
 
     #[test]

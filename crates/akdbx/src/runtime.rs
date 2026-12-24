@@ -80,7 +80,7 @@ mod unix {
         #[cfg(target_os = "linux")]
         return Ok(rustix::net::sockopt::socket_peercred(connection)?.uid.as_raw());
         #[cfg(target_os = "macos")]
-        return crate::macos::peer_credentials(connection).map(|(_, uid)| uid);
+        return crate::macos::peer_credentials(connection).map(|peer| peer.uid);
     }
 
     #[derive(Debug)]
@@ -171,8 +171,7 @@ mod unix {
         if info.st_uid != 0 && info.st_uid != owner {
             return untrusted("runtime ancestor has an untrusted owner");
         }
-        #[cfg(target_os = "macos")]
-        if crate::macos::require_private_acl(fd).is_err() {
+        if crate::macos_acl::require_private_acl(fd).is_err() {
             // A folder above may let one account list and search it; an entry that allows a change refuses.
             crate::macos_acl::require_read_only(fd)?;
         }
@@ -299,8 +298,7 @@ mod unix {
         let fd = openat(&fd, *leaf, flags, Mode::empty()).map_err(|error| {
             unopened(error, "runtime path must be a real, non-symlinked directory".to_owned())
         })?;
-        #[cfg(target_os = "macos")]
-        crate::macos::require_private_acl(fd.as_fd())?;
+        crate::macos_acl::require_private_acl(fd.as_fd())?;
         let mut info = fstat(&fd)?;
         if info.st_uid != owner {
             return refused("runtime directory is not owned by the broker user");

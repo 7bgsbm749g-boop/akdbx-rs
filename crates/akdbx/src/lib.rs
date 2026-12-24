@@ -39,12 +39,21 @@ pub mod hardware_key;
 pub mod identities;
 pub mod import_totp;
 pub mod json;
+#[cfg(unix)]
+pub mod launch_agent;
 pub mod leveldb_raw;
 #[cfg(target_os = "linux")]
 pub mod linux_fields;
 pub mod local_https;
 #[cfg(unix)]
 pub mod lock_watch;
+#[cfg(unix)]
+pub mod macos;
+#[cfg(unix)]
+pub mod macos_acl;
+pub mod macos_fields;
+#[cfg(unix)]
+pub mod macos_lock_helper;
 pub mod memory_guard;
 pub mod merge;
 pub mod namecheap;
@@ -61,6 +70,7 @@ pub mod password_frames;
 pub mod paths;
 pub mod percent;
 pub mod persistence;
+pub mod plist;
 #[cfg(target_os = "linux")]
 pub mod posix_acl;
 pub mod processor_list;

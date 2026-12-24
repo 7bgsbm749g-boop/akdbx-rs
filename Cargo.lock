@@ -63,6 +63,8 @@ dependencies = [
  "bcrypt-pbkdf",
  "cbc",
  "chrono",
+ "core-foundation",
+ "core-foundation-sys",
  "ctr",
  "des",
  "ed25519-dalek",

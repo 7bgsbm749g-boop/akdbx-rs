@@ -75,10 +75,8 @@ fn permissions(info: &Stat) -> u32 {
     info.st_mode as u32 & 0o7777
 }
 
-fn require_private_acl(_file: &File) -> Result<()> {
-    #[cfg(target_os = "macos")]
-    crate::macos::require_private_acl(_file.as_fd()).map_err(|_| invalid())?;
-    Ok(())
+fn require_private_acl(file: &File) -> Result<()> {
+    crate::macos_acl::require_private_acl(file.as_fd()).map_err(|_| invalid())
 }
 
 fn name_of(path: &Path) -> Result<&str> {
@@ -300,7 +298,7 @@ fn create<'a>(
     data: &str,
 ) -> Result<()> {
     let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let mode = Mode::from_raw_mode(mode.into());
+    let mode = Mode::from_raw_mode(mode as _);
     let file = openat(folder, name, flags, mode)?;
     created.push(Created { folder, name: name.to_owned(), info: fstat(&file)? });
     if mode.contains(Mode::XUSR) {

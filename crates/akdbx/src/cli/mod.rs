@@ -18,6 +18,7 @@ mod identity;
 pub mod isolate;
 mod lifetime;
 mod locate;
+mod lock_watch;
 mod namecheap;
 mod native;
 mod output;
@@ -57,10 +58,6 @@ pub fn main(words: impl IntoIterator<Item = OsString>) -> i32 {
     let words: Vec<OsString> = words.into_iter().collect();
     if let Some(status) = programs::run(&words) {
         return status;
-    }
-    #[cfg(unix)]
-    if let Some((_, words)) = words.split_first().filter(|(first, _)| *first == isolate::account::COMMAND) {
-        return isolate::account::main(words);
     }
     match commands::parser().parse(words) {
         Ok(args) => finish(run(args)),
@@ -140,28 +137,12 @@ fn run(mut args: Matches) -> Step<i32> {
         "android" => android::run(&args, &client),
         "processors" => processor::run(&args, &client),
         "namecheap-page" | "namecheap-domains" => namecheap::run(&args, &client),
-        #[cfg(unix)]
-        "lock-watch" => lock_watch(&client),
+        "lock-watch" => Ok(lock_watch::run(&client)),
         command if cards::COMMANDS.contains(&command) => card::run(&args, &client),
         command if identities::COMMANDS.contains(&command) => identity::run(&args, &client),
         command if messages::COMMANDS.contains(&command) => sms::run(&args, &client),
         _ => general::run(&args, &client),
     }
-}
-
-/// Send the lock events of this login session to a broker in its own account.
-#[cfg(unix)]
-fn lock_watch(client: &Client) -> Step<i32> {
-    use crate::{desktop_lock, lock_watch, runtime};
-    const UNAVAILABLE: &str = "akdbx lock-watch is not available in this build: it has no session helper";
-    if cfg!(target_os = "macos") && client.broker_uid != runtime::own_uid() {
-        return stop(UNAVAILABLE);
-    }
-    // The checks of the system and the account end every other run before the watch starts.
-    let connect = || Err(UNAVAILABLE.to_owned());
-    let helper = || std::process::Command::new("");
-    let stop = desktop_lock::Stop::default();
-    Ok(lock_watch::run(&client.socket, client.broker_uid, &connect, &helper, &stop))
 }
 
 #[cfg(unix)]

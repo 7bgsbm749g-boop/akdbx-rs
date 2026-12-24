@@ -1,5 +1,4 @@
 use super::*;
-use crate::testing::private_folder;
 
 fn parser() -> Parser {
     let level = Arg::option("--level").int().default(Value::Int(3));
@@ -104,7 +103,7 @@ fn whole_numbers_have_a_sign_spaces_and_single_underscores() {
 #[test]
 fn a_path_can_have_bytes_that_are_no_text() {
     use std::os::unix::ffi::OsStrExt;
-    let (_folder, path) = private_folder();
+    let (_folder, path) = crate::testing::private_folder();
     let odd = path.join(OsStr::from_bytes(b"a\xff"));
     let parse = |words: Vec<OsString>| parser().parse(words);
     let args = parse(vec!["--socket".into(), odd.clone().into(), "send".into(), "x".into()]).unwrap();

@@ -28,7 +28,7 @@ fn attach(broker: &Arc<Broker>, call: &Value) {
     std::thread::spawn(move || broker.extension.attach(&broker, connection, &request));
 }
 
-fn main() {
+pub fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let [database, password, wall] = &arguments[..] else {
         panic!("usage: extension_broker DATABASE PASSWORD WALL_CLOCK")

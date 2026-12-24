@@ -226,8 +226,7 @@ fn system_name() -> String {
 
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
 fn system_name() -> String {
-    let answer = std::process::Command::new("/bin/hostname").output();
-    answer.map_or_else(|_| String::new(), |answer| String::from_utf8_lossy(&answer.stdout).into_owned())
+    rustix::system::uname().nodename().to_string_lossy().into_owned()
 }
 
 #[cfg(windows)]

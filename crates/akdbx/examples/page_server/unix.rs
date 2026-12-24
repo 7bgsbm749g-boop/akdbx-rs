@@ -32,7 +32,7 @@ fn open(setup: &Value) -> OpenVault {
     OpenVault { vault: vault.into(), store: Some(Arc::new(store)) }
 }
 
-fn main() {
+pub fn main() {
     let setup: Value = serde_json::from_str(&std::env::args().nth(1).expect("a JSON object")).expect("JSON");
     let text = |key: &str| setup[key].as_str();
     let database = text("database").expect("a vault");

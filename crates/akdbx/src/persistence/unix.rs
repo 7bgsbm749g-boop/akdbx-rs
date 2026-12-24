@@ -95,17 +95,11 @@ fn vault_owner(uid: u32) -> bool {
     uid == own_uid() || uid == client_uid()
 }
 
-#[cfg(not(target_os = "macos"))]
-fn check_acl(_fd: BorrowedFd<'_>) -> Result<()> {
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
 fn check_acl(fd: BorrowedFd<'_>) -> Result<()> {
     if serves_another_user() {
         Ok(crate::macos_acl::require_owners(fd, &[own_uid(), client_uid()])?)
     } else {
-        Ok(crate::macos::require_private_acl(fd)?)
+        Ok(crate::macos_acl::require_private_acl(fd)?)
     }
 }
 
@@ -131,7 +125,7 @@ fn share_with_client(fd: BorrowedFd<'_>) -> Result<()> {
         write(fd, false, &entries).or_else(|_| refuse(NO_ACL))
     }
     #[cfg(target_os = "macos")]
-    crate::macos_acl::add(fd, client_uid(), crate::macos_acl::USER_FILE)
+    crate::macos_acl::add(fd, client_uid(), crate::macos_acl::USER_FILE, 0)
         .map(|_| ())
         .or_else(|_| refuse(NO_ACL))
 }

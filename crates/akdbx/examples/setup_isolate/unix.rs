@@ -71,7 +71,7 @@ struct Scripted;
 
 fn id(fd: BorrowedFd<'_>) -> io::Result<[u64; 2]> {
     let info = fstat(fd)?;
-    Ok([info.st_dev, info.st_ino])
+    Ok([info.st_dev as u64, info.st_ino])
 }
 
 impl Rights for Scripted {
@@ -303,7 +303,7 @@ fn run_setup(job: &Value) -> i32 {
     setup::run_with(&args, broker, system, &output, (job["interactive"] == true).then_some(answers))
 }
 
-fn main() {
+pub fn main() {
     rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
     while let Some(job) = read() {
         let code = if job["command"] == "isolate" { run_isolate(&job) } else { run_setup(&job) };
