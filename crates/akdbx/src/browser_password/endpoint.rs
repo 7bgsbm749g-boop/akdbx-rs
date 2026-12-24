@@ -45,6 +45,16 @@ pub enum Profile {
     Live(Arc<dyn LiveBrowser>),
 }
 
+impl Profile {
+    /// The path of a profile folder. A passed connection has none.
+    pub fn folder(&self) -> Option<&Path> {
+        match self {
+            Profile::Folder(path) => Some(path),
+            Profile::Live(_) => None,
+        }
+    }
+}
+
 impl fmt::Debug for Profile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

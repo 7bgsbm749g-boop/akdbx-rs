@@ -83,6 +83,113 @@ fn an_android_pairing_wait_checks_the_device_first() {
     assert_eq!((old.status, old.requests.len()), (1, 1));
 }
 
+/// The answer of a broker for a new pairing page.
+fn pairing_page(more: Value) -> Value {
+    let url = format!("https://unlock.test/android/pair?token={}", "A".repeat(43));
+    let mut answer = json!({"ok": true, "device": ID, "pairing_url": url});
+    answer.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    answer
+}
+
+fn android(answer: &Value, words: &[&str]) -> Run {
+    run(json!({}), std::slice::from_ref(answer), &[&["android"], words].concat())
+}
+
+#[test]
+fn a_phone_gets_the_rights_of_the_command_and_the_receipt_only_known_fields() {
+    let page = pairing_page(json!({"password": "ignored"}));
+    for (command, flags, register, passwords) in [
+        ("pair", &[][..], true, true),
+        ("pair", &["--register", "--passwords"], true, true),
+        ("pair", &["--no-register"], false, true),
+        ("pair", &["--no-passwords"], true, false),
+        ("pair", &["--no-register", "--no-passwords"], false, false),
+        ("unpair", &[], false, false),
+    ] {
+        let paired = android(&page, &[&[command, ID], flags].concat());
+        let mut receipt = json!({"ok": true, "device": ID});
+        if command == "pair" {
+            receipt["pairing_url"] = page["pairing_url"].clone();
+        }
+        assert_eq!((paired.status, paired.answer()), (0, receipt), "{command} {flags:?}");
+        let request = json!({"action": format!("android-{command}"), "device": ID, "register": register,
+                             "passwords": passwords});
+        assert_eq!(paired.requests, [request]);
+    }
+}
+
+#[test]
+fn a_pairing_page_of_another_origin_is_withheld() {
+    let mut page = pairing_page(json!({}));
+    page["pairing_url"] = json!(format!("https://other.test/android/pair?token={}", "A".repeat(43)));
+    let refused = android(&page, &["pair", ID]);
+    assert_eq!(refused.status, 1);
+    assert!(!refused.output.contains("other.test") && !refused.error.contains("other.test"));
+}
+
+#[test]
+fn a_short_code_comes_back_with_its_device() {
+    let page = pairing_page(json!({"code": "AETW-L36K"}));
+    let paired = android(&page, &["pair", "aetw l36k"]);
+    assert_eq!((paired.status, paired.answer()), (0, page.clone()));
+    assert_eq!(paired.requests[0]["device"], "AETW-L36K");
+    let other = "f".repeat(32);
+    for (name, value) in [
+        ("code", json!("AAAA-AAAA")),
+        ("device", json!("AETW-L36K")),
+        ("device", json!(other)),
+        ("device", json!(null)),
+    ] {
+        let refused =
+            android(&pairing_page(json!({"code": "AETW-L36K", name: value})), &["pair", "aetw l36k"]);
+        assert!(refused.status == 1 && refused.output.contains("pairing request failed"), "{name} {value}");
+    }
+    let old = json!({"ok": false, "error": "use the 32 hexadecimal digits shown by AKDBX"});
+    let old = android(&old, &["pair", "aetw l36k"]);
+    assert!(old.status == 1 && old.output.contains("update akdbx on the broker"));
+    for typed in ["AETW-L36", "AETW-L361", "0123"] {
+        let refused = android(&page, &["pair", typed]);
+        assert!(
+            refused.status == 1
+                && refused.requests.is_empty()
+                && refused.output.contains("such as ABCD-EFGH")
+        );
+    }
+}
+
+#[test]
+fn a_broker_that_ignores_the_limits_of_a_phone_is_refused() {
+    let words = ["pair", ID, "--site", "https://example.com/", "--group", "Internet"];
+    for more in [json!({}), json!({"sites": ["other.example"], "groups": ["Internet"]})] {
+        let refused = android(&pairing_page(more), &words);
+        assert!(refused.status == 1 && refused.output.contains("cannot limit a phone"));
+    }
+    let page = pairing_page(json!({"sites": ["example.com"], "groups": ["Internet"]}));
+    let limited = android(&page, &words);
+    assert_eq!((limited.status, limited.answer()), (0, page.clone()));
+    let request = &limited.requests[0];
+    assert_eq!(
+        (&request["sites"], &request["groups"]),
+        (&json!(["https://example.com/"]), &json!(["Internet"]))
+    );
+    // A limit that cannot be used is refused before the request, and the broker's own refusal is shown.
+    let refused = android(&page, &["pair", ID, "--site", "example.com/login"]);
+    assert!(refused.status == 1 && refused.requests.is_empty());
+    assert!(refused.output.contains("HTTPS origin or a host name"));
+    let refused = android(&json!({"ok": false, "error": "each group must name one group"}), &words);
+    assert!(refused.status == 1 && refused.output.contains("each group must name one group"));
+}
+
+#[test]
+fn a_broker_without_phones_is_refused_before_the_callback_is_read() {
+    let words = ["subscribe-pairing", "--code", ID, "--webhook-url-file", "/absent"];
+    let supported = json!({"pairing_notifications_supported": true, "pairing_notifications_protocol": 1,
+                           "pairing_notifications_until_paired": true});
+    let old = run(supported, &[json!({"ok": false, "error": "unknown action"})], &words);
+    assert!(old.status == 1 && old.output.contains("subscription not sent"));
+    assert_eq!(old.requests, [json!({"action": "android-pairing-status", "device": ID})]);
+}
+
 #[test]
 fn a_native_pin_needs_the_options_of_its_mode() {
     let pin =

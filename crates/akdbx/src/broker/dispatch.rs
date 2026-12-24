@@ -4,9 +4,9 @@ use super::link::UnlockLink;
 use super::{Broker, NOTE};
 use crate::android_route;
 use crate::broker_name::CodenameStore;
-use crate::browser_password::endpoint::endpoint;
+use crate::browser_password::endpoint::{Profile, endpoint};
 use crate::browser_slots::{self, PinError};
-use crate::devtools_handoff::offered;
+use crate::devtools_handoff::{Profiles, offered};
 use crate::extension_route::FillRoute;
 use crate::failure::{Failure, Outcome};
 use crate::field_targets::FieldTargets;
@@ -565,6 +565,12 @@ impl Broker {
             "password_browser_configured": self.passwords.configured(),
             "browser_slot_protocol": browser_slots::PROTOCOL,
         }));
+        add(Value::Object(devtools_handoff::capabilities(&Profiles {
+            password: self.passwords.profile.as_ref().and_then(Profile::folder),
+            card: self.card_targets.cdp.profile.as_ref().and_then(Profile::folder),
+            identity: self.identity_targets.cdp.profile.as_ref().and_then(Profile::folder),
+            code: self.code_targets.cdp.profile.as_ref().and_then(Profile::folder),
+        })));
         add(fill_log::capabilities());
         add(fill_approvals::capabilities());
         let live = |profile: &Path| endpoint(profile, &[]);
