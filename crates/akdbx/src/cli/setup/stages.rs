@@ -932,16 +932,16 @@ impl Setup<'_> {
 
     /// The socket on which the broker takes captures, beside its own one.
     fn capture_socket(&self) -> PathBuf {
-        let name = self.broker.socket.file_name().unwrap_or_default().to_string_lossy();
-        let own = if self.macos() {
-            // The system allows only short socket paths.
-            if name.to_lowercase() == "u" { "s" } else { "u" }
-        } else if name == "agentic-kdbx.sock" {
+        #[cfg(unix)]
+        if self.macos() {
+            return crate::macos::page_socket(&self.broker.socket);
+        }
+        let is_old = self.broker.socket.file_name().is_some_and(|name| name == "agentic-kdbx.sock");
+        self.broker.socket.with_file_name(if is_old {
             "agentic-kdbx-unlock.sock"
         } else {
             "akdbx-unlock.sock"
-        };
-        self.broker.socket.with_file_name(own)
+        })
     }
 
     // ----- 8. agent skill

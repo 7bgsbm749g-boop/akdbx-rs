@@ -1,7 +1,7 @@
 //! macOS, with scripted `launchctl`, `dscl` and `ps` and access lists in memory. JSON stands for property lists.
 
-use super::super::system::acl;
 use super::*;
+use crate::macos_acl as acl;
 use std::collections::BTreeSet;
 
 const COMMENT: &str =

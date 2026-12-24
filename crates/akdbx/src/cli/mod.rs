@@ -7,7 +7,6 @@ mod capture;
 mod card;
 pub mod codename;
 pub mod commands;
-mod device_code;
 mod external;
 mod files;
 mod fill_log;

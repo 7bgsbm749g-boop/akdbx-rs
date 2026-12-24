@@ -11,9 +11,9 @@
 use super::chain::*;
 use super::linux::{START_CHECKS, is_broker};
 use super::steps::remove_file;
-use super::system::{Entry, acl};
 use super::vault::{damaged_record, identity};
 use super::*;
+use crate::macos_acl::{self as acl, Entry};
 use rustix::fs::{AtFlags, CWD, Mode, OFlags};
 use rustix::io::Errno;
 use std::collections::{BTreeMap, BTreeSet};
@@ -219,12 +219,7 @@ impl Isolation<'_> {
         let entries = self.system.rights.acl_entries(chain.fd()).map_err(|error| {
             Fault::Refused(format!("cannot read the ACL of {vault} ({})", Fault::from(error).text()))
         })?;
-        let owners = self.owners();
-        let is_outsider = |entry: &Entry| {
-            entry.kind != acl::DENY
-                && (entry.kind != acl::ALLOW || entry.uid.is_none_or(|uid| !owners.contains(&uid)))
-        };
-        if entries.iter().any(is_outsider) {
+        if acl::outsider(&entries, &self.owners()).is_some() {
             return refused(format!(
                 "{vault} has an ACL entry that gives a group or another account access, which the broker refuses \
                  (ls -le shows it): remove that entry, or use --vault-place move"

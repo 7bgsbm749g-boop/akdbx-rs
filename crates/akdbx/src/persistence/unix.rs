@@ -200,6 +200,30 @@ impl StoreState {
     }
 }
 
+/// The held write lock of a vault. The end is explicit: a program that another thread starts at this moment has a copy
+/// of the descriptor, which would keep the lock a little longer.
+pub struct WriteLock(OwnedFd);
+
+impl WriteLock {
+    /// False when a running save or merge holds the lock.
+    fn lock(file: &OwnedFd) -> Result<bool> {
+        match flock(file, FlockOperation::NonBlockingLockExclusive) {
+            Err(Errno::WOULDBLOCK) => Ok(false),
+            result => Ok(result.map(|()| true)?),
+        }
+    }
+
+    fn take(file: OwnedFd) -> Result<Option<WriteLock>> {
+        Ok(Self::lock(&file)?.then(|| WriteLock(file)))
+    }
+}
+
+impl Drop for WriteLock {
+    fn drop(&mut self) {
+        let _ = flock(&self.0, FlockOperation::Unlock);
+    }
+}
+
 impl VaultStore {
     pub fn new(database: &Path) -> Result<VaultStore> {
         Ok(VaultStore::exact(database.canonicalize()?))
@@ -495,12 +519,11 @@ impl VaultStore {
             return Ok(false);
         }
         let folder = self.directory(true)?;
-        let lock = self.open_write_lock(folder.as_fd(), true)?.expect("created");
-        match flock(&lock, FlockOperation::NonBlockingLockExclusive) {
-            // A running save or merge holds the lock: not ready now, but no failed recovery.
-            Err(Errno::WOULDBLOCK) => return Ok(false),
-            result => result?,
-        }
+        // A running save or merge holds the lock: not ready now, but no failed recovery.
+        let Some(lock) = WriteLock::take(self.open_write_lock(folder.as_fd(), true)?.expect("created"))?
+        else {
+            return Ok(false);
+        };
         if self.check_merge_recovery(folder.as_fd()).is_err() {
             self.require_recovery();
         }
@@ -610,14 +633,10 @@ impl VaultStore {
         Ok(Some(fd))
     }
 
-    /// Take the write lock for a merge, without a wait. The lock ends with the descriptor.
-    pub fn advisory_lock(&self, folder: BorrowedFd<'_>) -> Result<OwnedFd> {
-        let lock = self.open_write_lock(folder, true)?.expect("created");
-        match flock(&lock, FlockOperation::NonBlockingLockExclusive) {
-            Ok(()) => Ok(lock),
-            Err(Errno::WOULDBLOCK) => refuse("vault write busy; merge not started"),
-            Err(error) => Err(error.into()),
-        }
+    /// Take the write lock for a merge, without a wait.
+    pub fn advisory_lock(&self, folder: BorrowedFd<'_>) -> Result<WriteLock> {
+        let file = self.open_write_lock(folder, true)?.expect("created");
+        WriteLock::take(file)?.map_or_else(|| refuse("vault write busy; merge not started"), Ok)
     }
 
     /// The vault on disk and its folder are the ones that were read.
@@ -692,17 +711,16 @@ impl VaultStore {
         Ok(verified)
     }
 
-    fn wait_for_write_lock(&self, folder: BorrowedFd<'_>) -> Result<OwnedFd> {
-        let lock = self.open_write_lock(folder, true)?.expect("created");
+    fn wait_for_write_lock(&self, folder: BorrowedFd<'_>) -> Result<WriteLock> {
+        let file = self.open_write_lock(folder, true)?.expect("created");
         let deadline = Instant::now() + LOCK_WAIT;
-        loop {
-            match flock(&lock, FlockOperation::NonBlockingLockExclusive) {
-                Ok(()) => return Ok(lock),
-                Err(Errno::WOULDBLOCK) if Instant::now() < deadline => sleep(Duration::from_millis(20)),
-                Err(Errno::WOULDBLOCK) => return refuse("vault write busy; update not saved"),
-                Err(error) => return Err(error.into()),
+        while !WriteLock::lock(&file)? {
+            if Instant::now() >= deadline {
+                return refuse("vault write busy; update not saved");
             }
+            sleep(Duration::from_millis(20));
         }
+        Ok(WriteLock(file))
     }
 
     fn replace(

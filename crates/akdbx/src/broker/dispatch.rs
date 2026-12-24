@@ -4,9 +4,9 @@ use super::link::UnlockLink;
 use super::{Broker, NOTE};
 use crate::android_route;
 use crate::broker_name::CodenameStore;
-use crate::browser_password::endpoint::endpoint;
+use crate::browser_password::endpoint::{Profile, endpoint};
 use crate::browser_slots::{self, PinError};
-use crate::devtools_handoff::offered;
+use crate::devtools_handoff::{Profiles, offered};
 use crate::extension_route::FillRoute;
 use crate::failure::{Failure, Outcome};
 use crate::field_targets::FieldTargets;
@@ -14,11 +14,12 @@ use crate::fill_approvals;
 use crate::fill_log::{self, Note};
 use crate::json::{Object, Value, json, refused};
 use crate::native_fields::{ACCESSIBILITY_ERROR, FieldError};
+use crate::notifications::pairing::is_device;
 use crate::notifications::{self, StateError};
 use crate::target_error::{self, TargetError};
 use crate::writes::{self, App, Kind, Writes};
 use crate::{
-    browser_password, cards, devtools_handoff, identities, namecheap, page_shape, password_frames,
+    browser_password, cards, devtools_handoff, identities, mobile, namecheap, page_shape, password_frames,
     processor_list, reasons, selection, sms, ssh_keys, totp, totp_capture,
 };
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -181,9 +182,11 @@ impl Broker {
             "subscribe-write" => self.subscribe_save(request, false),
             "write-subscription-status" => subscription(self.write_notifications.status(id, false)),
             "unsubscribe-write" => subscription(self.write_notifications.status(id, true)),
-            "subscribe-pairing" => {
-                subscription(self.extension.subscribe_paired(&self.pairing_notifications, request))
-            }
+            "subscribe-pairing" => subscription(if text(request, "code").is_some_and(is_device) {
+                self.mobile.subscribe_paired(self, request)
+            } else {
+                self.extension.subscribe_paired(&self.pairing_notifications, request)
+            }),
             "pairing-subscription-status" => subscription(self.pairing_notifications.status(id, false)),
             "unsubscribe-pairing" => subscription(self.pairing_notifications.status(id, true)),
             "codename" => codename(request),
@@ -198,6 +201,7 @@ impl Broker {
             "android-inspect" => {
                 android(self.android.inspect(request), || refused("Android device unavailable"))
             }
+            _ if mobile::CONTROL.contains(&action) => self.mobile.control(self, action, request),
             _ if fill_approvals::CONTROL.contains(&action) => self.fill_approvals.control(self, request),
             _ => self.session.run(
                 !PASSIVE.contains(&action),
@@ -561,6 +565,12 @@ impl Broker {
             "password_browser_configured": self.passwords.configured(),
             "browser_slot_protocol": browser_slots::PROTOCOL,
         }));
+        add(Value::Object(devtools_handoff::capabilities(&Profiles {
+            password: self.passwords.profile.as_ref().and_then(Profile::folder),
+            card: self.card_targets.cdp.profile.as_ref().and_then(Profile::folder),
+            identity: self.identity_targets.cdp.profile.as_ref().and_then(Profile::folder),
+            code: self.code_targets.cdp.profile.as_ref().and_then(Profile::folder),
+        })));
         add(fill_log::capabilities());
         add(fill_approvals::capabilities());
         let live = |profile: &Path| endpoint(profile, &[]);

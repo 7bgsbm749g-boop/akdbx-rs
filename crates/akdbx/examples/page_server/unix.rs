@@ -2,14 +2,18 @@
 //! JSON object per line. The broker's clocks move only on request. `tools/pages_interop.py` sends the same
 //! requests to this server and to another implementation.
 
+use akdbx::android_attestation::Rules;
 use akdbx::broker::{Broker, OpenVault, Settings};
 use akdbx::broker_identity::{Identity, IdentityStore};
 use akdbx::broker_name::CodenameStore;
 use akdbx::clock::Clock;
 use akdbx::fill_approvals::Approved;
 use akdbx::json::{self, Value, json};
+use akdbx::mobile::PhoneRoutes;
 use akdbx::persistence::VaultStore;
-use akdbx::web::{Form, LocalPage, Part, Parts, Routes, start_local_unlock_server, start_unlock_server};
+use akdbx::web::{
+    Exchange, Form, LocalPage, Part, Parts, Response, Routes, start_local_unlock_server, start_unlock_server,
+};
 use akdbx::writes::App;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -17,11 +21,45 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-struct Signer(Option<Arc<Identity>>);
+/// The paths of the phones, and the identity of the broker.
+struct Pages {
+    identity: Option<Arc<Identity>>,
+    phones: PhoneRoutes,
+}
 
-impl Routes for Signer {
+impl Routes for Pages {
+    fn serves(&self, path: &str) -> bool {
+        self.phones.serves(path)
+    }
+
+    fn answer(&self, exchange: &mut Exchange<'_>) -> Option<Response> {
+        self.phones.answer(exchange)
+    }
+
+    fn issued(&self, path: &str, token: &str) -> bool {
+        self.phones.issued(path, token)
+    }
+
     fn identity(&self) -> Option<Arc<Identity>> {
-        self.0.clone()
+        self.identity.clone()
+    }
+}
+
+fn digest(value: &Value) -> [u8; 32] {
+    let text = value.as_str().expect("a digest");
+    std::array::from_fn(|at| u8::from_str_radix(&text[2 * at..2 * at + 2], 16).expect("hexadecimal digits"))
+}
+
+/// The attestation root and the app of the synthetic phones. They stay until the program ends.
+fn rules(phones: &Value) -> Rules<'static> {
+    let apps = phones["apps"].as_array().expect("a list").iter().map(|app| {
+        let package: &str = app[0].as_str().expect("a package").to_owned().leak();
+        (package, digest(&app[1]))
+    });
+    Rules {
+        roots: vec![digest(&phones["root"])].leak(),
+        apps: Some(apps.collect::<Vec<_>>().leak()),
+        need_user: true,
     }
 }
 
@@ -51,6 +89,7 @@ pub fn main() {
     if let Some(submitters) = text("submitters") {
         *broker.writes.submitters.write() = submitters.to_owned().leak();
     }
+    *broker.mobile.rules.write() = rules(&setup["attestation"]);
     let base = text("base").expect("an address");
     let identity = text("identity").map(|identity| {
         let store = IdentityStore::new(Path::new(identity), "identity.json").expect("a store");
@@ -60,7 +99,7 @@ pub fn main() {
     let parts = Parts {
         hardware_key: Box::new(move || hardware),
         names: CodenameStore::new(Path::new(text("names").expect("a folder"))),
-        routes: Arc::new(Signer(identity)),
+        routes: Arc::new(Pages { identity, phones: PhoneRoutes::new(broker.clone()) }),
         ..Parts::default()
     };
     let keyfile = text("keyfile").map(Into::into);

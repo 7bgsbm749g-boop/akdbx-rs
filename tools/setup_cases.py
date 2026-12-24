@@ -377,15 +377,6 @@ class Computer:
     def ask_capture_manifest_exists(self, browser):
         return os.path.lexists(extension_host.linux_manifest_dir(browser) / (browser_import.HOST_NAME + '.json'))
 
-    def ask_agent_configuration(self, argv, values):
-        return self.attempt(launch_agent.configuration, argv, dict(values))
-
-    def ask_agent_read(self, path):
-        return self.attempt(launch_agent.read, Path(path))
-
-    def ask_agent_install(self, path, data, previous):
-        return self.attempt(launch_agent.install, Path(path), bytes(data), None if previous is None else bytes(previous))
-
     def ask_windows_vault(self, vault, keyfile):
         check = setup_cli.Setup.check_vault
         return self.attempt(check, SimpleNamespace(windows=True), Path(vault), None if keyfile is None else Path(keyfile))

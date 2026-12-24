@@ -14,6 +14,7 @@ mod import;
 pub(crate) mod key_fields;
 #[cfg(unix)]
 mod listener;
+pub(crate) mod pairing;
 pub(crate) mod portal;
 mod quick;
 mod request;
@@ -36,7 +37,8 @@ pub use import::serve_capture_connection;
 #[cfg(unix)]
 pub use listener::UnixPageServer;
 pub use request::Request;
-pub use response::Response;
+pub use response::{JSON, Response};
+pub(crate) use server::other_page;
 #[cfg(unix)]
 pub use server::start_unlock_server;
 pub use server::{LocalPage, start_local_unlock_server};

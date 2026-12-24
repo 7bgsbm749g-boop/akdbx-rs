@@ -5,9 +5,10 @@ mod macos;
 mod wheels;
 
 use super::chain::*;
-use super::system::{Entry, PosixEntry};
+use super::system::PosixEntry;
 use super::*;
 use crate::cli::commands;
+use crate::macos_acl::Entry;
 use crate::testing::private_folder;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};

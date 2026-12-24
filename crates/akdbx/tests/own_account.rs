@@ -2,6 +2,7 @@
 //! these tests have a process of their own. No socket of this test's user belongs to the served one.
 #![cfg(unix)]
 
+use akdbx::broker::{Broker, Settings};
 use akdbx::browser_card::BrowserCards;
 use akdbx::browser_code::BrowserCodes;
 use akdbx::browser_identity::BrowserIdentities;
@@ -203,4 +204,30 @@ fn the_status_names_the_profile_of_each_request() {
         (handoff::default_route("cdp", true), handoff::default_route("extension", true)),
         ("cdp", "extension")
     );
+}
+
+#[test]
+fn the_status_names_the_profile_of_each_pin() {
+    serve_another_user();
+    let start = |password: Option<&str>, card: Option<&str>| {
+        let settings = Settings {
+            password_browser_profile: password.map(PathBuf::from),
+            card_browser_profile: card.map(PathBuf::from),
+            ..Settings::default()
+        };
+        let broker = Broker::start(settings).unwrap();
+        object(broker.dispatch(&object(json!({"action": "ping"})), None))
+    };
+    let status = start(Some("/profiles/password"), Some("/profiles/card"));
+    assert_eq!(status["cdp_handoff_protocol"], 1);
+    assert_eq!(status.get("broker_own_account").is_some(), cfg!(target_os = "macos"));
+    let (password, card) = ("/profiles/password", "/profiles/card");
+    let expected = json!({"pin-password-target": password, "list-password-frames": password,
+        "pin-card-target": card, "capture-page-shape": card, "pin-identity-target": password,
+        "pin-code-target": password});
+    assert_eq!(status["cdp_handoff_profiles"], expected);
+    let card_only = json!({"pin-card-target": card, "capture-page-shape": card, "pin-identity-target": card,
+        "pin-code-target": card});
+    assert_eq!(start(None, Some(card))["cdp_handoff_profiles"], card_only);
+    assert_eq!(start(None, None)["cdp_handoff_profiles"], json!({}));
 }

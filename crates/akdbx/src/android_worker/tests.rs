@@ -5,6 +5,7 @@ use super::*;
 use crate::testing::private_folder;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 
 const ROLE: &str = "AKDBX_TEST_WORKER_ROLE";
@@ -47,11 +48,14 @@ fn synthetic_program() {
     }
 }
 
-/// Two free ports next to each other, for the emulator's console and its adb.
+/// Two free ports next to each other, for the emulator's console and its adb. They are below the ports that the
+/// system gives to connections of other tests.
 fn free_pair() -> u16 {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
     loop {
-        let port = TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
-        if port < u16::MAX && ensure_free(port).is_ok() && ensure_free(port + 1).is_ok() {
+        let place = std::process::id().wrapping_mul(64).wrapping_add(NEXT.fetch_add(2, Ordering::Relaxed));
+        let port = 12_000 + (place % 20_000) as u16;
+        if ensure_free(port).is_ok() && ensure_free(port + 1).is_ok() {
             return port;
         }
     }
@@ -219,7 +223,12 @@ fn a_running_listener_is_never_adopted() {
     let port = owner.local_addr().unwrap().port();
     assert!(ensure_free(port).is_err());
     drop(owner);
-    ensure_free(port).unwrap();
+    // A program that another test starts at this moment has a copy of the listener until it runs.
+    let until = Instant::now() + Duration::from_secs(5);
+    while ensure_free(port).is_err() {
+        assert!(Instant::now() < until);
+        thread::sleep(Duration::from_millis(5));
+    }
 }
 
 #[test]
@@ -246,8 +255,13 @@ fn the_owner_of_a_listener_is_found_in_the_kernel_tables() {
 
 #[test]
 fn the_notification_port_is_held_alone_and_without_a_listener() {
-    let port = free_port();
-    let held = reserve(port).unwrap();
+    // Another test can take a free port first.
+    let (port, held) = (0..50)
+        .find_map(|_| {
+            let port = free_port();
+            reserve(port).ok().map(|held| (port, held))
+        })
+        .unwrap();
     assert!(!held.is_empty() && held.iter().all(|socket| socket.as_raw_fd() >= 0));
     // The standard listener may reuse addresses, and still cannot take the port.
     assert_eq!(TcpListener::bind(("127.0.0.1", port)).unwrap_err().kind(), io::ErrorKind::AddrInUse);

@@ -5,7 +5,6 @@ import hashlib
 import io
 import json
 import os
-import plistlib
 import re
 import subprocess
 import zipfile
@@ -371,15 +370,6 @@ class Computer:
 
     def ask_put_state(self, file, value):
         self.acl.put_state(file, value)
-
-    def ask_write_plist(self, value):
-        return plistlib.dumps(value).decode()
-
-    def ask_read_plist(self, data):
-        try:
-            return {'value': plistlib.loads(bytes(data))}
-        except Exception:
-            return {}
 
     # ----- one command
 

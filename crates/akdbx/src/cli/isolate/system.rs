@@ -3,6 +3,8 @@
 use super::Fault;
 use crate::cli::process::Runner;
 use crate::json::Value;
+use crate::macos_acl::Entry;
+use crate::plist;
 use crate::users::User;
 use rustix::fs::{AtFlags, Gid, Uid};
 use std::ffi::OsStr;
@@ -14,42 +16,8 @@ use std::time::Duration;
 /// Tag, permissions and user or group number of a POSIX ACL entry.
 pub type PosixEntry = (u16, u16, u32);
 
-/// An entry of an extended ACL of macOS.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Entry {
-    /// [`acl::ALLOW`], [`acl::DENY`] or an unknown kind.
-    pub kind: i32,
-    /// The account that the entry names. `None` for a group or an unknown one.
-    pub uid: Option<u32>,
-    pub permissions: u32,
-    pub flags: u32,
-}
-
-/// The numbers of the extended ACLs of macOS (`sys/acl.h`). A folder's list, add_file, search and add_subdirectory
-/// share the bits of a file's read, write, execute and append.
-pub mod acl {
-    pub const ALLOW: i32 = 1;
-    pub const DENY: i32 = 2;
-    pub const READ: u32 = 1 << 1;
-    pub const WRITE: u32 = 1 << 2;
-    pub const SEARCH: u32 = 1 << 3;
-    pub const APPEND: u32 = 1 << 5;
-    pub const DELETE_CHILD: u32 = 1 << 6;
-    pub const INHERITED: u32 = 1 << 4;
-    pub const FILE_INHERIT: u32 = 1 << 5;
-    pub const ONLY_INHERIT: u32 = 1 << 8;
-    /// Attributes, extended attributes and the ACL itself.
-    pub const LOOK: u32 = 1 << 7 | 1 << 9 | 1 << 11;
-    /// The broker account in the folders above the vault: list and search them.
-    pub const PASS: u32 = READ | SEARCH | LOOK;
-    /// The broker account in the vault's folder: list, make, rename and remove files.
-    pub const FOLDER: u32 = READ | SEARCH | WRITE | APPEND | DELETE_CHILD | LOOK;
-    /// The broker account on the vault: read and write it.
-    pub const FILE: u32 = READ | WRITE | APPEND | LOOK;
-}
-
 fn unavailable<T>(what: &str) -> io::Result<T> {
-    let message = format!("{what} are not available in this build");
+    let message = format!("this system has no {what}");
     Err(io::Error::new(io::ErrorKind::Unsupported, message))
 }
 
@@ -105,40 +73,42 @@ pub trait Rights {
         posix::put(fd, entries)
     }
 
-    fn acl_entries(&self, _fd: BorrowedFd<'_>) -> io::Result<Vec<Entry>> {
-        unavailable("macOS ACLs")
+    /// The entries of the extended ACL of macOS.
+    fn acl_entries(&self, fd: BorrowedFd<'_>) -> io::Result<Vec<Entry>> {
+        extended::entries(fd)
     }
 
     /// Add an explicit entry that allows an account the permissions. Return true when the ACL changed.
-    fn acl_add(&self, _fd: BorrowedFd<'_>, _uid: u32, _permissions: u32, _flags: u32) -> io::Result<bool> {
-        unavailable("macOS ACLs")
+    fn acl_add(&self, fd: BorrowedFd<'_>, uid: u32, permissions: u32, flags: u32) -> io::Result<bool> {
+        extended::add(fd, uid, permissions, flags)
     }
 
-    fn acl_remove(&self, _fd: BorrowedFd<'_>, _uid: u32, _permissions: u32, _flags: u32) -> io::Result<bool> {
-        unavailable("macOS ACLs")
+    fn acl_remove(&self, fd: BorrowedFd<'_>, uid: u32, permissions: u32, flags: u32) -> io::Result<bool> {
+        extended::remove(fd, uid, permissions, flags)
     }
 
     /// The whole extended ACL as text, `None` for a file without one.
-    fn acl_state(&self, _fd: BorrowedFd<'_>) -> io::Result<Option<String>> {
-        unavailable("macOS ACLs")
+    fn acl_state(&self, fd: BorrowedFd<'_>) -> io::Result<Option<String>> {
+        extended::state(fd)
     }
 
-    fn put_acl_state(&self, _fd: BorrowedFd<'_>, _state: Option<&str>) -> io::Result<()> {
-        unavailable("macOS ACLs")
+    fn put_acl_state(&self, fd: BorrowedFd<'_>, state: Option<&str>) -> io::Result<()> {
+        extended::put_state(fd, state)
     }
 
     /// The first number of the version of macOS.
     fn macos_version(&self) -> Option<u32> {
-        None
+        extended::major_version()
     }
 
     /// A property list in Apple's XML form. The error says why a value has no form there.
-    fn write_plist(&self, _value: &Value) -> Result<String, String> {
-        Err("property lists are not available in this build".to_owned())
+    fn write_plist(&self, value: &Value) -> Result<String, String> {
+        let data = plist::dump(value).map_err(str::to_owned)?;
+        String::from_utf8(data).map_err(|error| error.to_string())
     }
 
-    fn read_plist(&self, _data: &[u8]) -> Option<Value> {
-        None
+    fn read_plist(&self, data: &[u8]) -> Option<Value> {
+        plist::parse(data)
     }
 }
 
@@ -146,6 +116,40 @@ pub trait Rights {
 pub struct ThisComputer;
 
 impl Rights for ThisComputer {}
+
+#[cfg(target_os = "macos")]
+mod extended {
+    pub use crate::macos::major_version;
+    pub use crate::macos_acl::{add, entries, put_state, remove, state};
+}
+
+#[cfg(not(target_os = "macos"))]
+mod extended {
+    use super::unavailable;
+    pub use crate::macos_acl::entries;
+    use std::io;
+    use std::os::fd::BorrowedFd;
+
+    pub fn add(_: BorrowedFd<'_>, _: u32, _: u32, _: u32) -> io::Result<bool> {
+        unavailable("macOS ACLs")
+    }
+
+    pub fn remove(_: BorrowedFd<'_>, _: u32, _: u32, _: u32) -> io::Result<bool> {
+        unavailable("macOS ACLs")
+    }
+
+    pub fn state(_: BorrowedFd<'_>) -> io::Result<Option<String>> {
+        unavailable("macOS ACLs")
+    }
+
+    pub fn put_state(_: BorrowedFd<'_>, _: Option<&str>) -> io::Result<()> {
+        unavailable("macOS ACLs")
+    }
+
+    pub fn major_version() -> Option<u32> {
+        None
+    }
+}
 
 #[cfg(target_os = "linux")]
 mod posix {

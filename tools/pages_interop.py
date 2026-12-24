@@ -1,16 +1,19 @@
 """Send the same requests to the private pages of this broker and of the Python release of akdbx, and compare the
 status, the headers and the body of each answer, and the saved vaults.
 
-    PYTHONPATH=PATH_TO_PYTHON_AKDBX/src python tools/pages_interop.py [--seed N] [--rounds N] [--steps N] [--slow]
+    PYTHONPATH=PATH_TO_PYTHON_AKDBX/src:PATH_TO_PYTHON_AKDBX/tests python tools/pages_interop.py [--seed N] [--rounds N] [--steps N]
+        [--slow] [--phones]
 
 Each round takes a random kind of broker: on a Unix socket or over HTTPS, locked or open, with or without a key file,
-a codename, a hardware key and an identity. `--slow` adds the connections that wait for a deadline. Every vault, key
+a codename, a hardware key and an identity. `--slow` adds the connections that wait for a deadline, and `--phones` sends
+mostly the requests of paired phones, over HTTPS. Every vault, key
 and certificate here is synthetic.
 """
 import argparse
 import base64
 import collections
 import concurrent.futures
+import functools
 import hashlib
 import html
 import json
@@ -35,7 +38,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 ROOT = Path(__file__).resolve().parent.parent
 HOST = 'node.example'
 FORM = 'application/x-www-form-urlencoded'
-RANDOM = re.compile(r'(?<![A-Za-z0-9_+-])(?:[0-9a-f]{64}|[A-Za-z0-9_-]{86}|[A-Za-z0-9_-]{43})(?![A-Za-z0-9_+/=-])')
+RANDOM = re.compile(r'(?<![A-Za-z0-9_+-])(?:[0-9a-f]{96}|[0-9a-f]{64}|[A-Za-z0-9_-]{86}|[A-Za-z0-9_-]{43})(?![A-Za-z0-9_+/=-])')
 LABEL = re.compile(r'(?:<#|%3C%23)(\d+)(?:>|%3E)')
 TOTP = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP'
 KEYFILE = b'<?xml version="1.0"?><KeyFile><Meta><Version>1.00</Version></Meta><Key><Data>' + base64.b64encode(
@@ -109,7 +112,7 @@ class Reference:
     """The Python release."""
 
     def __init__(self, setup):
-        from akdbx import hardware_key, processor_list
+        from akdbx import android_attestation, hardware_key, processor_list
         from akdbx.broker import Broker, open_vault_with_password
         from akdbx.broker_identity import IdentityStore
         from akdbx.local_https import start_local_unlock_server
@@ -124,6 +127,9 @@ class Reference:
                                       notification_state_path=folder / 'state/notifications.json',
                                       sms_sources_path=folder / 'state/sms.json')
         broker.fill_approvals.clock = wall
+        # The phones of this round have keys from a synthetic attestation root.
+        broker.mobile.attest = functools.partial(android_attestation.describe, roots={setup['attestation']['root']},
+                                                 apps={name: bytes.fromhex(digest) for name, digest in setup['attestation']['apps']})
         if setup['identity']:
             broker.extension.identity = IdentityStore(Path(setup['identity']), 'identity.json').announce(setup['base'])
         keyfile = Path(setup['keyfile']) if setup['keyfile'] else None
@@ -273,11 +279,15 @@ class Pair:
             lines.append(f'Content-Length: {len(body) if length is None else length}')
         return '\r\n'.join([*lines, '', '']).encode('latin1') + body
 
-    def http(self, method, target, headers=(), body='', *, capture=False, cut=False, about=None, **options):
+    def http(self, method, target, headers=(), body='', *, capture=False, cut=False, about=None, change=None, **options):
+        """The common answer of both. `change` replaces the parts of one side's answer that are different each time."""
         about = about or f'{method} {target} {dict(headers)} {body if isinstance(body, (str, bytes)) else "..."} {options} cut={cut}'
         jobs = [self.pool.submit(exchange, side.setup, self.build(number, method, target, headers, body, **options), capture=capture, cut=cut)
                 for number, side in enumerate(self.sides)]
-        return self.compare([job.result() for job in jobs], about)
+        answers = [job.result() for job in jobs]
+        if change:
+            answers = [change(side, answer) for side, answer in enumerate(answers)]
+        return self.compare(answers, about)
 
     def compare(self, answers, about):
         policies, texts = [], []
@@ -321,10 +331,73 @@ def multipart(fields, boundary='XbX'):
     return parts + f'--{boundary}--\r\n'.encode()
 
 
+class Phone:
+    """A synthetic phone with one key for both brokers, and the website that its passkeys are for."""
+
+    DOMAIN = b'akdbx-android-v1\0'
+
+    def __init__(self, certificate, hardware):
+        self.hardware, self.tls_key = hardware, b''
+        if certificate:
+            made = x509.load_pem_x509_certificate(Path(certificate).read_bytes())
+            self.tls_key = spki(made.public_key())
+        self.known = [{}, {}]
+        self.renew()
+
+    def renew(self):
+        self.private = ec.generate_private_key(ec.SECP256R1())
+        public = spki(self.private.public_key())
+        self.public, self.code = b64u(public), hashlib.sha256(self.DOMAIN + self.tls_key + public).hexdigest()[:32]
+        self.challenge = hashlib.sha256(self.DOMAIN + self.tls_key).digest()
+        # The requests that got a list, with the references of the list, and the passkeys as labels.
+        self.lists, self.passkeys, self.last, self.is_paired = [], [], None, False
+
+    def signed(self, request, private=None):
+        """A signed body for each side."""
+        def body(show):
+            message = show(json.dumps(request) if isinstance(request, dict) else request)
+            signature = (private or self.private).sign(self.DOMAIN + message.encode(), ec.ECDSA(hashes.SHA256()))
+            return json.dumps({'public': self.public, 'message': message, 'signature': b64u(signature)})
+        return body
+
+    def change(self, client, side, answer):
+        """Check a passkey answer as the website does, and take its random values out."""
+        head, _, body = answer.partition(b'\r\n\r\n')
+        try:
+            reply = json.loads(body)
+            credential, response = reply['credential'], reply['credential']['response']
+        except (ValueError, KeyError, TypeError):
+            return answer
+        assert int(re.search(rb'Content-Length: (\d+)', head)[1]) == len(body)
+        decode = lambda text: base64.urlsafe_b64decode(text + '=' * (-len(text) % 4))
+        auth, identity = decode(response['authenticatorData']), credential['id']
+        if 'publicKey' in response:
+            public = serialization.load_der_public_key(decode(response['publicKey']))
+            numbers = public.public_numbers()
+            assert auth[55:87] == decode(identity) and auth[97:129] == numbers.x.to_bytes(32) and auth[132:] == numbers.y.to_bytes(32)
+            made = decode(response['attestationObject'])
+            assert made.endswith(auth)
+            self.known[side][identity] = public
+            response.update(publicKey='<key>', authenticatorData=[auth[:55].hex(), auth[87:97].hex(), auth[129:132].hex()],
+                            attestationObject=made[:-len(auth)].hex())
+        else:
+            data = decode(response['clientDataJSON']) if response['clientDataJSON'] else client
+            digest = client if response['clientDataJSON'] == '' else hashlib.sha256(data).digest()
+            if identity in self.known[side]:
+                self.known[side][identity].verify(decode(response['signature']), auth + digest, ec.ECDSA(hashes.SHA256()))
+            response['signature'] = '<signature>'
+        return re.sub(rb'Content-Length: \d+', b'Content-Length: <length>', head) + b'\r\n\r\n' + json.dumps(reply).encode()
+
+
+def spki(key):
+    return key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+
+
 class Round:
     """Random visits to the pages of one pair of brokers. Most of them make sense, because they use earlier answers."""
 
-    def __init__(self, chance, pair, setup, seeded, seen):
+    def __init__(self, chance, pair, setup, seeded, seen, phone, phones):
+        self.phone, self.phones = phone, phones
         self.chance, self.pair, self.setup, self.seeded, self.seen = chance, pair, setup, seeded, seen
         self.key, self.stranger = Authenticator(chance), Authenticator(chance)
         self.pages, self.used, self.entries, self.setup_tokens, self.requests = [], [], [], [], []
@@ -656,7 +729,10 @@ class Round:
             answer = self.request({'action': 'approver-enroll'})
             if 'private_url' not in answer:
                 return
-            page = self.pair({'do': 'approver', 'token': answer['private_url'].split('token=')[1]})
+            if chance.random() < .3:
+                page = self.pair({'do': 'approver', 'token': answer['private_url'].split('token=')[1]})
+            else:
+                page = self.confirm(answer['private_url'].removeprefix(self.setup['base']))
             found = re.search('data-token="(.*?)"', str(page))
             token = found[1] if found and chance.random() < .95 else 'x'
             key = self.key if chance.random() < .8 else self.stranger
@@ -680,6 +756,215 @@ class Round:
                 client, auth, signature = key.assertion(show(challenge[1] if challenge else 'x'))
                 return urlencode({'token': token if not wrong else 'other', 'credential': b64u(key.credential), 'client': client, 'auth': auth, 'signature': signature})
             self.visit('POST', target, body)
+
+    def confirm(self, target):
+        """Look at the page of a pairing link and send its form."""
+        chance = self.chance
+        if chance.random() < .04:
+            target = chance.choice([target + 'x', target.split('?')[0], target + '&a=b', target.replace('?', '?a=b&'), target + '&token=x'])
+        page = self.visit('GET', target)
+        if chance.random() < .05:
+            self.change_state()
+        extra = [('confirmed', 'yes')] if chance.random() < .95 else chance.choice([[], [('confirmed', 'no')], [('confirmed', 'yes')] * 2])
+        return self.visit('POST', target, *self.encode(self.credentials(page), extra))
+
+    # ----- the phone -----
+
+    def control_phone(self):
+        """Requests of the command line about the phone. A new link goes to its page."""
+        chance, pick, phone = self.chance, self.chance.choice, self.phone
+        from akdbx.mobile import short_code
+        short = short_code(phone.code)
+        device = pick([phone.code] * 4 + [short] * 3 + ['ab' * 16, 'ABCD-EFGH', phone.code.upper(), 'x', None, 5, short.lower()])
+        action = pick(['android-pair'] * 6 + ['android-pairing-status'] * 3 + ['android-unpair'])
+        request = {'action': action, 'device': device}
+        if chance.random() < .06:
+            del request['device']
+        if chance.random() < .3:
+            request['passwords'] = pick([True, True, False, 1, None])
+        if chance.random() < .3:
+            request['register'] = pick([True, True, False, 'yes'])
+        sites = ['https://example.com', 'example.com', 'login.example.com/', 'bank.co.uk', 'EXAMPLE.com']
+        if chance.random() < .25:
+            request['sites'] = pick([chance.sample(sites, pick([1, 2, 3])), chance.sample(sites, 1), [], pick([
+                ['http://example.com'], ['a b'], 'example.com', None, [5], ['example.com?x'], ['https://example.com/login'], ['x.test'] * 33,
+                ['example.com:8443'], ['https://u@example.com'], ['192.0.2.7'], ['bücher.example'], ['']])])
+        if chance.random() < .25:
+            groups = ['Work', '/Home/', 'Work/Deep', 'Ünï "q"', 'Work/']
+            request['groups'] = pick([chance.sample(groups, pick([1, 2, 3])), chance.sample(groups, 1), [], pick([
+                ['Twin'], ['Missing'], ['Recycle Bin'], [''], ['/'], [5], 'Work', ['x' * 257], ['Work', 'Missing']])])
+        answer = self.request(request)
+        about = answer.get('error', f'paired={answer.get("paired")} pending={answer.get("pending")}' if 'paired' in answer else 'ok')
+        self.seen[f'{action}: {about}'] += 1
+        if 'pairing_url' in answer:
+            if chance.random() < .06:
+                self.request({'action': 'android-pair', 'device': phone.code})
+            page = self.confirm(answer['pairing_url'].removeprefix(self.setup['base']))
+            if status(page) == '200 OK' and self.https and chance.random() < .9:
+                self.attest_phone()
+
+    def send_phone(self, body, name, client=None, headers=()):
+        chance, pick = self.chance, self.chance.choice
+        all_headers = [('Host', HOST), ('Content-Type', 'application/json'), *headers]
+        options, target = {}, '/android/v1'
+        if chance.random() < .03:
+            all_headers += pick([[('Origin', self.setup['base'])], [('Transfer-Encoding', 'chunked')], [('Content-Type', 'application/json')], [('Host', 'x')]])
+        elif chance.random() < .02:
+            all_headers[1] = ('Content-Type', pick(['application/json; charset=utf-8', FORM, 'Application/json']))
+        elif chance.random() < .02:
+            options = {'length': pick(['0', '-1', 'x', '99999999', ' 12', '5']), 'cut': True}
+        elif chance.random() < .02:
+            target = pick(['/android/v1?', '/android/v1?token=x', '/android/v1/', '/android/v1#x', '/android'])
+        if not self.https:
+            all_headers.append(('Tailscale-User-Login', 'ann'))
+        answer = self.pair.http(pick(['POST'] * 60 + ['GET', 'PUT', 'HEAD']), target, all_headers, body,
+                                change=functools.partial(self.phone.change, client), **options)
+        _, _, text = answer.partition('\r\n\r\n')
+        try:
+            reply = json.loads(text)
+        except ValueError:
+            reply = {}
+        result = 'choices' if reply.get('choices') else 'no choice' if 'choices' in reply else '+'.join(reply) if reply.get('ok') else reply.get('error', 'refused')
+        self.seen[f'phone {name}: {status(answer)}, {result}'] += 1
+        return reply
+
+    def call_phone(self, request, name, client=None):
+        """Get a challenge and send a signed request. A few of them are damaged."""
+        chance, pick, phone = self.chance, self.chance.choice, self.phone
+        reply = self.send_phone(json.dumps({'public': phone.public}), 'challenge')
+        nonce = reply.get('nonce', 'x' * 43)
+        phone.is_paired = 'nonce' in reply
+        request = {**request, 'nonce': nonce}
+        if chance.random() < .03:
+            request = pick([{**request, 'nonce': pick([None, 5, 'x'])}, {key: value for key, value in request.items() if key != pick(['nonce', 'kind', 'origin'])},
+                            {**request, 'kind': pick(['x', None, 5])}, {**request, 'origin': pick([None, 5, '', 'https://example.com/', 'HTTPS://example.com'])},
+                            {**request, 'selection': pick([5, '', 'x' * 96, None, 'é' * 40])}, {**request, 'extra': pick([1.5, None, [1], {'é': '\n'}, 10 ** 30])}])
+        body = phone.signed(request, None if chance.random() < .98 else ec.generate_private_key(ec.SECP256R1()))
+        if chance.random() < .03:
+            good, damage = body, pick(['message', 'signature', 'public', 'type', 'json', 'extra'])
+
+            def body(show):
+                data = json.loads(good(show))
+                if damage == 'json':
+                    return json.dumps(data)[:-1]
+                if damage == 'type':
+                    data['message'] = json.loads(data['message'])
+                elif damage == 'extra':
+                    data['more'] = 1
+                else:
+                    data[damage] = data[damage][:-4] + 'AAAA'
+                return json.dumps(data)
+        phone.last = body
+        return self.send_phone(body, name, client)
+
+    def attest_phone(self):
+        chance, phone = self.chance, self.phone
+        wrong = chance.random() < .2
+        values, key, challenge = {}, phone.private, phone.challenge
+        if wrong:
+            values = chance.choice([{}, {}, {'user': False, 'timeout': None}, {'level': 0}, {'timeout': 3600}, {'no_auth': True}, {'purposes': (0,)}, {'package': 'org.example.other'}])
+            key = key if values else chance.choice([key, ec.generate_private_key(ec.SECP256R1())])
+            challenge = challenge if values or key is not phone.private else b'other'
+        chain = [b64u(part) for part in phone.hardware.chain(key, challenge, **values)]
+        if wrong and chance.random() < .3:
+            chain = chance.choice([chain[:1], chain[::-1], ['AAAA'] * 17, 'AAAA', [], [chain[0], 5], ['*', *chain], None, ['AAAA', *chain]])
+        self.call_phone({'kind': 'status', 'attestation': chain}, 'attestation')
+
+    def passkey_request(self, kind):
+        """A request for a passkey, with the hash that the website's client data has."""
+        chance, pick, phone = self.chance, self.chance.choice, self.phone
+        text = lambda size: b64u(chance.randbytes(size))
+        rp = pick(['example.com'] * 8 + ['login.example.com', 'bank.co.uk', 'com', 'Example.com', 'other.example', ''])
+        origin = pick(['https://login.example.com', 'https://login.example.com', 'https://example.com', 'https://example.com:8443', 'https://evil.example',
+                       *['android:apk-key-hash:' + 'Aa0_-' * 8 + 'xyz'] * 4])
+        challenge = text(32 if chance.random() < .95 else 8)
+        if kind == 'create':
+            options = {'rp': {'id': rp, 'name': 'Site'}, 'user': {'id': text(16), 'name': pick(['ann', 'ünï', 'ann']), 'displayName': 'Ann'}, 'challenge': challenge,
+                       'pubKeyCredParams': [{'type': 'public-key', 'alg': pick([-7] * 9 + [-8])}]}
+            if chance.random() < .3:
+                options['excludeCredentials'] = [{'type': 'public-key', 'id': pick([text(32), *phone.passkeys])}]
+            if chance.random() < .2:
+                options['authenticatorSelection'] = {'authenticatorAttachment': pick(['platform', 'cross-platform', 'x']), 'residentKey': 'required'}
+        else:
+            options = {'rpId': rp, 'challenge': challenge, 'userVerification': pick(['required', 'preferred'])}
+            if chance.random() < .4:
+                options['allowCredentials'] = [{'type': 'public-key', 'id': item} for item in chance.sample([text(32), *phone.passkeys], 1)]
+        if chance.random() < .04:
+            options.pop(pick(list(options)))
+        elif chance.random() < .04:
+            options[pick(list(options))] = pick([None, 5, 'x', [], {}, [5]])
+        request = {'kind': kind, 'origin': origin, 'options': json.dumps(options)}
+        client = None
+        if (chance.random() < .97) == origin.startswith('https'):
+            client = hashlib.sha256(challenge.encode()).digest()
+            request['hash'] = b64u(client) if chance.random() < .97 else pick(['', 'x', b64u(b'x'), None])
+        if chance.random() < .2:
+            request['app'] = 'org.example.app'
+        return request, client
+
+    def visit_phone(self):
+        chance, pick, phone = self.chance, self.chance.choice, self.phone
+        value = chance.random()
+        if self.https and not phone.is_paired and value < .8:
+            limits = pick([{}, {}, {}, {'groups': ['Work']}, {'groups': ['Home', 'Work/Deep']}, {'sites': ['example.com']}, {'passwords': False}, {'register': False}])
+            answer = self.request({'action': 'android-pair', 'device': phone.code, **limits})
+            if 'pairing_url' in answer:
+                page = self.visit('POST', answer['pairing_url'].removeprefix(self.setup['base']), *self.encode(self.credentials(''), [('confirmed', 'yes')]))
+                if status(page) == '200 OK':
+                    self.attest_phone()
+        elif value < .06 or not self.https:
+            self.control_phone()
+            if not self.https and chance.random() < .3:
+                self.send_phone(json.dumps({'public': phone.public, 'announce': True}), 'announcement')
+        elif value < .10:
+            if chance.random() < .1:
+                phone.renew()
+            announce = pick([True] * 8 + [False, 1, 'yes', None])
+            self.send_phone(json.dumps({'public': phone.public, 'announce': announce}), 'announcement')
+        elif value < .13:
+            body = pick(['', '[]', '5', 'null', '{}', '{"public": 5}', '{"public": "AAAA"}', '\ufeff{}', 'x' * 100_000, '{"public": "%s"' % phone.public,
+                         json.dumps({'public': phone.public + '='}), json.dumps({'public': phone.public, 'x': 1}), json.dumps({'public': 'A' * 122}),
+                         json.dumps({'public': 'A' * 122, 'announce': True}), f'{{"public": "x", "public": "{phone.public}"}}'])
+            self.send_phone(body, 'odd body')
+        elif value < .15 and phone.last:
+            self.send_phone(phone.last, 'repeated request')
+        elif value < .19:
+            self.attest_phone() if chance.random() < .3 else self.call_phone({'kind': 'status'}, 'status')
+        elif value < .195:
+            self.change_state()
+        elif value < .22:
+            self.pair({'do': 'clock', 'seconds': pick([59, 61, 119, 121, 1799])})
+        elif value < .4:
+            request, client = self.passkey_request('create')
+            reply = self.call_phone(request, 'create', client)
+            if 'credential' in reply:
+                phone.passkeys.append(reply['credential']['id'])
+            if chance.random() < .2:
+                self.call_phone(request, 'create again', client)
+        else:
+            if phone.lists and chance.random() < .15:
+                request, client, choices = pick(phone.lists)
+                kind = request['kind']
+            else:
+                kind, client = pick(['get', 'get', 'password', 'password', 'totp']), None
+                if kind == 'get':
+                    request, client = self.passkey_request('get')
+                else:
+                    request = {'kind': kind, 'origin': pick(['https://login.example.com', 'https://example.com', 'https://example.com', 'https://bank.co.uk',
+                                                             'https://example.com:8443', 'https://192.0.2.7', 'https://xn--bcher-kva.example', 'https://evil.example', 'http://example.com',
+                                                             'https://example.com/', 'https://EXAMPLE.com'])}
+                choices = self.call_phone(request, f'{kind} list', client).get('choices')
+                if choices:
+                    phone.lists.append((request, client, choices))
+            for _ in range(pick([0, 1, 1, 1, 2])):
+                if choices:
+                    chosen = pick(choices)['selection']
+                    if chance.random() < .05:
+                        chosen = pick([chosen + 'x', 'f' * 96, chosen.upper()])
+                    changed = {**request, 'selection': chosen}
+                    if chance.random() < .05:
+                        changed['origin'] = 'https://other.example.com'
+                    self.call_phone(changed, f'{kind} delivery', client)
 
     def visit_odd(self):
         """Requests that no page sends."""
@@ -747,6 +1032,10 @@ class Round:
         if blocked and self.chance.random() < .5:
             self.request({'action': 'new-unlock-link', 'user_confirmed': True})
         value = self.chance.random()
+        if self.phones and not (locked and value < .9):
+            return self.visit_phone()
+        if value > .94:
+            return self.visit_phone()
         if value < .06:
             self.change_state()
         elif value < .14:
@@ -765,7 +1054,7 @@ class Round:
             self.visit_sms()
         elif value < .42:
             self.visit_approver()
-        elif value < .6 or not self.pages:
+        elif value < .58 or not self.pages:
             self.open_page()
         else:
             self.visit_page()
@@ -825,6 +1114,7 @@ def main():
     parser.add_argument('--rounds', type=int, default=6)
     parser.add_argument('--steps', type=int, default=60)
     parser.add_argument('--slow', action='store_true', help='add the connections that wait for a deadline')
+    parser.add_argument('--phones', action='store_true', help='send mostly the requests of paired phones')
     options = parser.parse_args()
     cargo = shutil.which('cargo') or str(Path.home() / '.cargo/bin/cargo')
     subprocess.run([cargo, 'build', '-q', '-p', 'akdbx', '--example', 'page_server', '-j', '3'], cwd=ROOT, check=True)
@@ -869,13 +1159,16 @@ def run_round(seed, scratch, tool, options, seen):
     names = broker_name.default_directory()
     if chance.random() < .5:
         broker_name.apply('set', chance.choice(['Büro <b>', 'Home & "Office"']))
-    pem = certificate(scratch) if chance.random() < .5 else None
+    pem = certificate(scratch) if chance.random() < .5 or options.phones else None
     has_identity = chance.random() < .6
     configured = by_key and chance.random() < .4
     common = {'password': password, 'keyfile': str(keyfile) if configured else None, 'open_keyfile': str(keyfile) if by_key else None,
               'open': chance.random() < .6, 'wall': wall, 'base': 'https://' + HOST, 'certificate': pem and pem[0], 'private_key': pem and pem[1],
               'names': str(names), 'hardware': chance.random() < .5, 'submitters': seeded.submitters,
               'identity': str(scratch / 'identity') if has_identity else None}
+    from test_android_attestation import Phone as Hardware
+    hardware = Hardware()
+    common['attestation'] = {'root': next(iter(hardware.roots)), 'apps': [[name, digest.hex()] for name, digest in hardware.apps.items()]}
     if has_identity:
         broker_identity.IdentityStore(scratch / 'identity', 'identity.json').announce(common['base'])
     setups = [{**common, 'folder': str(folder), 'database': str(folder / 'vault.kdbx'), 'port': free_port()} for folder in folders]
@@ -883,7 +1176,7 @@ def run_round(seed, scratch, tool, options, seen):
     sides = Reference(setups[0]), Port(tool, setups[1])
     pair = Pair(sides)
     pair.agree(sides[0].url, sides[1].url, 'the address')
-    round_ = Round(chance, pair, common, seeded, seen)
+    round_ = Round(chance, pair, common, seeded, seen, Phone(common['certificate'], hardware), options.phones)
     round_.unlock = pair.agree(sides[0].url, sides[1].url, 'the address').removeprefix(common['base'])
     for step in range(options.steps):
         try:

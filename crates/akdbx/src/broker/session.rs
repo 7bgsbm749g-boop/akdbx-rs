@@ -179,6 +179,7 @@ impl Broker {
         self.identity_targets.clear();
         self.code_targets.clear();
         self.extension.clear_targets();
+        self.mobile.revoke_all();
         self.passkey_window.clear();
         captured
     }

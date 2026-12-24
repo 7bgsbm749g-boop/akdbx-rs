@@ -2,7 +2,7 @@
 
 use crate::json::{Object, Value, json};
 use crate::macos_acl::require_private_acl;
-use crate::runtime::{RuntimeError, own_uid, trusted_user_directory};
+use crate::runtime::{RuntimeError, about, own_uid, trusted_user_directory};
 use crate::{plist, random};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, linkat, openat, renameat, unlinkat};
 use rustix::io::Errno;
@@ -82,7 +82,7 @@ fn read_in(folder: BorrowedFd<'_>, name: &OsStr) -> Result<Option<Vec<u8>>> {
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let file = match openat(folder, name, flags, Mode::empty()) {
         Err(Errno::NOENT) => return Ok(None),
-        file => file?,
+        file => file.map_err(about(name))?,
     };
     let info = fstat(&file)?;
     if FileType::from_raw_mode(info.st_mode) != FileType::RegularFile

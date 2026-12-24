@@ -4,6 +4,7 @@ mod approvals;
 mod fill_approvals;
 mod import;
 mod listener;
+mod phones;
 mod quick;
 mod results;
 mod saves;
@@ -46,6 +47,8 @@ struct Wire {
     is_cut: bool,
     expired: Arc<AtomicBool>,
     uid: Option<u32>,
+    /// The key of the listener's certificate.
+    tls_key: Option<&'static [u8]>,
 }
 
 impl Wire {
@@ -56,6 +59,7 @@ impl Wire {
             is_cut: false,
             expired: Arc::default(),
             uid: Some(rustix::process::getuid().as_raw()),
+            tls_key: None,
         }
     }
 }
@@ -85,6 +89,10 @@ impl Connection for Wire {
 
     fn peer_uid(&self) -> Option<u32> {
         self.uid
+    }
+
+    fn public_key(&self) -> Option<&[u8]> {
+        self.tls_key
     }
 }
 

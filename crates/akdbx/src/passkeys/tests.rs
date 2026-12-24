@@ -79,15 +79,20 @@ impl Website {
         data == json!({"type": kind, "challenge": b64u(challenge), "origin": self.origin, "crossOrigin": false})
     }
 
-    /// Accept a new credential.
+    /// Accept a new credential that can be backed up, and is.
     pub fn registered(&self, response: &Value, challenge: &[u8]) -> Known {
+        self.registered_with(response, challenge, 0x5d)
+    }
+
+    /// Accept a new credential with these flags.
+    pub fn registered_with(&self, response: &Value, challenge: &[u8], flags: u8) -> Known {
         let part = |name: &str| bytes(&response["response"][name]);
         assert!(self.check_client(&response["response"]["clientDataJSON"], "webauthn.create", challenge));
         let data = part("authenticatorData");
         let (head, rest) = data.split_at(37);
         assert_eq!(head[..32], hash(self.rp_id.as_bytes()));
-        // Present, verified, can be backed up, is backed up, with a credential; the counter stays zero.
-        assert_eq!(head[32..], [0x5d, 0, 0, 0, 0]);
+        // The counter stays zero.
+        assert_eq!(head[32..], [flags, 0, 0, 0, 0]);
         let (aaguid, rest) = rest.split_at(16);
         assert_eq!(Uuid::from_slice(aaguid).unwrap(), AAGUID);
         let (size, rest) = rest.split_at(2);

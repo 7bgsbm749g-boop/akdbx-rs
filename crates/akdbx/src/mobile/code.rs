@@ -28,13 +28,33 @@ pub fn parse(text: &str) -> Option<String> {
     if is_device(&device) {
         return Some(device);
     }
+    if plain.len() != 8 {
+        return None;
+    }
     let code = plain.to_ascii_uppercase();
-    let valid = code.len() == 8 && code.bytes().all(|byte| ALPHABET.contains(&byte));
-    valid.then(|| format!("{}-{}", &code[..4], &code[4..]))
+    Some(format!("{}-{}", &code[..4], &code[4..])).filter(|code| is_short(code))
+}
+
+/// Whether a text is a short code as the phone shows it.
+pub fn is_short(code: &str) -> bool {
+    let valid = |group: &str| group.len() == 4 && group.bytes().all(|byte| ALPHABET.contains(&byte));
+    code.split_once('-').is_some_and(|(first, second)| valid(first) && valid(second))
+}
+
+/// A device hash in groups of four digits, as the phone shows it.
+pub fn in_fours(device: &str) -> String {
+    let mut shown = String::new();
+    for (place, digit) in device.chars().enumerate() {
+        if place > 0 && place % 4 == 0 {
+            shown.push(' ');
+        }
+        shown.push(digit);
+    }
+    shown
 }
 
 /// The lower-case host of an HTTPS origin or of a bare host name.
-fn host(value: &str) -> Option<String> {
+pub fn host(value: &str) -> Option<String> {
     if value.chars().count() > MAX_LIMIT_LENGTH || value.contains(['?', '#']) {
         return None;
     }
@@ -54,10 +74,26 @@ fn distinct(values: Option<Vec<String>>) -> Option<Vec<String>> {
     Some(found)
 }
 
+/// Whether a phone with these hosts may use a site: its host is a named one or a subdomain of one. No host means every
+/// site.
+pub fn covers(hosts: &[String], site: &str) -> bool {
+    if hosts.is_empty() {
+        return true;
+    }
+    let is_below = |site: &str, host: &str| {
+        site.strip_suffix(host).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+    };
+    host(site).is_some_and(|site| hosts.iter().any(|host| is_below(&site, host)))
+}
+
+pub fn too_many() -> String {
+    format!("name at most {MAX_LIMITS} sites and {MAX_LIMITS} groups")
+}
+
 /// The site hosts and group paths that a pairing may use, in the order given; empty means no limit.
 pub fn limits(sites: &[&str], groups: &[&str]) -> Result<(Vec<String>, Vec<String>), String> {
     if sites.len() > MAX_LIMITS || groups.len() > MAX_LIMITS {
-        return Err(format!("name at most {MAX_LIMITS} sites and {MAX_LIMITS} groups"));
+        return Err(too_many());
     }
     let hosts = distinct(sites.iter().map(|site| host(site)).collect())
         .ok_or("name each site as an HTTPS origin or a host name, for example example.com")?;
@@ -90,6 +126,21 @@ mod tests {
         assert_eq!(parse(device), Some(device.to_lowercase()));
         for bad in ["", "ABCD-EFG", "ABCD-EFG0", "ABCD-EFGI", "ABCD-EFG\u{c9}", &device[1..]] {
             assert_eq!(parse(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_host_covers_its_subdomains() {
+        let hosts = ["example.com".to_owned()];
+        for (site, covered) in [
+            ("https://example.com", true),
+            ("https://login.example.com", true),
+            ("https://notexample.com", false),
+            ("https://example.com.evil.test", false),
+            ("http://example.com", false),
+        ] {
+            assert_eq!(covers(&hosts, site), covered, "{site}");
+            assert!(covers(&[], site));
         }
     }
 

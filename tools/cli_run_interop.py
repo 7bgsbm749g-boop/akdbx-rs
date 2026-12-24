@@ -156,6 +156,15 @@ def copy_settings(source, target):
             shutil.copytree(source / name, target / name, symlinks=True)
 
 
+def place_relay(home, exists):
+    """Give the relay an empty private folder below this temporary home, or none."""
+    relay = home / '.local/state/akdbx/relay'
+    shutil.rmtree(relay, ignore_errors=True)
+    if exists:
+        for part in (*reversed(relay.parents[:3]), relay):
+            part.mkdir(mode=0o700, exist_ok=True)
+
+
 def comparable(requests):
     """The requests without the values that differ in each run."""
     result = []
@@ -242,6 +251,8 @@ def main():
             broker.capabilities, broker.answer = capabilities, answer
             # The account comes first: an administrator's file on this computer can name another one.
             line = ['--broker-uid', str(os.getuid()), '--socket', str(path), '--unlock-origin', ORIGIN, *words]
+            # `relay disable --forget` removes this folder, so both programs must start with it, or both without it.
+            place_relay(folder, chance.random() < .7)
             copy_settings(folder, before)
             broker.start()
             expected = run_reference(line, data)

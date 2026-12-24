@@ -13,6 +13,7 @@ use crate::broker_identity::{self, IdentityError, IdentityStore};
 use crate::desktop_lock::watch_locks;
 use crate::extension_route::FillRoute;
 use crate::local_https::{LoopbackHttpsServer, is_loopback_origin};
+use crate::mobile::PhoneRoutes;
 use crate::notifications::{StateError, StatePaths};
 use crate::relay::{
     self, ClientOptions, Endpoint, Held, LockError, Refresh, RefreshOptions, RelayClient, RelayConfig,
@@ -327,7 +328,7 @@ impl Pages {
         socket: &Path,
     ) -> Step<PageServer> {
         let (database, keyfile) = (database.to_owned(), keyfile.map(Path::to_owned));
-        let parts = Parts::default();
+        let parts = Parts { routes: Arc::new(PhoneRoutes::new(broker.clone())), ..Parts::default() };
         let Some(https) = &self.https else {
             let started = start_unlock_server(broker, database, keyfile, socket, &self.base, parts);
             let (server, url) = started.map_err(|error| failed(&error))?;

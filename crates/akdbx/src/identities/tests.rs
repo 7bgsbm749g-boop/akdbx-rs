@@ -22,7 +22,7 @@ fn begin_update(bench: &Bench, fields: Value) -> Value {
 }
 
 fn submit(bench: &Bench, prepared: &Value, fields: &[(&str, &str)], title: Option<&str>) -> Value {
-    let handle = prepared["write_handle"].as_str().unwrap();
+    let handle = prepared["write_handle"].as_str().unwrap_or_else(|| panic!("{prepared}"));
     bench.broker.writes.save_identity(&bench.broker, handle, &values(fields), true, title)
 }
 

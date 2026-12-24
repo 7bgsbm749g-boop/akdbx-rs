@@ -36,6 +36,7 @@ use crate::fill_log::{FillLog, Note};
 use crate::identities::Identities;
 use crate::json::Value;
 use crate::merge::MergeManager;
+use crate::mobile::Mobile;
 use crate::native_fields::NativeFields;
 use crate::notifications::{
     CardSaveNotifications, PairingNotifications, SmsNotifications, UnlockNotifications, WriteNotifications,
@@ -63,6 +64,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -159,6 +161,8 @@ pub struct Broker {
     pub identities: Identities,
     /// Fills, captures and passkeys through the browser extension.
     pub extension: Arc<ExtensionHub>,
+    /// The paired phones.
+    pub mobile: Mobile,
     pub passkeys: PasskeyManager,
     /// The same passkeys, which a person approves in the extension's window.
     pub passkey_window: PasskeyWindow,
@@ -233,6 +237,11 @@ impl Broker {
 
     pub fn try_lock_vault(&self) -> Option<ReentrantMutexGuard<'_, ()>> {
         self.vault_lock.try_lock()
+    }
+
+    /// The vault lock, or `None` when a long operation such as a merge still holds it after this time.
+    pub fn try_lock_vault_for(&self, time: Duration) -> Option<ReentrantMutexGuard<'_, ()>> {
+        self.vault_lock.try_lock_for(time)
     }
 
     /// The present revision of the open vault.
@@ -378,6 +387,7 @@ impl Broker {
     /// A blocked or replaced link ends every pairing page.
     fn revoke_pairings(&self) {
         self.fill_approvals.revoke_pairings();
+        self.mobile.revoke_pages();
         self.extension.revoke_pairings();
     }
 
