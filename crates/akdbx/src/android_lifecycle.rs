@@ -80,6 +80,7 @@ mod lease {
 mod lease {
     use super::*;
     use crate::android_route::process;
+    use crate::protocol::time_limit;
     use std::io::{self, Read};
     use std::os::unix::fs::FileTypeExt;
     use std::os::unix::net::UnixStream;
@@ -171,7 +172,7 @@ mod lease {
     /// A connection that the worker answered; `None` while there is no worker.
     fn try_connect(address: &Path) -> io::Result<Option<UnixStream>> {
         let answered = UnixStream::connect(address).and_then(|mut connection| {
-            connection.set_read_timeout(Some(RECEIVE_TIMEOUT))?;
+            time_limit(connection.set_read_timeout(Some(RECEIVE_TIMEOUT)))?;
             let mut byte = [0];
             let size = connection.read(&mut byte)?;
             Ok((size == 1 && byte == *b"1").then_some(connection))

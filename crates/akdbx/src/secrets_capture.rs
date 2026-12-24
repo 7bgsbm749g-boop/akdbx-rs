@@ -65,6 +65,7 @@ mod client {
     use super::*;
     use crate::failure::refuse;
     use crate::json::{self, Object, Value};
+    use crate::protocol::time_limit;
     use crate::runtime::{own_uid, peer_uid};
     use crate::sink_helper::{self, ERRORS, PROTOCOL, sink_digest};
     use std::fs;
@@ -158,7 +159,7 @@ mod client {
         connection.set_write_timeout(Some(CONNECT_TIMEOUT))?;
         connection.write_all(request(sink, value).as_bytes())?;
         connection.shutdown(Shutdown::Write)?;
-        connection.set_read_timeout(Some(HELPER_TIMEOUT))?;
+        time_limit(connection.set_read_timeout(Some(HELPER_TIMEOUT)))?;
         let mut data = Vec::new();
         let mut chunk = [0; LONGEST_REPLY];
         while data.len() <= LONGEST_REPLY {

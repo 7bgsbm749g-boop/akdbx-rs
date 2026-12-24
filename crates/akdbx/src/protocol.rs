@@ -49,10 +49,20 @@ pub trait Timed {
     }
 }
 
+/// The result of a new time limit for a socket. macOS refuses the limit (EINVAL) when the other end is closed. No
+/// call waits on such a socket, and the bytes that arrived before can still be read, so that is no failure.
+#[cfg(unix)]
+pub fn time_limit(result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Err(error) if cfg!(target_os = "macos") && error.raw_os_error() == Some(libc::EINVAL) => Ok(()),
+        result => result,
+    }
+}
+
 #[cfg(unix)]
 impl Timed for std::os::unix::net::UnixStream {
     fn read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        self.set_read_timeout(timeout)
+        time_limit(self.set_read_timeout(timeout))
     }
 
     /// Linux closes passed descriptors when a plain read takes the bytes. macOS gives them to the process also then,
@@ -228,7 +238,7 @@ mod descriptors {
         let mut read = |size| {
             read_with(size, deadline, |buffer, timeout| {
                 if timeout.is_some() {
-                    stream.set_read_timeout(timeout)?;
+                    Timed::read_timeout(&*stream, timeout)?;
                 }
                 let (size, refused) = receive(stream, buffer, &mut fds)?;
                 if refused || fds.len() > max_fds {
@@ -279,9 +289,27 @@ mod tests {
         let (probe, kept) = UnixStream::pair().unwrap();
         send_message_with_fds(&mut left, &json!({"a": 1}), &[kept.as_fd()]).unwrap();
         assert_eq!(receive_message(&mut right, None).unwrap()["a"], 1);
-        drop(kept);
+        // macOS sets no time limit when the other end is closed.
         probe.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        drop(kept);
         assert_eq!((&probe).read(&mut [0]).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_message_is_read_after_its_sender_closed_the_connection() {
+        let value = json!({"a": 1});
+        let deadline = Some(Instant::now() + Duration::from_secs(5));
+        for takes_descriptors in [false, true] {
+            let (mut left, mut right) = UnixStream::pair().unwrap();
+            send_message(&mut left, &value).unwrap();
+            drop(left);
+            let object = if takes_descriptors {
+                receive_message_with_fds(&mut right, deadline, 1).unwrap().0
+            } else {
+                receive_message(&mut right, deadline).unwrap()
+            };
+            assert_eq!(object["a"], 1);
+        }
     }
 
     #[test]
@@ -300,6 +328,7 @@ mod tests {
         for (sent, accepted) in [(0, true), (1, true), (2, false)] {
             let (mut left, mut right) = UnixStream::pair().unwrap();
             let (probe, kept) = UnixStream::pair().unwrap();
+            probe.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
             if sent == 0 {
                 send_message(&mut left, &value).unwrap();
             } else {
@@ -312,7 +341,6 @@ mod tests {
             );
             drop((result, kept));
             // Every copy is closed: the other end sees the end of the stream.
-            probe.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
             assert_eq!((&probe).read(&mut [0]).unwrap(), 0);
         }
     }

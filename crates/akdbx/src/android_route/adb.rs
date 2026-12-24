@@ -4,6 +4,8 @@ use super::devtools::is_devtools_socket;
 use super::process::{self, Finished};
 use super::{AndroidError, Device, Result, equals, refuse};
 use crate::json::{self, Object, Value};
+#[cfg(unix)]
+use crate::protocol::time_limit;
 use crate::random;
 use sha2::{Digest, Sha256};
 use std::ffi::OsString;
@@ -101,8 +103,8 @@ impl AdbStream {
             }
             #[cfg(unix)]
             AdbStream::Unix(stream) => {
-                stream.set_read_timeout(timeout)?;
-                stream.set_write_timeout(timeout)
+                time_limit(stream.set_read_timeout(timeout))?;
+                time_limit(stream.set_write_timeout(timeout))
             }
         }
     }

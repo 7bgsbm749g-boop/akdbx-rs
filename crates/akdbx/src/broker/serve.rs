@@ -6,7 +6,7 @@ use crate::devtools_handoff::{self, PassedDevTools};
 use crate::extension_route::SocketHost;
 use crate::json::Object;
 use crate::lock_watch;
-use crate::protocol::{ProtocolError, receive_message, receive_message_with_fds, send_message};
+use crate::protocol::{ProtocolError, receive_message, receive_message_with_fds, send_message, time_limit};
 use crate::runtime::{
     RuntimeError, RuntimeFolder, acquire_lifecycle_lock, anchored_socket_path, listener_mode,
     open_runtime_folder, peer_allowed, peer_uid, remove_stale_socket, serves_another_user, socket_identity,
@@ -73,8 +73,8 @@ fn answer(mut connection: UnixStream, broker: &Arc<Broker>) {
         let Some(peer) = peer_uid(&connection).ok().filter(|uid| peer_allowed(*uid)) else { return };
         takes_connection = devtools_handoff::accepts_from(peer);
     }
-    if connection.set_read_timeout(Some(CONNECTION_TIMEOUT)).is_err()
-        || connection.set_write_timeout(Some(CONNECTION_TIMEOUT)).is_err()
+    if time_limit(connection.set_read_timeout(Some(CONNECTION_TIMEOUT))).is_err()
+        || time_limit(connection.set_write_timeout(Some(CONNECTION_TIMEOUT))).is_err()
     {
         return;
     }

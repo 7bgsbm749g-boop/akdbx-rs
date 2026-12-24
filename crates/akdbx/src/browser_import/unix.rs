@@ -6,6 +6,7 @@ use super::{
 };
 use crate::firefox_signing::https::read_response;
 use crate::json::{self, Value, json};
+use crate::protocol::time_limit;
 use crate::runtime::{
     RuntimeError, RuntimeFolder, absolute, anchored_socket_path, open_runtime_folder, own_uid, peer_uid,
     trusted_user_directory,
@@ -165,7 +166,7 @@ fn exchange(mut client: UnixStream, query: &str, body: &str) -> Result<()> {
     client.write_all(head.as_bytes())?;
     client.write_all(body.as_bytes())?;
     // The broker answers after its own work: wait as long as it may work, so that a staged capture is confirmed.
-    client.set_read_timeout(Some(WORK_TIMEOUT + IO_TIMEOUT))?;
+    time_limit(client.set_read_timeout(Some(WORK_TIMEOUT + IO_TIMEOUT)))?;
     let response = read_response(&mut BufReader::new(client), LARGEST_RECEIPT).ok_or_else(invalid)?;
     let answer: Value = serde_json::from_slice(&response.body).map_err(|_| invalid())?;
     if response.status == 200 && answer == receipt() { Ok(()) } else { Err(invalid()) }
