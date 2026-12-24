@@ -243,6 +243,8 @@ def make_vault(path, entries, kdf):
     person.set_custom_property('akdbx.identity', 'v1')
     for key, value in {'given-name': 'Alex', 'address-line1': '1 Example Street', 'email': 'alex@example.test'}.items():
         person.set_custom_property('akdbx.identity.' + key, value, protect=True)
+    # A deletion needs the recycle bin that this makes.
+    vault.trash_entry(vault.add_entry(vault.root_group, 'Old', 'old', 'synthetic'))
     vault.save(str(path))
     path.chmod(0o600)
 
@@ -391,19 +393,12 @@ def measure_broker(options, results, folder):
 
         def asks(**words):
             return lambda broker, index: lambda: broker.ask(**words)
-        def restart(broker):
-            broker.ask(action='lock')  # The number of open save pages has a limit, and a lock closes them.
-            broker.unlock()
-
-        each('open a save page', asks(action='create-entry'), 20)
+        # A broker opens at most 64 save pages in a few minutes.
+        each('open a save page', asks(action='create-entry'), 15)
         each('generate a password for a new login', asks(action='generate-entry', metadata={
-            'title': 'New', 'username': 'x', 'url': 'https://new.example.test', 'group': ''}), 20)
-        for broker in brokers.values():
-            restart(broker)
+            'title': 'New', 'username': 'x', 'url': 'https://new.example.test', 'group': ''}), 15)
         each('show a private page (HTTPS)', lambda broker, index: (
-            lambda url: lambda: broker.open(url))(broker.good(action='create-entry')['private_url']), 20)
-        for broker in brokers.values():
-            restart(broker)
+            lambda url: lambda: broker.open(url))(broker.good(action='create-entry')['private_url']), 15)
 
         saves = options.repeats or 7
         def handled(**words):
@@ -417,7 +412,7 @@ def measure_broker(options, results, folder):
         each('save: add an address', handled(action='add-url', additional_urls_protocol=1,
                                              url=lambda index: f'https://more{index}.example.test'), saves, True)
         each('save: move an entry', handled(action='move-entry', entry_organize_protocol=1,
-                                            to_group=lambda index: f'Group {index % 2}'), saves, True)
+                                            to_group=lambda index: f'Group {1 + index % 2}'), saves, True)
         each('save: new group', lambda broker, index: lambda: broker.ask(
             action='create-group', group_create_protocol=1, parent='', name=f'Fresh {index}'), saves, True)
         each('save: sign-in with another account', lambda broker, index: lambda: broker.ask(
@@ -444,6 +439,7 @@ def measure_broker(options, results, folder):
         each('lock', asks(action='lock'), 1)
         for _, order in turns(saves):
             for side in order:
+                time.sleep(0.3)  # The work after an unlock has ended.
                 if not brokers[side].good(action='ping')['locked']:
                     results.add('lock' + label, side, timed(brokers[side].good, action='lock')[0])
                 results.add('unlock' + label, side, brokers[side].unlock())
@@ -760,8 +756,10 @@ def main():
             del os.environ[name]
     results = Results(options.part)
     with tempfile.TemporaryDirectory(prefix='akdbx-speed-', dir=os.environ.get('XDG_RUNTIME_DIR')) as folder:
-        globals()['measure_' + options.part](options, results, Path(folder))
-    results.save(options.output)
+        try:
+            globals()['measure_' + options.part](options, results, Path(folder))
+        finally:
+            results.save(options.output)
 
 
 if __name__ == '__main__':
