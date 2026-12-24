@@ -4,6 +4,7 @@ mod approvals;
 mod fill_approvals;
 mod import;
 mod listener;
+mod pairing;
 mod quick;
 mod results;
 mod saves;
@@ -12,11 +13,12 @@ mod unlock;
 
 use super::connection::{Connection, ConnectionHandler};
 use super::server::Pages;
-use super::{Parts, Routes, Site, portal};
+use super::{AllRoutes, Parts, Routes, Site, portal};
 use crate::broker::{Broker, OpenVault, Settings};
 use crate::broker_identity::{Identity, IdentityStore};
 use crate::broker_name::CodenameStore;
 use crate::clock::Clock;
+use crate::extension_route::ExtensionRoutes;
 use crate::json::{Value, json};
 use crate::persistence::{OpenError, VaultStore};
 use crate::quick_unlock::b64u;
@@ -199,6 +201,8 @@ struct Setup<'a> {
     /// The broker has a folder for its state.
     has_state: bool,
     parts: Parts,
+    /// Serve the pages of the browser extension too.
+    extension: bool,
     fill: fn(&mut Vault),
 }
 
@@ -212,6 +216,7 @@ impl Default for Setup<'_> {
             is_open: true,
             has_state: true,
             parts: Parts { hardware_key: Box::new(|| false), ..Parts::default() },
+            extension: false,
             fill: |_| {},
         }
     }
@@ -290,7 +295,12 @@ impl Lab {
         .unwrap();
         broker.serve_link(path.clone(), own_keyfile, setup.base.to_owned());
         let names = CodenameStore::new(&folder.join("names"));
-        let parts = Arc::new(Parts { names, ..setup.parts });
+        let mut parts = Parts { names, ..setup.parts };
+        if setup.extension {
+            parts.routes =
+                Arc::new(AllRoutes(vec![Arc::new(ExtensionRoutes::new(broker.clone())), parts.routes]));
+        }
+        let parts = Arc::new(parts);
         let pages = Pages(Site { broker: broker.clone(), local_origin: None, parts });
         let lab = Lab { broker, pages, path, times, folder, _folder: guard };
         if setup.is_open {

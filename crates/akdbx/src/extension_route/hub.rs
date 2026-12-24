@@ -79,6 +79,11 @@ impl ExtensionHub {
         self.refresh(broker);
     }
 
+    /// The identity that signed the origin of the private pages.
+    pub fn identity(&self) -> Option<Arc<Identity>> {
+        self.state.lock().identity.clone()
+    }
+
     // ----- capabilities and state -----
 
     /// The fields of the broker's status.

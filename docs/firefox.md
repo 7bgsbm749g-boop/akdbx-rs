@@ -126,9 +126,10 @@ API key in the GitHub Actions secrets `AMO_JWT_ISSUER` and `AMO_JWT_SECRET`
   `akdbx@akdbx.org` (the first upload created it) and attaches a source
   archive: Mozilla asks for the source of generated code, and content.js is
   filled in from scripts in akdbx's source. The source archive holds the
-  source that built the files (no compiled files, no Android helper binary)
-  and a BUILD.md that explains the generation and rebuilds every submitted
-  file and the uploaded archive byte for byte;
+  add-on's files as they are in this repository, the scripts that fill
+  content.js, the generated config.js, the QR decoder and its license. Its
+  BUILD.md explains the generation, and its rebuild.py makes every submitted
+  file and the uploaded archive again, byte for byte;
 - waits for the signature, downloads the signed XPI and checks that it holds
   exactly the submitted files plus a complete set of Mozilla's signature
   files under `META-INF/` (an unsigned copy is refused).

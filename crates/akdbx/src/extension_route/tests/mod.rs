@@ -378,6 +378,12 @@ impl Lab {
     }
 
     pub(crate) fn attach_as(&self, how: As<'_>, tabs: &[(i64, Vec<Document>)]) -> Browser {
+        Browser::attach(self.hub(), how, tabs)
+    }
+}
+
+impl Browser {
+    pub(crate) fn attach(hub: &ExtensionHub, how: As<'_>, tabs: &[(i64, Vec<Document>)]) -> Browser {
         let model = Model { tabs: tabs.iter().cloned().collect(), ..Model::default() };
         let keys = ExtensionKeys::new();
         let fake = Arc::new(Fake { model: Mutex::new(model), keys, channel: OnceLock::new() });
@@ -386,7 +392,7 @@ impl Lab {
         let channel = Channel::new(link, how.browser, (&public, fake.keys.public), how.version, how.stale);
         let channel = Arc::new(channel);
         fake.channel.set(Arc::downgrade(&channel)).unwrap();
-        let mut state = self.state();
+        let mut state = hub.state.lock();
         state.channels.insert(channel.id.clone(), channel.clone());
         if how.paired {
             state.approved.push(channel.digest);
@@ -394,7 +400,9 @@ impl Lab {
         drop(state);
         Browser { fake, channel }
     }
+}
 
+impl Lab {
     pub(crate) fn ask(&self, request: Value, more: Value) -> Value {
         self.bench.ask(with(request, more))
     }

@@ -4,11 +4,13 @@ use super::connection::{Connection, ConnectionHandler};
 use super::exchange::Exchange;
 #[cfg(unix)]
 use super::listener::UnixPageServer;
+use super::pairing::Approver;
 use super::request::{Buffered, Input, Request};
 use super::response::{JSON, Response};
-use super::{Parts, Site, approvals, fill_approvals, import, quick, save, sms, unlock};
+use super::{Parts, Site, approvals, fill_approvals, import, pairing, quick, save, sms, unlock};
 use crate::broker::Broker;
 use crate::broker::link::UnlockLink;
+use crate::fill_approvals::APPROVER_ROUTE;
 use crate::json;
 use crate::local_https::{LocalPageError, LoopbackHttpsServer, bind_local_page};
 use crate::page_results::{self, Answer, REQUEST_HEADER, RESULT_HEADER, request_id};
@@ -180,6 +182,10 @@ fn page(exchange: &mut Exchange<'_>) -> Option<Response> {
     match path {
         // The unlock page answers a GET for this path, as for each unknown one.
         "/quick-unlock" if exchange.is_post() => quick::answer(exchange),
+        APPROVER_ROUTE => {
+            let broker = exchange.broker;
+            pairing::answer(exchange, &Approver(broker))
+        }
         _ if import::ROUTES.contains(&path) => Some(import::answer(exchange)),
         _ if sms::serves(path) => sms::answer(exchange),
         _ if approvals::kind(path).is_some() => approvals::answer(exchange),

@@ -11,7 +11,7 @@ use crate::broker::serve::serve;
 use crate::broker::{Broker, Settings};
 use crate::broker_identity::{self, IdentityError, IdentityStore};
 use crate::desktop_lock::watch_locks;
-use crate::extension_route::FillRoute;
+use crate::extension_route::{ExtensionRoutes, FillRoute};
 use crate::local_https::{LoopbackHttpsServer, is_loopback_origin};
 use crate::notifications::{StateError, StatePaths};
 use crate::relay::{
@@ -20,7 +20,9 @@ use crate::relay::{
 };
 use crate::runtime::{serves_another_user, set_client_uid};
 use crate::ssh_agent::{self, AgentServer};
-use crate::web::{LocalPage, Parts, UnixPageServer, start_local_unlock_server, start_unlock_server};
+use crate::web::{
+    AllRoutes, LocalPage, Parts, UnixPageServer, start_local_unlock_server, start_unlock_server,
+};
 use crate::{devtools_handoff, memory_guard, paths, runtime, secrets_capture, versions};
 use handoff::Offer;
 use sha2::{Digest, Sha256};
@@ -327,7 +329,8 @@ impl Pages {
         socket: &Path,
     ) -> Step<PageServer> {
         let (database, keyfile) = (database.to_owned(), keyfile.map(Path::to_owned));
-        let parts = Parts::default();
+        let routes = AllRoutes(vec![Arc::new(ExtensionRoutes::new(broker.clone()))]);
+        let parts = Parts { routes: Arc::new(routes), ..Parts::default() };
         let Some(https) = &self.https else {
             let started = start_unlock_server(broker, database, keyfile, socket, &self.base, parts);
             let (server, url) = started.map_err(|error| failed(&error))?;

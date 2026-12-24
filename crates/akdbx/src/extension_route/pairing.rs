@@ -7,12 +7,12 @@ use crate::json::{Object, Value, json};
 use crate::notifications::StateError;
 use crate::notifications::pairing::PairingNotifications;
 use crate::random;
+use crate::web::pairing::LONGEST_TOKEN;
 use sha2::{Digest as _, Sha256};
 
 const CODE_PREFIX: &[u8] = b"akdbx-pairing-code\0";
 /// Without the letters and digits that look alike.
 const CODE_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-const MAX_TOKEN: usize = 128;
 
 /// The code that the popup and the approval page both compute from the hash of the key.
 pub fn pairing_code(digest: &[u8]) -> String {
@@ -56,7 +56,7 @@ impl State {
 }
 
 fn valid_token(token: &str) -> bool {
-    !token.is_empty() && token.chars().count() <= MAX_TOKEN
+    !token.is_empty() && token.chars().count() <= LONGEST_TOKEN
 }
 
 impl ExtensionHub {
