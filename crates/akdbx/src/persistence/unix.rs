@@ -200,6 +200,30 @@ impl StoreState {
     }
 }
 
+/// The lock of the saves and merges of one vault. It ends when this value is dropped.
+///
+/// A program that another thread starts holds a copy of every descriptor until it runs. The end of the lock must not
+/// wait for that copy, so it is an explicit unlock and not only the close of the descriptor.
+#[derive(Debug)]
+pub struct WriteLock(OwnedFd);
+
+impl WriteLock {
+    /// Lock the file without a wait, or give it back when a save or merge holds the lock.
+    fn take(file: OwnedFd) -> Result<Result<WriteLock, OwnedFd>, Errno> {
+        match flock(&file, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => Ok(Ok(WriteLock(file))),
+            Err(Errno::WOULDBLOCK) => Ok(Err(file)),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl Drop for WriteLock {
+    fn drop(&mut self) {
+        let _ = flock(&self.0, FlockOperation::Unlock);
+    }
+}
+
 impl VaultStore {
     pub fn new(database: &Path) -> Result<VaultStore> {
         Ok(VaultStore::exact(database.canonicalize()?))
@@ -496,11 +520,8 @@ impl VaultStore {
         }
         let folder = self.directory(true)?;
         let lock = self.open_write_lock(folder.as_fd(), true)?.expect("created");
-        match flock(&lock, FlockOperation::NonBlockingLockExclusive) {
-            // A running save or merge holds the lock: not ready now, but no failed recovery.
-            Err(Errno::WOULDBLOCK) => return Ok(false),
-            result => result?,
-        }
+        // A running save or merge holds the lock: not ready now, but no failed recovery.
+        let Ok(lock) = WriteLock::take(lock)? else { return Ok(false) };
         if self.check_merge_recovery(folder.as_fd()).is_err() {
             self.require_recovery();
         }
@@ -610,14 +631,10 @@ impl VaultStore {
         Ok(Some(fd))
     }
 
-    /// Take the write lock for a merge, without a wait. The lock ends with the descriptor.
-    pub fn advisory_lock(&self, folder: BorrowedFd<'_>) -> Result<OwnedFd> {
+    /// Take the write lock for a merge, without a wait. The lock ends with the value.
+    pub fn advisory_lock(&self, folder: BorrowedFd<'_>) -> Result<WriteLock> {
         let lock = self.open_write_lock(folder, true)?.expect("created");
-        match flock(&lock, FlockOperation::NonBlockingLockExclusive) {
-            Ok(()) => Ok(lock),
-            Err(Errno::WOULDBLOCK) => refuse("vault write busy; merge not started"),
-            Err(error) => Err(error.into()),
-        }
+        WriteLock::take(lock)?.or_else(|_| refuse("vault write busy; merge not started"))
     }
 
     /// The vault on disk and its folder are the ones that were read.
@@ -692,16 +709,16 @@ impl VaultStore {
         Ok(verified)
     }
 
-    fn wait_for_write_lock(&self, folder: BorrowedFd<'_>) -> Result<OwnedFd> {
-        let lock = self.open_write_lock(folder, true)?.expect("created");
+    fn wait_for_write_lock(&self, folder: BorrowedFd<'_>) -> Result<WriteLock> {
+        let mut file = self.open_write_lock(folder, true)?.expect("created");
         let deadline = Instant::now() + LOCK_WAIT;
         loop {
-            match flock(&lock, FlockOperation::NonBlockingLockExclusive) {
-                Ok(()) => return Ok(lock),
-                Err(Errno::WOULDBLOCK) if Instant::now() < deadline => sleep(Duration::from_millis(20)),
-                Err(Errno::WOULDBLOCK) => return refuse("vault write busy; update not saved"),
-                Err(error) => return Err(error.into()),
+            match WriteLock::take(file)? {
+                Ok(lock) => return Ok(lock),
+                Err(busy) if Instant::now() < deadline => file = busy,
+                Err(_) => return refuse("vault write busy; update not saved"),
             }
+            sleep(Duration::from_millis(20));
         }
     }
 
@@ -759,5 +776,22 @@ impl VaultStore {
         state.verified_encrypted = Some(Arc::new(encrypted));
         state.verified_capsules = Some(retained);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_write_lock_ends_although_a_copy_of_its_descriptor_is_open() {
+        let (_keep, folder) = crate::testing::private_folder();
+        let open =
+            || OwnedFd::from(File::options().create(true).append(true).open(folder.join("lock")).unwrap());
+        let lock = WriteLock::take(open()).unwrap().unwrap();
+        let _copy = lock.0.try_clone().unwrap();
+        assert!(WriteLock::take(open()).unwrap().is_err());
+        drop(lock);
+        assert!(WriteLock::take(open()).unwrap().is_ok());
     }
 }

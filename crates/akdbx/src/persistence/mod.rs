@@ -11,7 +11,7 @@ use std::io;
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
-pub use unix::{FileIdentity, Snapshot, StoreState, VaultStore, read_merge_receipt, write_file};
+pub use unix::{FileIdentity, Snapshot, StoreState, VaultStore, WriteLock, read_merge_receipt, write_file};
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
