@@ -1,6 +1,6 @@
 # AKDBX documentation
 
-![AKDBX — AUTOMATE EVERYTHING](akdbx.svg)
+![AKDBX [RUST EDITION] — AUTOMATE EVERYTHING](akdbx.svg)
 
 `akdbx` is a local KeePass (`.kdbx`) autofill broker for AI agents. The broker
 holds the unlocked vault. Agents search non-secret metadata, choose an opaque,

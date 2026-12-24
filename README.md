@@ -1,4 +1,4 @@
-# ![AKDBX — AUTOMATE EVERYTHING](docs/akdbx.svg)
+# ![AKDBX [RUST EDITION] — AUTOMATE EVERYTHING](docs/akdbx.svg)
 
 A local KeePass (`.kdbx`) autofill broker for AI agents: the agent chooses the login and the field, and never sees
 the secret.
