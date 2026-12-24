@@ -2,9 +2,19 @@
 
 use crate::browser_import::{self, Browser};
 use crate::json::{Object, Value};
+#[cfg(unix)]
+use crate::launch_agent::{self, LaunchAgentError};
 use crate::relay::RelayStore;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+
+#[cfg(unix)]
+fn agent_error(error: LaunchAgentError) -> String {
+    match error {
+        LaunchAgentError::Refused(message) => message.to_owned(),
+        LaunchAgentError::Io(error) => crate::relay::os_error_text(&error),
+    }
+}
 
 /// The files that register the native messaging host of the fill extension for one browser.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -270,6 +280,26 @@ impl Parts for ThisComputer {
     fn capture_manifest_exists(&self, browser: &str) -> bool {
         let name = format!("{}.json", browser_import::HOST_NAME);
         self.manifest_dir(browser).join(name).symlink_metadata().is_ok()
+    }
+
+    #[cfg(unix)]
+    fn agent_configuration(
+        &self,
+        argv: &[String],
+        environment: &[(String, String)],
+    ) -> Result<Vec<u8>, String> {
+        let environment = environment.iter().map(|(name, value)| (name.clone(), Value::from(value.as_str())));
+        launch_agent::configuration(argv, &environment.collect()).map_err(str::to_owned)
+    }
+
+    #[cfg(unix)]
+    fn agent_read(&self, path: &Path) -> Result<Option<Vec<u8>>, String> {
+        launch_agent::read(path).map_err(agent_error)
+    }
+
+    #[cfg(unix)]
+    fn agent_install(&self, path: &Path, data: &[u8], previous: Option<&[u8]>) -> Result<(), String> {
+        launch_agent::install(path, data, previous).map_err(agent_error)
     }
 }
 

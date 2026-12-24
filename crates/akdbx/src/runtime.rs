@@ -203,6 +203,26 @@ mod unix {
     pub(crate) const FOLDER_FLAGS: OFlags =
         OFlags::RDONLY.union(OFlags::DIRECTORY).union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC);
 
+    /// The error of a system call with the name that it was about.
+    #[derive(Debug)]
+    struct Named(io::Error, String);
+
+    impl fmt::Display for Named {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "{}: {}", crate::relay::os_error_text(&self.0), crate::args::repr(&self.1))
+        }
+    }
+
+    impl std::error::Error for Named {}
+
+    /// Add the name of a file or folder to the text of an error.
+    pub(crate) fn about(name: &std::ffi::OsStr) -> impl Fn(Errno) -> io::Error {
+        move |error| {
+            let error = io::Error::from(error);
+            io::Error::new(error.kind(), Named(error, name.to_string_lossy().into_owned()))
+        }
+    }
+
     /// Open a folder of this user below trusted folders, without following a symbolic link.
     pub fn trusted_user_directory(path: &Path, create_leaf: bool) -> Result<OwnedFd, RuntimeError> {
         let path = absolute(path)?;
@@ -211,9 +231,9 @@ mod unix {
         for part in path.iter().skip(1) {
             current.push(part);
             if create_leaf && current == path {
-                make_folder(fd.as_fd(), part)?;
+                make_folder(fd.as_fd(), part).map_err(about(part))?;
             }
-            fd = openat(&fd, part, FOLDER_FLAGS, Mode::empty())?;
+            fd = openat(&fd, part, FOLDER_FLAGS, Mode::empty()).map_err(about(part))?;
             check_ancestor(fd.as_fd(), &current, own_uid(), &[])?;
         }
         if fstat(&fd)?.st_uid != own_uid() {

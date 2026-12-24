@@ -11,6 +11,7 @@ use akdbx::cli::process::{Finished, Limits, RunError};
 use akdbx::cli::setup::host::{Capture, HostFiles, HostState, Parts, SavedRelay, ThisComputer};
 use akdbx::cli::setup::{self, Broker, Output, Platform, Status};
 use akdbx::json::{Value, json};
+use akdbx::macos_acl::Entry;
 use akdbx::users::User;
 use rustix::fs::fstat;
 use std::ffi::{OsStr, OsString};
@@ -88,8 +89,8 @@ impl Rights for Scripted {
         Ok(())
     }
 
-    fn acl_entries(&self, fd: BorrowedFd<'_>) -> io::Result<Vec<isolate::system::Entry>> {
-        let entry = |value: &Value| isolate::system::Entry {
+    fn acl_entries(&self, fd: BorrowedFd<'_>) -> io::Result<Vec<Entry>> {
+        let entry = |value: &Value| Entry {
             kind: value[0].as_i64().and_then(|kind| kind.try_into().ok()).expect("a kind"),
             uid: number(&value[1]),
             permissions: number(&value[2]).expect("permissions"),
@@ -117,15 +118,6 @@ impl Rights for Scripted {
 
     fn macos_version(&self) -> Option<u32> {
         Some(15)
-    }
-
-    fn write_plist(&self, value: &Value) -> Result<String, String> {
-        Ok(text(&ask("write_plist", json!([value]))))
-    }
-
-    fn read_plist(&self, data: &[u8]) -> Option<Value> {
-        let answer = ask("read_plist", json!([data]));
-        answer.get("value").cloned()
     }
 }
 
@@ -224,15 +216,15 @@ impl Parts for ScriptedParts {
     }
 
     fn agent_configuration(&self, argv: &[String], values: &[(String, String)]) -> Result<Vec<u8>, String> {
-        result(ask("agent_configuration", json!([argv, values]))).map(|data| bytes(&data))
+        self.0.agent_configuration(argv, values)
     }
 
     fn agent_read(&self, path: &Path) -> Result<Option<Vec<u8>>, String> {
-        optional(ask("agent_read", json!([path])))
+        self.0.agent_read(path)
     }
 
     fn agent_install(&self, path: &Path, data: &[u8], previous: Option<&[u8]>) -> Result<(), String> {
-        result(ask("agent_install", json!([path, data, previous]))).map(drop)
+        self.0.agent_install(path, data, previous)
     }
 
     fn windows_vault(&self, vault: &Path, keyfile: Option<&Path>) -> Result<Option<String>, String> {

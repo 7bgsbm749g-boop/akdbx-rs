@@ -642,6 +642,8 @@ def dump(path):
     # The keys that a broker made are random. Every key must open, and its attachments must be the same.
     text = re.sub(r'-----BEGIN OPENSSH PRIVATE KEY-----.*?-----END OPENSSH PRIVATE KEY-----', '<private key>', text, flags=re.S)
     text = re.sub(PUBLIC_KEY, '<public key>', text)
+    text = re.sub(r'-----BEGIN PRIVATE KEY-----.*?-----END PRIVATE KEY-----', '<passkey>', text, flags=re.S)
+    text = re.sub(r'(KPEX_PASSKEY_CREDENTIAL_ID</Key><Value[^>]*>)[A-Za-z0-9_-]{43}(?=</)', r'\1<credential>', text)
     pool = versions.binary_pool(vault)
     for entry in vault.entries:
         if ssh_keys.is_ssh_key(entry):
