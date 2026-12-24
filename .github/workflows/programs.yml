@@ -83,7 +83,14 @@ jobs:
         run: |
           python tools/third_party_notices.py "$TARGET" > notices.txt
           python tools/build_wheel.py "target/$TARGET/release" "$PLATFORM" wheel --notices notices.txt
-      - uses: actions/upload-artifact@v4
+      # A test wheel goes to the next jobs through the cache: it needs no place in the storage for artifacts.
+      - if: inputs.quick
+        uses: actions/cache/save@v4
+        with:
+          path: wheel
+          key: ${{ inputs.artifact }}-${{ matrix.platform }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - if: ${{ !inputs.quick }}
+        uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.artifact }}-${{ matrix.platform }}
           path: wheel/
