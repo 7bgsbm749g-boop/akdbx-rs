@@ -23,6 +23,7 @@ pub const COMMAND: &str = "android-worker";
 
 const START_BUDGET: Duration = Duration::from_secs(180);
 const STOP_BUDGET: Duration = Duration::from_secs(30);
+const END_BUDGET: Duration = Duration::from_secs(1);
 const ADB_TIMEOUT: Duration = Duration::from_secs(2);
 const SHELL_TIMEOUT: Duration = Duration::from_secs(8);
 const SERVER_CHECK: Duration = Duration::from_millis(100);
@@ -98,6 +99,10 @@ impl Guarded {
 
     fn runs(&mut self) -> bool {
         matches!(self.0.try_wait(), Ok(None))
+    }
+
+    fn ends_within(&mut self, time: Duration) -> bool {
+        matches!(process::wait_until(&mut self.0, Instant::now() + time), Ok(Some(_)))
     }
 }
 
@@ -264,8 +269,8 @@ impl Device<'_> {
             return Ok(false);
         }
         match owns_listener(self.guest.0.id(), self.port) {
-            // The kernel hides the descriptors of a process that ends.
-            Err(_) if !self.guest.runs() => Ok(false),
+            // The kernel hides the descriptors of a process that ends, a moment before the process counts as ended.
+            Err(_) if self.guest.ends_within(END_BUDGET) => Ok(false),
             result => result,
         }
     }
