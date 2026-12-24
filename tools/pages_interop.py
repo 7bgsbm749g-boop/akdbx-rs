@@ -5,8 +5,8 @@ status, the headers and the body of each answer, and the saved vaults.
         [--slow] [--phones]
 
 Each round takes a random kind of broker: on a Unix socket or over HTTPS, locked or open, with or without a key file,
-a codename, a hardware key and an identity. `--slow` adds the connections that wait for a deadline, and `--phones` sends
-mostly the requests of paired phones, over HTTPS. Every vault, key
+a codename, a hardware key and an identity. Extensions attach to it and pair. `--slow` adds the connections that wait
+for a deadline, and `--phones` sends mostly the requests of paired phones, over HTTPS. Every vault, key
 and certificate here is synthetic.
 """
 import argparse
@@ -27,6 +27,8 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote, urlencode
@@ -132,6 +134,7 @@ class Reference:
                                                  apps={name: bytes.fromhex(digest) for name, digest in setup['attestation']['apps']})
         if setup['identity']:
             broker.extension.identity = IdentityStore(Path(setup['identity']), 'identity.json').announce(setup['base'])
+        self.extensions = []
         keyfile = Path(setup['keyfile']) if setup['keyfile'] else None
         if setup['certificate']:
             self.server, self.url = start_local_unlock_server(
@@ -143,6 +146,7 @@ class Reference:
 
     def __call__(self, call):
         from akdbx.persistence import SaveError
+        from akdbx.protocol import receive_message
         from akdbx.writes import WriteError
         broker, do = self.broker, call['do']
         if do == 'request':
@@ -162,9 +166,12 @@ class Reference:
                 return {'ok': False, 'error': str(exc)}
             except Exception:
                 return {'ok': False, 'error': 'other'}
-        if do == 'approver':
-            page = broker.fill_approvals.approve(call['token'])
-            return 'gone' if page is False else page if isinstance(page, str) else {'title': page.title, 'body': page.body}
+        if do == 'attach':
+            own, host = socket.socketpair()
+            self.extensions.append(own)
+            threading.Thread(target=broker.extension.attach, args=(host, call['request']), daemon=True).start()
+            state = receive_message(own, deadline=time.monotonic() + 20)
+            return {key: state.get(key) for key in ('paired', 'pairing')}
         if do == 'forms':
             return [read_form(form) for form in call['forms']]
         if do == 'unlock':
@@ -403,6 +410,7 @@ class Round:
         self.chance, self.pair, self.setup, self.seeded, self.seen = chance, pair, setup, seeded, seen
         self.key, self.stranger = Authenticator(chance), Authenticator(chance)
         self.pages, self.used, self.entries, self.setup_tokens, self.requests = [], [], [], [], []
+        self.extensions = []
         self.unlock = '/?token=x'
         self.https = bool(setup['certificate'])
         self.sms_token = None
@@ -725,16 +733,48 @@ class Round:
             if 'private_url' in answer:
                 self.visit('GET', target.replace('setup', 'setup/wait') + '&after=0&test=code')
 
+    def visit_pairing(self, target):
+        """Look at a page that asks for the vault credentials, and send its form until one is accepted."""
+        chance, pick = self.chance, self.chance.choice
+        if chance.random() < .05:
+            target = pick([target + 'x', target.split('?')[0], target + '&token=x', target.replace('?', '?a=b&')])
+        page = self.visit('GET', target)
+        for _ in range(pick([0, 1, 2, 2])):
+            if 'data-unlock-form' not in page:
+                break
+            if chance.random() < .04:
+                self.pair({'do': pick(['lock', 'unlock'])} if chance.random() < .7 else {'do': 'clock', 'seconds': 601})
+            confirmed = [('confirmed', 'yes')] if chance.random() < .97 else pick([[], [('confirmed', 'no')], [('confirmed', 'yes')] * 2])
+            fields = self.credentials(page)
+            page = self.visit('POST', target, *self.encode(fields, confirmed))
+            if callable(fields):
+                self.seen[f'a pairing page by a security key: {status(page)}'] += 1
+        return page
+
+    def visit_extension(self):
+        """Pair the key of a browser extension. A key can attach again."""
+        chance, pick = self.chance, self.chance.choice
+        if self.extensions and (chance.random() < .5 or len(self.extensions) > 6):
+            info = pick(self.extensions)
+        else:
+            point = ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(
+                serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+            info = self.pair({'do': 'attach', 'request': {
+                'action': 'extension-attach', 'extension_protocol': 1, 'extension_id': 'jjoamaejjkldcjcpgncoomoaagdfimhg',
+                'browser': pick(['chrome', 'firefox', 'helium']), 'public_key': b64u(point)}})
+            self.seen[f'attached: {"with" if (info["pairing"] or {}).get("url") else "without"} a page'] += 1
+            self.extensions.append(info)
+        shown = (self.request({'action': 'ping'}).get('extension_pairing') or [{}])[-1] if chance.random() < .5 else info['pairing'] or {}
+        target = shown.get('url', self.setup['base'] + '/extension/pair?token=x')
+        self.visit_pairing(target.removeprefix(self.setup['base']))
+
     def visit_approver(self):
         chance, pick = self.chance, self.chance.choice
         if chance.random() < .4:
-            answer = self.request({'action': 'approver-enroll'})
+            answer = self.request({'action': pick(['approver-enroll'] * 4 + ['approver-remove'])})
             if 'private_url' not in answer:
                 return
-            if chance.random() < .3:
-                page = self.pair({'do': 'approver', 'token': answer['private_url'].split('token=')[1]})
-            else:
-                page = self.confirm(answer['private_url'].removeprefix(self.setup['base']))
+            page = self.visit_pairing(answer['private_url'].removeprefix(self.setup['base']))
             found = re.search('data-token="(.*?)"', str(page))
             token = found[1] if found and chance.random() < .95 else 'x'
             key = self.key if chance.random() < .8 else self.stranger
@@ -1056,7 +1096,9 @@ class Round:
             self.visit_sms()
         elif value < .42:
             self.visit_approver()
-        elif value < .58 or not self.pages:
+        elif value < .5:
+            self.visit_extension()
+        elif value < .63 or not self.pages:
             self.open_page()
         else:
             self.visit_page()

@@ -3,9 +3,13 @@
 //! Services, browsers and akdbx itself start them with a fixed first word. They are no commands for users: no
 //! parser shows them, and they read their arguments themselves.
 
-use crate::{firefox_signing, site_access_server};
+use crate::{extension_host, firefox_signing, site_access_server};
 use std::ffi::OsString;
 
+/// The native host of the private import. The program `akdbx-browser-import` starts it.
+const BROWSER_IMPORT: &str = "browser-import-program";
+/// The step of a release that has Mozilla sign the add-on.
+const SIGNING: &str = "firefox-signing-program";
 /// The child that makes one request to the add-on service.
 pub const SIGNING_REQUEST: &str = "firefox-signing-request";
 /// The server of the shared site-access database.
@@ -32,6 +36,9 @@ pub fn run(words: &[OsString]) -> Option<i32> {
         #[cfg(target_os = "macos")]
         crate::macos_lock_helper::COMMAND => |_| crate::macos_lock_helper::run(),
         SITE_ACCESS_SERVER => site_access_server::main,
+        extension_host::launcher::PROGRAM => super::extension::host_main,
+        BROWSER_IMPORT => super::extension::import_main,
+        SIGNING => firefox_signing::release_main,
         SIGNING_REQUEST => |_| firefox_signing::child_main(),
         #[cfg(unix)]
         SECRET_SINK_HELPER => |_| crate::sink_helper::main(),

@@ -28,6 +28,7 @@ mod delivery;
 pub mod facts;
 mod frames;
 mod hub;
+mod pages;
 mod pairing;
 mod pins;
 mod popup;
@@ -38,10 +39,13 @@ pub mod seal;
 pub(crate) mod tests;
 pub mod versions;
 
+#[cfg(windows)]
+pub use channel::PipeHost;
 #[cfg(unix)]
 pub use channel::SocketHost;
 pub use channel::{Channel, HostConnection};
 pub use hub::{Digest, ExtensionHub};
+pub use pages::ExtensionRoutes;
 pub use pairing::pairing_code;
 pub use pins::{ExtensionPin, PinKind};
 pub(crate) use pins::{Needs, PinCall};

@@ -4,7 +4,7 @@
 Each part takes random steps. After each step the output, the error text, the status and the files must be equal.
 Everything is local: the site-access service is a server on a loopback port, and `adb`, `gh`, `systemctl` and the SDK
 tools are scripts in a temporary folder that is the only entry of PATH. PYTHONPATH names the other implementation.
-    python tools/cli_local_interop.py site-access|android|ssh|processor [--count N] [--seed N]
+    python tools/cli_local_interop.py extension|site-access|android|ssh|processor [--count N] [--seed N]
 """
 import argparse
 import base64
@@ -26,7 +26,7 @@ from pathlib import Path
 
 import cli_run_interop as interop
 import site_access_interop as records
-from akdbx import processor_list, processor_records, site_access, site_access_server
+from akdbx import extension_host, extension_route, processor_list, processor_records, site_access, site_access_server
 from akdbx.ssh_keys import generate, public_line
 
 SHELL_TOOLS = ('sh', 'cat', 'mkdir', 'touch', 'git', 'ssh-keygen', 'true', 'false', 'env', 'grep', 'sort', 'head')
@@ -500,7 +500,139 @@ def check_processor(check, chance, folder, count):
                     refusal='"pull request not opened"' if changes else None)
 
 
-PARTS = {'site-access': check_site_access, 'android': check_android, 'ssh': check_ssh, 'processor': check_processor}
+# ----- extension -----
+
+def plain_extension(text):
+    """The text without the program of a launcher and its folder. JSON inside of JSON has more escapes."""
+    text = re.sub(r"exec (?:(?!--browser).)*--browser ", 'exec HOST --browser ', text)
+    return re.sub(r'(akdbx_source[\\]*": [\\]*")[^"\\]*', r'\1SOURCE', text)
+
+
+def moved_launcher(side, name):
+    """Make a launcher name a program that is in another folder. An update of akdbx leaves such a launcher."""
+    path = side.home / name
+    text = path.read_text(errors='ignore')
+    program = extension_host.package_root() if side.name == 'one' else str(interop.ROOT / 'target/debug/akdbx')
+    path.write_text(text.replace(program, '/gone/akdbx'))
+
+
+def check_extension(check, chance, folder, count):
+    """Builds and archives of the extension, and the launchers and manifests of the native host in every state."""
+    extension_host.check_python = lambda *arguments: None  # The other program has no interpreter to check.
+    script(folder / 'programs/gdbus', '#!/bin/sh\ncat "$HOME/portal" 2>/dev/null\n')
+    browsers = list(extension_route.BROWSERS)
+    data, config, outputs = '.local/share/akdbx/extension-host', '.config', 'out'
+    manifests = {'firefox': '.mozilla/native-messaging-hosts', **{
+        name: f'{config}/{part}/NativeMessagingHosts' for name, part in extension_host.LINUX_DIRS.items() if name != 'firefox'}}
+    own = extension_route.HOST_NAME + '.json'
+    clean = plain_extension
+    for side in check.sides:
+        (side.home / outputs).mkdir()
+    origins = ['https://node.example:9443', 'https://node.example', 'https://Node.Example:443/', 'https://node.example:0443', 'https://[::1]:9443',
+               'https://node.example//', 'https://node.example/x', 'http://node.example', 'https://user@node.example', 'https://node.example?x', '',
+               'https://b\u00fccher.example', 'https://node.example:99999', 'https://127.0.0.1:9443', 'https://node.example:', 'node.example',
+               'https://node.example.', 'https://node_x.example', 'https://node.example:80', 'https://xn--bcher-kva.example', 'https://a b.example']
+    for _ in range(count):
+        browser, value = chance.choice(browsers), chance.random()
+        launcher = f'{data}/{browser}.sh'
+        folders = [f'{manifests[browser]}/{own}', f'profile/{own}']
+        manifest = chance.choice(folders)
+        if value < .3:
+            # What another program, an update or the user did to the files.
+            kind = chance.choice(['text', 'remove', 'moved', 'link', 'folder', 'other', 'swap', 'broken', 'large', 'portal', 'variable', 'program'])
+            name = chance.choice([launcher, manifest])
+            home_variable = chance.choice(['CHROME_CONFIG_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME'])
+            place, foreign = chance.choice(['HOME/elsewhere', 'HOME/' + config, '']), chance.choice([b'#!/bin/sh\n', b'{}', b'[]', b'\xff', b''])
+            shift = chance.random()
+            for side in check.sides:
+                path = side.home / name
+                if kind == 'variable':
+                    side.variables = {} if shift < .5 else {home_variable: place.replace('HOME', str(side.home))}
+                    continue
+                if kind == 'portal':
+                    text = '' if shift < .4 else '<interface name="org.freedesktop.NativeMessagingProxy">' if shift < .7 else \
+                        '<interface name="org.freedesktop.portal.WebExtensions">'
+                    (side.home / 'portal').write_text(text)
+                    continue
+                if kind == 'program':
+                    continue
+                there = path.is_file() and not path.is_symlink()
+                if kind == 'moved':
+                    if there and name == launcher:
+                        moved_launcher(side, name)
+                    continue
+                if kind in ('swap', 'broken', 'large'):
+                    if there and not (kind == 'large' and name == manifest):
+                        text = path.read_text(errors='ignore')
+                        text = {'swap': text.replace(f'--browser {browser}', '--browser other').replace('stdio', 'x'),
+                                'broken': text[:-1] if shift < .5 else text + ' ', 'large': text + ' ' * 70_000}[kind]
+                        path.write_text(text)
+                    continue
+                if path.is_symlink() or path.is_file():
+                    path.unlink()
+                elif path.is_dir():
+                    path.rmdir()
+                if kind != 'remove':
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                if kind in ('text', 'other'):
+                    path.write_bytes(foreign)
+                elif kind == 'link':
+                    path.symlink_to(side.home / 'target')
+                elif kind == 'folder':
+                    path.mkdir()
+            if kind == 'program':
+                # Firefox as each kind of package, or none.
+                firefox = folder / 'programs/firefox'
+                firefox.unlink(missing_ok=True)
+                if shift < .4:
+                    script(firefox, chance.choice(['#!/bin/sh\n', '#!/bin/sh\nexec /snap/bin/firefox "$@"\n']))
+            continue
+        files = [data, *{*map(os.path.dirname, folders)}, 'elsewhere']
+        if value < .5:
+            words = ['extension', 'install', '--browser', browser]
+            if chance.random() < .4:
+                words += ['--manifest-dir', 'HOME/profile']
+            if chance.random() < .15 or browser == 'firefox' and chance.random() < .5:
+                words += ['--firefox-package', chance.choice(['native', 'snap', 'flatpak'])]
+            if chance.random() < .4:
+                words = ['--socket', chance.choice(['HOME/run/broker.sock', "HOME/it's/a b.sock", 'HOME/$x`y"z']), *words]
+            if chance.random() < .1:
+                words = [*words, chance.choice(['--browser', '--other', '--firefox-package']), 'safari']
+            check.step(words, files=files, clean=clean)
+        elif value < .6:
+            words = ['extension', 'uninstall', '--browser', browser] + (['--manifest-dir', 'HOME/profile'] if chance.random() < .4 else [])
+            check.step(words, files=files, clean=clean)
+        elif value < .7:
+            words = ['extension', 'refresh']
+            if chance.random() < .3:
+                words = ['--socket', 'HOME/run/new broker.sock', *words]
+            check.step(words, files=files, clean=clean)
+        elif value < .78:
+            check.step(['extension', 'info'], clean=clean)
+        else:
+            action, kind = chance.choice(['build', 'pack']), chance.random()
+            name = f'{outputs}/{chance.choice("abc")}' + chance.choice(['', '.zip', '/deep/x', '/' + action])
+            foreign = chance.choice([b'{}', b'', json.dumps({'key': extension_host.EXTENSION_KEY}).encode(), b'[1]', b'\xff'])
+            for side in check.sides:
+                path = side.home / name
+                if kind < .15 and path.is_dir() and (path / 'manifest.json').exists():
+                    (path / 'manifest.json').write_bytes(foreign)
+                    (path / 'options.html').write_text('old')
+                elif kind < .3 and path.is_file():
+                    path.write_bytes(path.read_bytes()[:-1])
+                elif kind < .35 and not path.exists() and path.parent.is_dir():
+                    path.mkdir()
+            words = ['extension', action, '--output', f'HOME/{name}'] + (['--browser', browser] if chance.random() < .8 else [])
+            if chance.random() < .7:
+                words = ['--unlock-origin', chance.choice(origins), *words]
+            check.step(words, files=[outputs], clean=clean)
+            if chance.random() < .2:
+                for side in check.sides:
+                    shutil.rmtree(side.home / outputs)
+                    (side.home / outputs).mkdir()
+
+
+PARTS = {'extension': check_extension, 'site-access': check_site_access, 'android': check_android, 'ssh': check_ssh, 'processor': check_processor}
 
 
 def main():

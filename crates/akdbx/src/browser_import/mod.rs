@@ -207,7 +207,7 @@ fn check_private_url(url: &str, expected_origin: &str) -> Result<UrlParts> {
 }
 
 /// Erase every text in a message.
-fn erase(value: &mut Value) {
+pub(crate) fn erase(value: &mut Value) {
     match value {
         Value::String(text) => text.zeroize(),
         Value::Array(items) => items.iter_mut().for_each(erase),
@@ -284,6 +284,12 @@ pub fn host_main(browser: Browser, caller: &str, trusted: Option<&Trusted>) -> i
     let config = load_config(&config_path(browser)).ok();
     let send = |message: &Value, config: &Config| capture(message, config, trusted);
     native_session(&mut io::stdin().lock(), &mut io::stdout().lock(), config.as_ref(), caller, &send)
+}
+
+/// Answer a browser when no broker can be trusted: nothing is read, and the capture is not confirmed.
+pub fn refuse_main() -> io::Result<()> {
+    let nothing = |_: &Value, _: &Config| Err(invalid());
+    native_session(&mut io::empty(), &mut io::stdout().lock(), None, "", &nothing)
 }
 
 /// The exit status and the line for the user after a command to build or to install.

@@ -57,6 +57,14 @@ pub fn os_error_text(error: &io::Error) -> String {
     }
 }
 
+/// The text of a system error with the path that it is about.
+pub fn path_error(error: &io::Error, path: &Path) -> String {
+    match error.raw_os_error() {
+        Some(_) => format!("{}: {}", os_error_text(error), crate::args::repr(&path.to_string_lossy())),
+        None => error.to_string(),
+    }
+}
+
 /// The stable class name of a system error. Logs and status answers show this name and never the details.
 pub fn os_error_name(error: &io::Error) -> &'static str {
     use io::ErrorKind::*;

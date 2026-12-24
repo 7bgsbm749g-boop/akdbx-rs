@@ -87,6 +87,53 @@ mod unix {
 #[cfg(unix)]
 pub use unix::SocketHost;
 
+#[cfg(windows)]
+mod windows {
+    use super::*;
+    use crate::protocol::{receive_message, send_message};
+    use crate::windows::pipe::{PipeConnection, wait_readable};
+
+    /// A Windows pipe that a reader and a sender use at the same time. The pipe closes with its last user.
+    pub struct PipeHost(Mutex<Option<Arc<PipeConnection>>>);
+
+    impl PipeHost {
+        pub fn new(connection: PipeConnection) -> Self {
+            PipeHost(Mutex::new(Some(Arc::new(connection))))
+        }
+
+        fn pipe(&self) -> std::result::Result<Arc<PipeConnection>, ProtocolError> {
+            self.0.lock().clone().ok_or(ProtocolError::Refused("connection closed"))
+        }
+    }
+
+    impl HostConnection for PipeHost {
+        fn send(&self, message: &Value, timeout: Duration) -> std::result::Result<(), ProtocolError> {
+            let pipe = self.pipe()?;
+            pipe.set_timeout(Some(timeout));
+            send_message(&mut &*pipe, message)
+        }
+
+        fn wait_readable(&self, timeout: Duration) -> bool {
+            // After the end the read reports it.
+            self.pipe().map_or(true, |pipe| wait_readable(&pipe, timeout))
+        }
+
+        fn receive(&self, timeout: Duration) -> std::result::Result<Object, ProtocolError> {
+            let pipe = self.pipe()?;
+            // Both directions share one time limit, so it stays the same during a message.
+            pipe.set_timeout(Some(timeout));
+            receive_message(&mut &*pipe, None)
+        }
+
+        fn close(&self) {
+            self.0.lock().take();
+        }
+    }
+}
+
+#[cfg(windows)]
+pub use windows::PipeHost;
+
 /// A limited number of requests that run at the same time.
 #[derive(Default)]
 pub(super) struct Slots(Arc<AtomicUsize>);

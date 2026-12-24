@@ -26,9 +26,11 @@ use super::process::{Finished, Limits, RunError, Runner};
 use super::request::{Client, DEFAULT_UNLOCK_ORIGIN, RequestError, Requests};
 use super::shell;
 use crate::VERSION;
-use crate::args::{Matches, repr};
+use crate::args::Matches;
 use crate::json::{self, Object, Value, json};
+#[cfg(unix)]
 use crate::relay::os_error_text;
+use crate::relay::path_error;
 use host::{Parts, ThisComputer};
 use std::collections::{BTreeSet, HashMap};
 use std::io;
@@ -222,11 +224,6 @@ fn text_of(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// A system error with the path that it is about.
-fn path_error(error: &io::Error, path: &Path) -> String {
-    format!("{}: {}", os_error_text(error), repr(&path.to_string_lossy()))
-}
-
 /// Create a folder that only this user can open, and the folders above it.
 fn make_folder(path: &Path, private: bool, exist_ok: bool) -> Result<(), String> {
     #[cfg_attr(not(unix), allow(unused_mut))]
@@ -272,21 +269,6 @@ fn real_path(path: &Path) -> PathBuf {
 
 fn same_folder(left: &Path, right: &Path) -> bool {
     real_path(left) == real_path(right)
-}
-
-/// Read a regular file, never through a link. `None` for anything else, and at most one byte beyond the limit.
-fn read_regular(path: &Path, limit: u64) -> Option<Vec<u8>> {
-    use std::io::Read;
-    if !path.symlink_metadata().ok()?.is_file() {
-        return None;
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    let mut data = Vec::new();
-    options.open(path).ok()?.take(limit + 1).read_to_end(&mut data).ok()?;
-    Some(data)
 }
 
 fn value_text(value: Option<&Value>) -> String {

@@ -53,6 +53,16 @@ pub(crate) trait Pairing {
     /// What the user has to check, as ready markup. `None` for a link that is over.
     fn prompt(&self, token: &str) -> Option<String>;
 
+    /// The page of a link that ended while its form waited for the credential check.
+    fn ended(&self) -> &'static str {
+        self.texts().gone
+    }
+
+    /// The page of a link that ended during the credential check.
+    fn expired(&self) -> &'static str {
+        self.texts().gone
+    }
+
     /// The credentials are right: do what the link is for, once.
     fn approve(&self, token: &str) -> Approved;
 }
@@ -141,9 +151,8 @@ impl Visit<'_> {
     }
 }
 
-fn gone(pairing: &dyn Pairing) -> Response {
-    let texts = pairing.texts();
-    Response::page(404, texts.title, texts.gone)
+fn gone(pairing: &dyn Pairing, body: &str) -> Response {
+    Response::page(404, pairing.texts().title, body)
 }
 
 fn read_credentials(exchange: &mut Exchange<'_>) -> Result<Credentials, Malformed> {
@@ -168,7 +177,7 @@ pub(crate) fn answer(exchange: &mut Exchange<'_>, pairing: &dyn Pairing) -> Opti
     let (broker, link) = (exchange.broker, exchange.link);
     let token = exchange.token();
     let (Some(_), Some(prompt)) = (exchange.identity(), pairing.prompt(&token)) else {
-        return Some(gone(pairing));
+        return Some(gone(pairing, pairing.texts().gone));
     };
     let action = format!("{}?token={}", exchange.request.path(), escape(&token));
     let visit = Visit { site: exchange.site, broker, link, pairing, token, action, prompt };
@@ -202,7 +211,7 @@ pub(crate) fn answer(exchange: &mut Exchange<'_>, pairing: &dyn Pairing) -> Opti
         match link.pairing_status(reserved.attempt, || pairing.is_live(&visit.token)) {
             LinkStatus::Ready => {}
             LinkStatus::Blocked => return blocked(),
-            _ => return Some(gone(pairing)),
+            _ => return Some(gone(pairing, pairing.ended())),
         }
         if let Some(refusal) = check(exchange, &visit, &reserved, credentials) {
             return Some(refusal);
@@ -210,7 +219,7 @@ pub(crate) fn answer(exchange: &mut Exchange<'_>, pairing: &dyn Pairing) -> Opti
     }
     let texts = pairing.texts();
     Some(match pairing.approve(&visit.token) {
-        Approved::Gone => gone(pairing),
+        Approved::Gone => gone(pairing, pairing.expired()),
         Approved::Failed(error) => {
             visit.own(409, &format!("<p>Not approved: {}. {}</p>", escape(error), texts.again))
         }

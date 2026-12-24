@@ -7,6 +7,7 @@ mod capture;
 mod card;
 pub mod codename;
 pub mod commands;
+mod extension;
 mod external;
 mod files;
 mod fill_log;
@@ -38,7 +39,7 @@ mod secret;
 #[cfg(unix)]
 mod serve;
 pub mod setup;
-mod shell;
+pub(crate) mod shell;
 mod site_access;
 mod sms;
 mod ssh;
@@ -86,9 +87,6 @@ fn run(mut args: Matches) -> Step<i32> {
             ));
         }
     }
-    if command == "extension" {
-        return stop(&format!("akdbx {command} is not available in this build"));
-    }
     if command == "site-access" {
         // The shared database needs no broker, vault or socket.
         return site_access::run(&args);
@@ -100,6 +98,10 @@ fn run(mut args: Matches) -> Step<i32> {
     read_url_files(&mut args)?;
     locate::broker_uid(&mut args)?;
     let origin = locate::unlock_origin(&args);
+    if command == "extension" {
+        // It works without a broker, so it looks for no socket.
+        return extension::run(&args, &origin);
+    }
     let socket_explicit = args.is_set("socket");
     let socket = locate::socket(&mut args)?;
     #[cfg(unix)]

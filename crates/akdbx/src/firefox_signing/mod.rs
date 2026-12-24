@@ -29,6 +29,7 @@ pub(crate) use https::get;
 pub use https::{ChildCommand, Request, Response, child_main, run_child};
 
 use crate::clock::Clock;
+use crate::extension_host::build;
 use crate::json::{self, Object, Value, json};
 use crate::random;
 use crate::site_url::UrlParts;
@@ -74,17 +75,10 @@ const SIGNATURE_SETS: [&[&str]; 2] = [
     &["META-INF/manifest.mf", "META-INF/mozilla.sf", "META-INF/mozilla.rsa"],
     &["META-INF/cose.manifest", "META-INF/cose.sig"],
 ];
-const SOURCE_ENDINGS: [&str; 9] = ["py", "js", "json", "html", "css", "png", "txt", "dat", "LICENSE"];
 const RESUME: &str = "re-run the failed release jobs to resume this version";
-const REBUILD_REQUIREMENTS: [&str; 5] = [
-    "bcrypt>=4.1,<6",
-    "cryptography>=50.0.2,<52",
-    "idna>=3.7,<4",
-    "pykeepass==4.2.0",
-    "websocket-client>=1.8,<2",
-];
 const BUILD_NOTES: &str = include_str!("../../assets/firefox_signing/build_notes.md");
 const REBUILD_SCRIPT: &str = include_str!("../../assets/firefox_signing/rebuild.py.txt");
+const DECODER_ORIGIN: &[u8] = include_bytes!("../../assets/import_assets/VENDOR.txt");
 
 /// A refusal without a secret in its text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +110,15 @@ pub struct Build {
     pub version: String,
     pub files: BTreeMap<String, Vec<u8>>,
     pub xpi: Vec<u8>,
+}
+
+impl Build {
+    /// The build of this program.
+    pub fn current() -> io::Result<Build> {
+        let files = build::build_files("firefox");
+        let xpi = build::archive(&files)?;
+        Ok(Build { version: build::built_version().to_owned(), files, xpi })
+    }
 }
 
 /// An API token: HS256 over the issuer, a unique `jti` and a lifetime of one minute.
@@ -301,59 +304,27 @@ fn fill_in(template: &str, values: &[(&str, &str)]) -> String {
     output + rest
 }
 
-/// The files below a folder that belong to the source, with their names in the archive.
-fn source_files(package: &Path) -> io::Result<Vec<(String, Vec<u8>)>> {
-    let mut paths = Vec::new();
-    let mut folders = vec![package.to_owned()];
-    while let Some(folder) = folders.pop() {
-        for item in fs::read_dir(folder)? {
-            let item = item?;
-            let kind = item.file_type()?;
-            if item.file_name() == "__pycache__" {
-                continue;
-            }
-            if kind.is_dir() {
-                folders.push(item.path());
-            } else if kind.is_file()
-                && item
-                    .path()
-                    .extension()
-                    .is_some_and(|ending| SOURCE_ENDINGS.iter().any(|known| ending == *known))
-            {
-                paths.push(item.path());
-            }
-        }
+/// What the reviewers get for a version: the files of the add-on as they are in the repository, the parts that the
+/// build fills in, `BUILD.md`, and a script that makes every submitted file and the uploaded archive from them.
+pub fn source_archive(version: &str, xpi: &[u8]) -> std::result::Result<Vec<u8>, String> {
+    let hash = versions::sha256_hex(xpi);
+    let values = [("version", version), ("package", crate::VERSION), ("sha256", &hash)];
+    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut add = |name: String, data: &[u8]| files.insert(name, data.to_vec());
+    add("BUILD.md".to_owned(), fill_in(BUILD_NOTES, &values).as_bytes());
+    add("rebuild.py".to_owned(), fill_in(REBUILD_SCRIPT, &values).as_bytes());
+    add("config.js".to_owned(), build::config_text(version).as_bytes());
+    for (name, data) in build::FILES {
+        add(format!("fill_extension/{name}"), data);
     }
-    paths.sort();
-    let named = |path: PathBuf| {
-        let below = path.strip_prefix(package).unwrap_or(&path);
-        let parts: Vec<_> = below.iter().map(|part| part.to_string_lossy()).collect();
-        Ok((format!("akdbx/{}", parts.join("/")), fs::read(&path)?))
-    };
-    paths.into_iter().map(named).collect()
-}
-
-/// What the reviewers get for one version: the package that built it, `BUILD.md` and a script that builds every
-/// submitted file and the uploaded archive again from that package.
-pub fn source_archive(
-    package: &Path,
-    package_version: &str,
-    version: &str,
-    xpi: &[u8],
-) -> std::result::Result<Vec<u8>, String> {
-    let requirements = REBUILD_REQUIREMENTS.map(|item| format!("\"{item}\"")).join(" ");
-    let hash = versions::hex(&Sha256::digest(xpi));
-    let values = [
-        ("version", version),
-        ("package", package_version),
-        ("sha256", &hash),
-        ("requirements", &requirements),
-    ];
-    let (notes, script) = (fill_in(BUILD_NOTES, &values), fill_in(REBUILD_SCRIPT, &values));
-    let files = source_files(package).map_err(|error| error.to_string())?;
-    let written = [("BUILD.md", notes.as_bytes()), ("rebuild.py", script.as_bytes())];
-    let copied = files.iter().map(|(name, data)| (name.as_str(), data.as_slice()));
-    let data = zip::compressed(written.into_iter().chain(copied)).map_err(|error| error.to_string())?;
+    for (name, part) in build::content_parts() {
+        add(format!("parts/{name}.js"), part.as_bytes());
+    }
+    for (name, data) in build::DECODER.iter().chain(&[("VENDOR.txt", DECODER_ORIGIN)]) {
+        add(format!("jsQR/{name}"), data);
+    }
+    let files = files.iter().map(|(name, data)| (name.as_str(), data.as_slice()));
+    let data = zip::compressed(files).map_err(|error| error.to_string())?;
     if data.len() > MAX_SOURCE {
         return Err("the akdbx source archive is larger than 8 MiB".into());
     }
@@ -1047,4 +1018,26 @@ pub fn main(arguments: &[String], name: &str, build: &Build, setup: &Setup<'_>) 
     let (status, result) = run(&options, &ApiKey::from_environment(), name, build, setup);
     println!("{}", json::spaced(&result));
     status
+}
+
+/// The program that a release starts to have Mozilla sign its build.
+pub fn release_main(arguments: &[String]) -> i32 {
+    let (program, build) = match (crate::cli::process::own_program(), Build::current()) {
+        (Ok(program), Ok(build)) => (program, build),
+        (Err(error), _) | (_, Err(error)) => {
+            eprintln!("the build for Firefox cannot be made: {error}");
+            return 1;
+        }
+    };
+    let child = ChildCommand { program, arguments: vec![crate::cli::programs::SIGNING_REQUEST.to_owned()] };
+    let setup = Setup {
+        api_base: API_BASE,
+        ca_file: None,
+        runner: &|request, timeout| run_child(&child, request, timeout),
+        sleep: &|seconds| std::thread::sleep(std::time::Duration::from_secs_f64(seconds.max(0.0))),
+        clock: Clock::monotonic(),
+        wall_clock: Clock::wall(),
+        source: &|build| source_archive(&build.version, &build.xpi),
+    };
+    main(arguments, &build::archive_name("firefox", true), &build, &setup)
 }

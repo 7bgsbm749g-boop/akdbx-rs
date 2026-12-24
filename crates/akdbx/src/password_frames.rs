@@ -38,11 +38,11 @@ const OPAQUE_ORIGINS: [&str; 2] = ["://", "null"];
 /// Runs on the iframe element in its parent's isolated world, and keeps the owner, parent, document and
 /// attributes. With `track`, any navigation of the parent, change of an owner attribute or removal of the owner
 /// ends the guard for good, also when the page restores the state. No secret comes here.
-const OWNER_GUARD: &str = include_str!("../assets/page_scripts/frame_owner_guard.js");
+pub const OWNER_GUARD: &str = include_str!("../assets/page_scripts/frame_owner_guard.js");
 const OWNER_CHECK: &str = include_str!("../assets/page_scripts/frame_owner_check.js");
 const DISPOSE: &str = include_str!("../assets/page_scripts/dispose.js");
 /// Counts the visible fields of a frame, without their values.
-const FIELD_COUNT: &str = include_str!("../assets/page_scripts/frame_field_count.js");
+pub const FIELD_COUNT: &str = include_str!("../assets/page_scripts/frame_field_count.js");
 
 const REFUSED: TargetError = TargetError::Unavailable;
 const FRAME_CHANGED: TargetError = TargetError::Refused("frame-changed");

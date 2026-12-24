@@ -1,11 +1,15 @@
 //! What setup needs from other parts of the program and from the system.
 
 use crate::browser_import::{self, Browser};
-use crate::json::{Object, Value};
+use crate::extension_host::build;
+pub use crate::extension_host::install::{Folders, HostFiles, HostState, Installer};
+#[cfg(unix)]
+use crate::json::Value;
 #[cfg(unix)]
 use crate::launch_agent::{self, LaunchAgentError};
 use crate::relay::RelayStore;
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
@@ -14,25 +18,6 @@ fn agent_error(error: LaunchAgentError) -> String {
         LaunchAgentError::Refused(message) => message.to_owned(),
         LaunchAgentError::Io(error) => crate::relay::os_error_text(&error),
     }
-}
-
-/// The files that register the native messaging host of the fill extension for one browser.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HostFiles {
-    pub launcher: PathBuf,
-    pub manifest: PathBuf,
-    /// The registry key, on Windows.
-    pub registry: Option<String>,
-}
-
-/// The state of a browser's native messaging host.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HostState {
-    pub files: HostFiles,
-    /// The files are those that this program writes for its own path and the given socket.
-    pub installed: bool,
-    /// Windows: the folder of a registered manifest outside the usual place, which belongs to this installer.
-    pub manifest_dir: Option<PathBuf>,
 }
 
 /// A saved relay registration.
@@ -158,88 +143,23 @@ pub struct ThisComputer {
 }
 
 impl ThisComputer {
-    fn set(&self, name: &str) -> Option<PathBuf> {
-        self.environment.get(name).filter(|value| !value.is_empty()).map(PathBuf::from)
-    }
-
-    /// The browser whose registration this browser reads.
-    fn registration<'a>(&self, browser: &'a str) -> &'a str {
-        match browser {
-            "chromium" if cfg!(windows) => "helium",
-            "brave" if cfg!(any(windows, target_os = "macos")) => "chrome",
-            browser => browser,
-        }
-    }
-
-    /// The user's folder for native host manifests, on Linux and macOS.
-    pub fn manifest_dir(&self, browser: &str) -> PathBuf {
-        if cfg!(target_os = "macos") {
-            let folder = match browser {
-                "edge" => "Microsoft Edge",
-                "helium" => "net.imput.helium",
-                "chromium" => "Chromium",
-                "firefox" => "Mozilla",
-                _ => "Google/Chrome",
-            };
-            return self.home.join("Library/Application Support").join(folder).join("NativeMessagingHosts");
-        }
-        let folder = match browser {
-            "firefox" => return self.home.join(".mozilla/native-messaging-hosts"),
-            "edge" => "microsoft-edge",
-            "helium" => "net.imput.helium",
-            "chromium" => "chromium",
-            "brave" => "BraveSoftware/Brave-Browser",
-            _ => "google-chrome",
-        };
-        // Chrome, Chromium and Helium use a variable of their own first.
-        let own = ["chrome", "helium", "chromium"].contains(&browser);
-        let base = own.then(|| self.set("CHROME_CONFIG_HOME")).flatten();
-        let base = base.or_else(|| self.set("XDG_CONFIG_HOME")).unwrap_or_else(|| self.home.join(".config"));
-        base.join(folder).join("NativeMessagingHosts")
-    }
-
-    fn host_files(&self, browser: &str) -> HostFiles {
-        const NAME: &str = "org.akdbx.extension";
-        let browser = self.registration(browser);
-        if cfg!(windows) {
-            let folder = self.set("LOCALAPPDATA").unwrap_or_default().join("akdbx").join("extension-host");
-            let key = match browser {
-                "edge" => r"Software\Microsoft\Edge\NativeMessagingHosts",
-                "helium" => r"Software\Chromium\NativeMessagingHosts",
-                "firefox" => r"Software\Mozilla\NativeMessagingHosts",
-                _ => r"Software\Google\Chrome\NativeMessagingHosts",
-            };
-            return HostFiles {
-                launcher: folder.join(format!("{browser}.cmd")),
-                manifest: folder.join(format!("{NAME}.{browser}.json")),
-                registry: Some(format!(r"HKEY_CURRENT_USER\{key}\{NAME}")),
-            };
-        }
-        let data = self.set("XDG_DATA_HOME").unwrap_or_else(|| self.home.join(".local/share"));
-        HostFiles {
-            launcher: data.join("akdbx/extension-host").join(format!("{browser}.sh")),
-            manifest: self.manifest_dir(browser).join(format!("{NAME}.json")),
-            registry: None,
-        }
+    fn folders(&self) -> Folders {
+        Folders::new(self.home.clone(), |name| self.environment.get(name).map(OsString::from))
     }
 }
 
 impl Parts for ThisComputer {
-    /// The launcher's text is not compared here, so a host never counts as installed: the command that installs it
-    /// checks what is there and gives the same files again.
-    fn host_state(&self, browser: &str, _program: &Path, _socket: Option<&str>) -> HostState {
-        HostState { files: self.host_files(browser), installed: false, manifest_dir: None }
+    fn host_state(&self, browser: &str, program: &Path, socket: Option<&str>) -> HostState {
+        let search_path = self.environment.get("PATH").map(OsString::from).unwrap_or_default();
+        Installer::new(program, self.folders(), search_path).state(browser, socket.map(Path::new))
     }
 
-    /// The files of the build are not compared here: the command that builds the extension writes them again.
-    fn extension_built(&self, _browser: &str, _folder: &Path) -> bool {
-        false
+    fn extension_built(&self, browser: &str, folder: &Path) -> bool {
+        build::is_built(folder, browser)
     }
 
     fn extension_archive(&self, browser: &str, signed: bool) -> String {
-        let kind = if browser == "firefox" { "firefox" } else { "chrome" };
-        let suffix = if signed { "xpi" } else { "zip" };
-        format!("akdbx-extension-{kind}-{}.{suffix}", extension_version())
+        build::archive_name(browser, signed)
     }
 
     fn saved_relay(&self) -> Result<Option<SavedRelay>, String> {
@@ -265,7 +185,7 @@ impl Parts for ThisComputer {
     fn capture_matches(&self, wanted: &Capture<'_>) -> bool {
         let places = browser_import::Places {
             executable: wanted.tool,
-            manifest_dir: &self.manifest_dir(wanted.browser),
+            manifest_dir: &self.folders().manifests(wanted.browser),
             config: &self.capture_config(),
         };
         browser_import::registration_matches(
@@ -279,7 +199,7 @@ impl Parts for ThisComputer {
 
     fn capture_manifest_exists(&self, browser: &str) -> bool {
         let name = format!("{}.json", browser_import::HOST_NAME);
-        self.manifest_dir(browser).join(name).symlink_metadata().is_ok()
+        self.folders().manifests(browser).join(name).symlink_metadata().is_ok()
     }
 
     #[cfg(unix)]
@@ -301,13 +221,4 @@ impl Parts for ThisComputer {
     fn agent_install(&self, path: &Path, data: &[u8], previous: Option<&[u8]>) -> Result<(), String> {
         launch_agent::install(path, data, previous).map_err(agent_error)
     }
-}
-
-const MANIFEST: &str = include_str!("../../../assets/fill_extension/manifest.json");
-
-/// The version of the fill extension that this program builds.
-pub fn extension_version() -> String {
-    let manifest: Option<Object> = serde_json::from_str(MANIFEST).ok();
-    let version = manifest.as_ref().and_then(|manifest| manifest.get("version")).and_then(Value::as_str);
-    version.unwrap_or_default().to_owned()
 }

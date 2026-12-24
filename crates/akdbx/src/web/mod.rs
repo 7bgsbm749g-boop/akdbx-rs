@@ -81,6 +81,28 @@ pub struct NoRoutes;
 
 impl Routes for NoRoutes {}
 
+/// The pages of several components. The first one that serves a path answers it.
+pub struct AllRoutes(pub Vec<Arc<dyn Routes>>);
+
+impl Routes for AllRoutes {
+    fn serves(&self, path: &str) -> bool {
+        self.0.iter().any(|routes| routes.serves(path))
+    }
+
+    fn answer(&self, exchange: &mut Exchange<'_>) -> Option<Response> {
+        let path = exchange.request.path();
+        self.0.iter().find(|routes| routes.serves(path))?.answer(exchange)
+    }
+
+    fn issued(&self, path: &str, token: &str) -> bool {
+        self.0.iter().any(|routes| routes.issued(path, token))
+    }
+
+    fn identity(&self) -> Option<Arc<Identity>> {
+        self.0.iter().find_map(|routes| routes.identity())
+    }
+}
+
 /// What the pages use besides the broker.
 pub struct Parts {
     pub opener: Opener,

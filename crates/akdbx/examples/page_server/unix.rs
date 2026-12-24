@@ -4,46 +4,23 @@
 
 use akdbx::android_attestation::Rules;
 use akdbx::broker::{Broker, OpenVault, Settings};
-use akdbx::broker_identity::{Identity, IdentityStore};
+use akdbx::broker_identity::IdentityStore;
 use akdbx::broker_name::CodenameStore;
 use akdbx::clock::Clock;
-use akdbx::fill_approvals::Approved;
+use akdbx::extension_route::{ExtensionRoutes, SocketHost};
 use akdbx::json::{self, Value, json};
 use akdbx::mobile::PhoneRoutes;
 use akdbx::persistence::VaultStore;
-use akdbx::web::{
-    Exchange, Form, LocalPage, Part, Parts, Response, Routes, start_local_unlock_server, start_unlock_server,
-};
+use akdbx::protocol::receive_message;
+use akdbx::web::{AllRoutes, Form, LocalPage, Part, Parts, start_local_unlock_server, start_unlock_server};
 use akdbx::writes::App;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use std::io::{BufRead, Write};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-
-/// The paths of the phones, and the identity of the broker.
-struct Pages {
-    identity: Option<Arc<Identity>>,
-    phones: PhoneRoutes,
-}
-
-impl Routes for Pages {
-    fn serves(&self, path: &str) -> bool {
-        self.phones.serves(path)
-    }
-
-    fn answer(&self, exchange: &mut Exchange<'_>) -> Option<Response> {
-        self.phones.answer(exchange)
-    }
-
-    fn issued(&self, path: &str, token: &str) -> bool {
-        self.phones.issued(path, token)
-    }
-
-    fn identity(&self) -> Option<Arc<Identity>> {
-        self.identity.clone()
-    }
-}
+use std::time::{Duration, Instant};
 
 fn digest(value: &Value) -> [u8; 32] {
     let text = value.as_str().expect("a digest");
@@ -61,6 +38,17 @@ fn rules(phones: &Value) -> Rules<'static> {
         apps: Some(apps.collect::<Vec<_>>().leak()),
         need_user: true,
     }
+}
+
+/// Attach a browser extension, and return its end of the connection with what the broker says about its pairing.
+fn attach(broker: &Arc<Broker>, request: &Value) -> (UnixStream, Value) {
+    let (mut own, host) = UnixStream::pair().expect("a connection");
+    let host = Box::new(SocketHost::new(host).expect("a connection"));
+    let (broker, request) = (broker.clone(), request.as_object().expect("an object").clone());
+    std::thread::spawn(move || broker.extension.attach(&broker, host, &request));
+    let state = receive_message(&mut own, Some(Instant::now() + Duration::from_secs(20))).expect("a message");
+    let part = |key: &str| state.get(key).cloned().unwrap_or_default();
+    (own, json!({"paired": part("paired"), "pairing": part("pairing")}))
 }
 
 fn open(setup: &Value) -> OpenVault {
@@ -91,15 +79,18 @@ pub fn main() {
     }
     *broker.mobile.rules.write() = rules(&setup["attestation"]);
     let base = text("base").expect("an address");
-    let identity = text("identity").map(|identity| {
+    if let Some(identity) = text("identity") {
         let store = IdentityStore::new(Path::new(identity), "identity.json").expect("a store");
-        Arc::new(store.announce(base).expect("an identity"))
-    });
+        broker.set_identity(store.announce(base).expect("an identity"));
+    }
     let hardware = setup["hardware"] == true;
     let parts = Parts {
         hardware_key: Box::new(move || hardware),
         names: CodenameStore::new(Path::new(text("names").expect("a folder"))),
-        routes: Arc::new(Pages { identity, phones: PhoneRoutes::new(broker.clone()) }),
+        routes: Arc::new(AllRoutes(vec![
+            Arc::new(ExtensionRoutes::new(broker.clone())),
+            Arc::new(PhoneRoutes::new(broker.clone())),
+        ])),
         ..Parts::default()
     };
     let keyfile = text("keyfile").map(Into::into);
@@ -123,6 +114,8 @@ pub fn main() {
         let (mut server, address) = started.expect("a server");
         (stop, url) = (Box::new(move || server.shutdown()), address);
     }
+    // Each stays attached until the end.
+    let mut extensions = Vec::new();
     let mut output = std::io::stdout().lock();
     let mut answer = |value: Value| {
         writeln!(output, "{}", json::compact_sorted(&value)).expect("standard output");
@@ -152,11 +145,11 @@ pub fn main() {
                 let request = call["request"].as_object().expect("an object");
                 broker.writes.stage_app(&broker, request, app).unwrap_or_else(|error| error.answer("other"))
             }
-            "approver" => match broker.fill_approvals.approve(Some(base), &given("token")) {
-                Approved::Page { title, body } => json!({"title": title, "body": body}),
-                Approved::Gone => json!("gone"),
-                Approved::Failed(error) => json!(error),
-            },
+            "attach" => {
+                let (connection, state) = attach(&broker, &call["request"]);
+                extensions.push(connection);
+                state
+            }
             "forms" => {
                 let read = |form: &Value| {
                     let text = |key: &str| form[key].as_str().expect("a text").to_owned();

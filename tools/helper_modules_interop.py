@@ -807,14 +807,6 @@ def signing(port, chance, scratch, number):
             SEEN['checked archives: only the crate refuses'] += 1
             continue
         same('checked archives' + (' refused' if expected is not True else ''), expected, found, b64(data))
-    if number % 20 == 0:
-        package, xpi = Path(firefox_signing.__file__).parent, build.xpi
-        from akdbx import __version__
-        left, right = (zipfile.ZipFile(io.BytesIO(data)) for data in (firefox_signing.source_archive(version, xpi), base64.b64decode(
-            port('source', package=str(package), number=__version__, version=version, xpi=b64(xpi)))))
-        shape = lambda item: [(info.filename, info.date_time, info.compress_type, info.external_attr, info.create_system, item.read(info)) for info in item.infolist()]
-        for one, two in zip(shape(left), shape(right), strict=True):
-            same('members of source archives', one, two)
 
 
 # ---- The HTTPS child ---------------------------------------------------

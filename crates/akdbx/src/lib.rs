@@ -25,6 +25,7 @@ pub mod clock;
 pub mod desktop_lock;
 pub mod devtools_handoff;
 pub mod entries;
+pub mod extension_host;
 pub mod extension_route;
 pub mod failure;
 pub mod field_pin;
