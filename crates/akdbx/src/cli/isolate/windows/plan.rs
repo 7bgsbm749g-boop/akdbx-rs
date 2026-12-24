@@ -172,7 +172,8 @@ impl Isolation<'_> {
             names => names?,
         };
         found.sort();
-        let programs = PROGRAMS.map(|name| Platform::Windows.file_name(name));
+        let mut programs = PROGRAMS.map(|name| Platform::Windows.file_name(name));
+        programs.sort();
         if found != programs {
             return Ok(None);
         }
