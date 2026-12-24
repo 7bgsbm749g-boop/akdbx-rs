@@ -11,14 +11,8 @@ pub fn run(client: &Client) -> i32 {
     use std::time::Duration;
 
     let stop = Arc::new(Stop::default());
-    if let Ok(mut signals) = signal_hook::iterator::Signals::new([signal_hook::consts::SIGINT]) {
-        let stop = stop.clone();
-        std::thread::spawn(move || {
-            if signals.forever().next().is_some() {
-                stop.set();
-            }
-        });
-    }
+    let ending = stop.clone();
+    super::process::on_interrupt(move || ending.set());
     let connect = || {
         let timeout = Some(Duration::from_secs(5));
         super::request::connect(&client.socket, client.broker_uid, timeout).map_err(|error| error.to_string())

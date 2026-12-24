@@ -128,11 +128,8 @@ pub trait Parts {
             let [source, target] = [source, target].map(|path| crate::args::repr(&path.to_string_lossy()));
             format!("{}: {source} -> {target}", crate::relay::os_error_text(&error))
         });
-        #[cfg(not(unix))]
-        {
-            let _ = (source, target);
-            unavailable()
-        }
+        #[cfg(windows)]
+        super::windows::link(source, target)
     }
 }
 
@@ -195,6 +192,36 @@ impl Parts for ThisComputer {
             wanted.socket,
             wanted.extension_id,
         )
+    }
+
+    #[cfg(windows)]
+    fn windows_vault(&self, vault: &Path, keyfile: Option<&Path>) -> Result<Option<String>, String> {
+        super::windows::vault(vault, keyfile)
+    }
+
+    #[cfg(windows)]
+    fn read_private(&self, path: &Path, limit: usize) -> Result<Option<Vec<u8>>, String> {
+        super::windows::read_private(path, limit)
+    }
+
+    #[cfg(windows)]
+    fn private_folder(&self, path: &Path) -> Result<(), String> {
+        super::windows::private_folder(path)
+    }
+
+    #[cfg(windows)]
+    fn replace_private(&self, path: &Path, data: &[u8]) -> Result<(), String> {
+        super::windows::replace_private(path, data)
+    }
+
+    #[cfg(windows)]
+    fn elevated(&self) -> bool {
+        super::windows::elevated()
+    }
+
+    #[cfg(windows)]
+    fn windows_user(&self) -> Option<String> {
+        super::windows::user()
     }
 
     fn capture_manifest_exists(&self, browser: &str) -> bool {

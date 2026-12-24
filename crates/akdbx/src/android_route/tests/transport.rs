@@ -104,8 +104,7 @@ fn device(folder: &Path, port: u16, body: &str) -> Device {
         "#!/bin/sh\nprintf '%s %s\\n' \"$ANDROID_ADB_SERVER_PORT\" \"$*\" >> '{}'\n{body}\n",
         log.display()
     );
-    std::fs::write(&program, script).unwrap();
-    std::fs::set_permissions(&program, PermissionsExt::from_mode(0o700)).unwrap();
+    crate::testing::write_program(&program, &script);
     let adb = program.to_str().unwrap().to_owned();
     Device { name: "phone".into(), adb, port, serial: "emulator-5584".into(), managed: None }
 }

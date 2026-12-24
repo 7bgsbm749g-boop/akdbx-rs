@@ -325,19 +325,66 @@ pub struct LocalPage<'a> {
     pub private_key: Option<&'a Path>,
     /// The port on 127.0.0.1 when the address is the name of a proxy.
     pub local_port: Option<i64>,
-    /// The socket that takes a captured authenticator setup. Only Unix systems have one; Windows uses a pipe.
+    /// The socket that takes a captured authenticator setup. On Windows it is the pipe of the broker, whose capture
+    /// pipe takes the setups.
     pub capture_socket: Option<&'a Path>,
 }
 
-/// Serve the pages over HTTPS on 127.0.0.1. `before_start` runs before the first connection is accepted, and its
-/// error ends the start.
+/// Take captured setups until the returned call.
+#[cfg(unix)]
+fn start_capture(
+    broker: &Arc<Broker>,
+    path: &Path,
+    parts: &Arc<Parts>,
+) -> Result<impl FnOnce() + Send + Sync + 'static, LocalPageError> {
+    let mut capture = UnixPageServer::bind(path, false).map_err(LocalPageError::Runtime)?;
+    let site = Site { broker: broker.clone(), local_origin: None, parts: parts.clone() };
+    capture.start("akdbx-totp-capture", Arc::new(Capture(site)))?;
+    Ok(move || capture.shutdown())
+}
+
+/// Take captured setups on the capture pipe of the broker's pipe until the returned call.
+///
+/// The name is taken here, so a pipe that another process serves fails the start. The requests run one at a time.
+#[cfg(windows)]
+fn start_capture(
+    broker: &Arc<Broker>,
+    pipe: &Path,
+    _parts: &Arc<Parts>,
+) -> Result<impl FnOnce() + Send + Sync + 'static, LocalPageError> {
+    use crate::windows::handle::Event;
+    use crate::windows::names::capture_pipe;
+    use crate::windows::pipe::Listener;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::time::{Duration, Instant};
+    /// For one request, and for the end of the last one.
+    const TIME: Duration = Duration::from_secs(5);
+
+    let name = capture_pipe(pipe.to_str().unwrap_or_default()).map_err(LocalPageError::Invalid)?;
+    let listener = Listener::new(&name)?;
+    let (stop, ended) = (Arc::new(Event::new()?), Arc::new(Event::new()?));
+    let (broker, stopped, done) = (broker.clone(), stop.clone(), ended.clone());
+    let serve = move || {
+        let _ = listener.accept(Some(&stopped), |mut connection| {
+            let answer = || import::serve_capture_connection(&mut connection, &broker, Instant::now() + TIME);
+            let _ = catch_unwind(AssertUnwindSafe(answer));
+        });
+        done.set();
+    };
+    std::thread::Builder::new().name("akdbx-totp-capture".to_owned()).spawn(serve)?;
+    Ok(move || {
+        stop.set();
+        ended.wait(TIME);
+    })
+}
+
+/// Serve the pages over HTTPS on 127.0.0.1.
 pub fn start_local_unlock_server(
     broker: &Arc<Broker>,
     database: PathBuf,
     keyfile: Option<PathBuf>,
     page: LocalPage<'_>,
     parts: Parts,
-    before_start: impl FnOnce(&mut LoopbackHttpsServer) -> Result<(), LocalPageError>,
 ) -> Result<(LoopbackHttpsServer, String), LocalPageError> {
     let mut server =
         bind_local_page(page.public_base_url, page.certificate, page.private_key, page.local_port)?;
@@ -346,16 +393,12 @@ pub fn start_local_unlock_server(
     let url = serve_link(broker, database, keyfile, origin.clone());
     let owner = broker.clone();
     server.on_shutdown(move || close_pages(&owner));
-    before_start(&mut server)?;
     let parts = Arc::new(parts);
-    #[cfg(unix)]
     if let Some(path) = page.capture_socket {
-        let mut capture = UnixPageServer::bind(path, false).map_err(LocalPageError::Runtime)?;
-        let site = Site { broker: broker.clone(), local_origin: None, parts: parts.clone() };
-        capture.start("akdbx-totp-capture", Arc::new(Capture(site)))?;
+        let close = start_capture(broker, path, &parts)?;
         let owner = broker.clone();
         server.on_shutdown(move || {
-            capture.shutdown();
+            close();
             close_pages(&owner);
         });
     }

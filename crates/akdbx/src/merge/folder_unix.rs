@@ -33,7 +33,7 @@ pub fn check_size(_encrypted: &[u8]) -> Result<()> {
 }
 
 /// Held while an operation changes the vault.
-pub type Lock = crate::persistence::WriteLock;
+pub use crate::persistence::WriteLock as Lock;
 
 pub struct Folder(OwnedFd);
 

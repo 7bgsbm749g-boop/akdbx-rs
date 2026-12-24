@@ -1132,7 +1132,9 @@ fn windows_gets_a_logon_task_and_directory_junctions() {
     assert!(xml.contains("<RunLevel>LeastPrivilege</RunLevel>"));
     let (ours, command, arguments) = login::task_action(&xml);
     assert_eq!((ours, command.as_deref()), (true, lab.program.to_str()));
-    assert!(arguments.unwrap().starts_with("--unlock-origin https://localhost:9443 serve "));
+    assert!(
+        arguments.unwrap().starts_with("windows-background --unlock-origin https://localhost:9443 serve ")
+    );
     let commands: Vec<_> = lab.script.commands().iter().map(|argv| argv[1..].join(" ")).collect();
     let create = format!("/Create /TN akdbx-broker /XML {}", file.display());
     assert_eq!(commands, ["/Query /TN akdbx-broker /XML", &create, "/Run /TN akdbx-broker"]);

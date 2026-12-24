@@ -29,8 +29,12 @@ impl Home {
         let folder =
             tempfile::Builder::new().permissions(PermissionsExt::from_mode(0o700)).tempdir().unwrap();
         let adb = folder.path().join("adb");
-        std::fs::write(&adb, ADB).unwrap();
-        std::fs::set_permissions(&adb, PermissionsExt::from_mode(0o700)).unwrap();
+        // Another process writes the program: a process that another test starts at this moment would hold a copy of an
+        // own descriptor, and the system runs no file that is open for writing.
+        let source = folder.path().join("adb.source");
+        std::fs::write(&source, ADB).unwrap();
+        let mut install = Command::new("/usr/bin/install");
+        assert!(install.args(["-m", "700"]).args([&source, &adb]).status().unwrap().success());
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         // The owner of the port is read from an open connection.

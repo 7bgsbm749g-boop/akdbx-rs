@@ -534,14 +534,7 @@ pub fn main(args: &[String]) -> i32 {
         }
     };
     eprintln!("akdbx site-access {VERSION} listening on {host}:{port}");
-    #[cfg(unix)]
-    if let Ok(mut signals) = signal_hook::iterator::Signals::new([signal_hook::consts::SIGINT]) {
-        thread::spawn(move || {
-            if signals.forever().next().is_some() {
-                std::process::exit(0);
-            }
-        });
-    }
+    crate::cli::process::on_interrupt(|| std::process::exit(0));
     server.run();
     0
 }

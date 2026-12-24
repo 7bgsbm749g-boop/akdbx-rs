@@ -5,6 +5,8 @@ pub const PIPE_PREFIX: &str = r"\\.\pipe\";
 pub const CAPTURE_SUFFIX: &str = "-capture";
 /// The SSH agent pipe has the name of the broker's request pipe and this suffix.
 pub const AGENT_SUFFIX: &str = "-ssh";
+/// The first word of a command line that runs without a console window, for the logon task.
+pub const BACKGROUND: &str = "windows-background";
 const MAX_NAME: usize = 160;
 
 pub const BAD_PIPE: &str = r"Windows --socket must be a local \\.\pipe\akdbx-NAME pipe";

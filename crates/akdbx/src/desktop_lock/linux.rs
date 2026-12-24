@@ -311,7 +311,6 @@ mod tests {
     use super::*;
     use crate::desktop_lock::Stop;
     use std::cell::{Cell, RefCell};
-    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
 
     /// The states and the number of locks that a source reported until it ended.
@@ -327,8 +326,7 @@ mod tests {
     fn tools(folder: &Path, gdbus: &str, inhibit: &str) -> Tools {
         let script = |name: &str, text: &str| {
             let path = folder.join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{text}\n")).unwrap();
-            std::fs::set_permissions(&path, PermissionsExt::from_mode(0o700)).unwrap();
+            crate::testing::write_program(&path, &format!("#!/bin/sh\n{text}\n"));
             path
         };
         Tools { gdbus: script("gdbus", gdbus), inhibit: script("inhibit", inhibit) }

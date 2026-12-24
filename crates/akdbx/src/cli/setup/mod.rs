@@ -18,6 +18,8 @@ mod prompter;
 mod stages;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
+#[cfg(windows)]
+mod windows;
 
 pub use prompter::Prompter;
 
@@ -869,16 +871,11 @@ const STOPPED: &str = "\nakdbx setup stopped; nothing more was changed. Run it a
 
 /// Ctrl+C ends the run with a message. Every file is written complete before it gets its name, so the end can come
 /// at any time.
-#[cfg(unix)]
 fn stop_on_interrupt() {
-    if let Ok(mut signals) = signal_hook::iterator::Signals::new([signal_hook::consts::SIGINT]) {
-        std::thread::spawn(move || {
-            if signals.forever().next().is_some() {
-                super::output::warn(STOPPED.trim_end_matches('\n'));
-                std::process::exit(130);
-            }
-        });
-    }
+    super::process::on_interrupt(|| {
+        super::output::warn(STOPPED.trim_end_matches('\n'));
+        std::process::exit(130);
+    });
 }
 
 /// `akdbx setup` on this computer.
@@ -901,7 +898,6 @@ pub fn run(args: &Matches, client: &Client, socket_explicit: bool, origin: Optio
     if named || program.to_str().is_none() || home.to_str().is_none() {
         return super::output::stop("akdbx setup: a path is not valid UTF-8");
     }
-    #[cfg(unix)]
     stop_on_interrupt();
     let environment: HashMap<String, String> = std::env::vars_os()
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))

@@ -238,3 +238,25 @@ mod tests {
         assert_eq!(error, "--frame-url-file: expected a complete HTTPS frame URL; request not sent");
     }
 }
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use crate::testing::{private_folder, share, write_private};
+
+    #[test]
+    fn only_a_private_file_gives_its_line() {
+        const URL: &str = "https://forge.example.test/user/activate?code=SYNTHETIC-TOKEN#step-2";
+        let (_keep, folder) = private_folder();
+        let path = folder.join("top-url");
+        write_private(&path, format!("{URL}\r\n").as_bytes());
+        assert_eq!(read(&path, LIMIT).unwrap(), URL);
+        share(&path);
+        for path in [path, folder.join("missing")] {
+            let mut options = UrlOptions { top_url_file: Some(path), ..Default::default() };
+            let error = options.resolve("pin-password-target", None).unwrap_err();
+            let expected = "--top-url-file: could not read it as a private Windows file; request not sent";
+            assert_eq!(error, expected);
+        }
+    }
+}

@@ -3,7 +3,34 @@
 use super::*;
 use crate::extension_route::versions::{Status, valid_extension_version, version_status};
 use crate::protocol::{receive_message, send_message};
-use std::os::unix::net::UnixStream;
+
+#[cfg(unix)]
+type HostSide = std::os::unix::net::UnixStream;
+#[cfg(windows)]
+type HostSide = crate::windows::pipe::PipeConnection;
+
+/// Both ends of a connection of a native host.
+#[cfg(unix)]
+fn ends() -> (SocketHost, HostSide) {
+    let (broker_side, host_side) = HostSide::pair().unwrap();
+    (SocketHost::new(broker_side).unwrap(), host_side)
+}
+
+/// Both ends of a connection of a native host.
+#[cfg(windows)]
+fn ends() -> (PipeHost, HostSide) {
+    use crate::windows::{handle::Event, pipe};
+    let name = format!(r"\\.\pipe\akdbx-test-{}", random::hex(16));
+    let listener = pipe::Listener::new(&name).unwrap();
+    let host_side = pipe::connect(&name, None).unwrap();
+    let (stop, mut broker_side) = (Event::new().unwrap(), None);
+    let accepted = listener.accept(Some(&stop), |connection| {
+        broker_side = Some(PipeHost::new(&connection).unwrap());
+        stop.set();
+    });
+    accepted.unwrap();
+    (broker_side.unwrap(), host_side)
+}
 
 fn ping(lab: &Lab) -> Value {
     lab.bench.ask(json!({"action": "ping"}))
@@ -107,16 +134,16 @@ fn request(more: Value) -> Value {
     with(request, more)
 }
 
-fn receive(host: &mut UnixStream) -> Value {
+fn receive(host: &mut HostSide) -> Value {
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     Value::Object(receive_message(host, Some(deadline)).unwrap())
 }
 
-/// Attach over a socket and run the native host's side.
-fn attached(lab: &Lab, request: &Value, host: impl FnOnce(&mut UnixStream)) {
-    let (broker_side, mut host_side) = UnixStream::pair().unwrap();
+/// Attach over a socket or a pipe and run the native host's side.
+fn attached(lab: &Lab, request: &Value, host: impl FnOnce(&mut HostSide)) {
+    let (broker_side, mut host_side) = ends();
     std::thread::scope(|scope| {
-        let connection = Box::new(SocketHost::new(broker_side).unwrap());
+        let connection = Box::new(broker_side);
         let request = request.as_object().unwrap();
         scope.spawn(move || lab.hub().attach(&lab.bench.broker, connection, request));
         host(&mut host_side);
@@ -179,6 +206,24 @@ fn one_connection_serves_calls_and_requests() {
         assert_eq!((&answer["type"], &answer["id"]), (&json!("response"), &json!("p1")));
         assert_eq!(answer["result"]["paired"], true);
     });
+}
+
+#[test]
+fn a_closed_connection_wakes_its_reader_and_keeps_what_it_sent() {
+    let (broker_side, mut host_side) = ends();
+    let time = Duration::from_secs(20);
+    assert!(!broker_side.wait_readable(Duration::from_millis(30)));
+    broker_side.send(&json!({"type": "last"}), time).unwrap();
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(|| broker_side.receive(time).is_err());
+        std::thread::sleep(Duration::from_millis(50));
+        let start = std::time::Instant::now();
+        broker_side.close();
+        assert!(reader.join().unwrap() && start.elapsed() < Duration::from_secs(5));
+    });
+    assert!(broker_side.wait_readable(time) && broker_side.send(&json!({}), time).is_err());
+    assert_eq!(receive(&mut host_side), json!({"type": "last"}));
+    assert!(receive_message(&mut host_side, None).is_err());
 }
 
 #[test]

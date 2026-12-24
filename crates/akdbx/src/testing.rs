@@ -55,6 +55,16 @@ mod access {
         set_permissions(path, Permissions::from_mode(0o600)).expect("private");
     }
 
+    /// Write a program that a test starts. Another process writes it: a process that another test starts at this moment
+    /// would hold a copy of an own descriptor, and the system runs no file that is open for writing.
+    pub fn write_program(path: &Path, text: &str) {
+        let source = path.with_extension("source");
+        write(&source, text).expect("a file");
+        let mut install = std::process::Command::new("/usr/bin/install");
+        assert!(install.args(["-m", "700"]).args([&source, path]).status().expect("install").success());
+        std::fs::remove_file(source).expect("a file");
+    }
+
     pub fn create_private_folder(path: &Path) {
         create_dir(path).expect("a folder");
         set_permissions(path, Permissions::from_mode(0o700)).expect("private");
@@ -107,6 +117,8 @@ mod access {
     }
 }
 
+#[cfg(unix)]
+pub use access::write_program;
 pub use access::{create_private_folder, is_private, share, share_with_writers, write_private};
 
 /// The master password of a synthetic vault.

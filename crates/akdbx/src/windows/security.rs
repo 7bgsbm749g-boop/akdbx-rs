@@ -341,18 +341,8 @@ pub fn account_sid(account: &str) -> io::Result<String> {
     }
 }
 
-/// The canonical text of a local or domain account's SID.
-pub fn check_account_sid(value: &str) -> Result<(), &'static str> {
-    parse_account(value).map(|_| ())
-}
-
-/// The SID of another user account that this computer knows.
-pub fn check_client_sid(value: &str) -> Result<(), &'static str> {
-    const NOT_ANOTHER: &str = "the client SID must name another Windows user account (S-1-5-21-...)";
-    let sid = parse_account(value).map_err(|_| NOT_ANOTHER)?;
-    if own_identity().map_err(|_| NOT_ANOTHER)?.sid == value {
-        return Err(NOT_ANOTHER);
-    }
+/// The name of an account as `DOMAIN\name`, and its kind.
+fn account_name(sid: &Sid) -> io::Result<(String, SID_NAME_USE)> {
     let (mut name, mut domain) = ([0; 256], [0; 256]);
     let (mut name_size, mut domain_size) = (name.len() as u32, domain.len() as u32);
     let mut kind = SID_NAME_USE::default();
@@ -368,6 +358,30 @@ pub fn check_client_sid(value: &str) -> Result<(), &'static str> {
             &mut kind,
         )
     }
-    .map_err(|_| "the client SID names no account that this computer knows")?;
+    .map_err(os_error)?;
+    let text =
+        |units: &[u16], size: u32| String::from_utf16_lossy(units.get(..size as usize).unwrap_or_default());
+    Ok((format!(r"{}\{}", text(&domain, domain_size), text(&name, name_size)), kind))
+}
+
+/// The account of this process as `DOMAIN\name`.
+pub fn own_account() -> io::Result<String> {
+    Ok(account_name(&Sid::parse(&own_identity()?.sid)?)?.0)
+}
+
+/// The canonical text of a local or domain account's SID.
+pub fn check_account_sid(value: &str) -> Result<(), &'static str> {
+    parse_account(value).map(|_| ())
+}
+
+/// The SID of another user account that this computer knows.
+pub fn check_client_sid(value: &str) -> Result<(), &'static str> {
+    const NOT_ANOTHER: &str = "the client SID must name another Windows user account (S-1-5-21-...)";
+    let sid = parse_account(value).map_err(|_| NOT_ANOTHER)?;
+    if own_identity().map_err(|_| NOT_ANOTHER)?.sid == value {
+        return Err(NOT_ANOTHER);
+    }
+    let (_, kind) =
+        account_name(&sid).map_err(|_| "the client SID names no account that this computer knows")?;
     if kind == SidTypeUser { Ok(()) } else { Err("the client SID must name a user account, not a group") }
 }

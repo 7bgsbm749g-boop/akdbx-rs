@@ -163,7 +163,7 @@ The destination directory must already exist and have a private DACL.
 Run the helper in the broker's desktop session, under the same account and at the same integrity level:
 
 ```powershell
-akdbx windows-sinks "$private\sinks.json"
+akdbx windows-sink-helper "$private\sinks.json"
 ```
 
 Start the broker with `--secret-sinks "$private\sinks.json"`. Both processes

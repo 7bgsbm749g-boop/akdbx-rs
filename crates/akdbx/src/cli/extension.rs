@@ -201,7 +201,7 @@ fn connect(socket: Option<PathBuf>) -> Option<Box<dyn HostConnection>> {
     {
         let broker = crate::client_trust::broker_sid().ok()?;
         let connection = crate::windows::pipe::connect(socket.to_str()?, broker.as_deref()).ok()?;
-        Some(Box::new(crate::extension_route::PipeHost::new(connection)))
+        Some(Box::new(crate::extension_route::PipeHost::new(&connection).ok()?))
     }
 }
 

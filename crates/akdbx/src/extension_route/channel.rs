@@ -91,42 +91,66 @@ pub use unix::SocketHost;
 mod windows {
     use super::*;
     use crate::protocol::{receive_message, send_message};
-    use crate::windows::pipe::{PipeConnection, wait_readable};
+    use crate::windows::handle::Event;
+    use crate::windows::pipe::PipeConnection;
+    use std::io::ErrorKind::BrokenPipe;
+    use std::time::Instant;
 
-    /// A Windows pipe that a reader and a sender use at the same time. The pipe closes with its last user.
-    pub struct PipeHost(Mutex<Option<Arc<PipeConnection>>>);
+    /// The system has no wait for a pipe that leaves the bytes in it.
+    const STEP: Duration = Duration::from_millis(10);
+
+    /// A named pipe with separate ends for the reader and the senders.
+    pub struct PipeHost {
+        reader: Mutex<Option<PipeConnection>>,
+        writer: Mutex<Option<PipeConnection>>,
+        closed: Arc<Event>,
+    }
 
     impl PipeHost {
-        pub fn new(connection: PipeConnection) -> Self {
-            PipeHost(Mutex::new(Some(Arc::new(connection))))
+        pub fn new(connection: &PipeConnection) -> std::io::Result<Self> {
+            let closed = Arc::new(Event::new()?);
+            let end = || connection.split(closed.clone()).map(|end| Mutex::new(Some(end)));
+            Ok(PipeHost { reader: end()?, writer: end()?, closed: closed.clone() })
         }
 
-        fn pipe(&self) -> std::result::Result<Arc<PipeConnection>, ProtocolError> {
-            self.0.lock().clone().ok_or(ProtocolError::Refused("connection closed"))
+        fn is_waiting(&self) -> bool {
+            self.reader.lock().as_ref().is_some_and(PipeConnection::is_waiting)
         }
     }
 
     impl HostConnection for PipeHost {
         fn send(&self, message: &Value, timeout: Duration) -> std::result::Result<(), ProtocolError> {
-            let pipe = self.pipe()?;
-            pipe.set_timeout(Some(timeout));
-            send_message(&mut &*pipe, message)
+            let mut writer = self.writer.lock();
+            let writer = writer.as_mut().ok_or(std::io::Error::from(BrokenPipe))?;
+            writer.set_timeout(Some(timeout));
+            send_message(writer, message)
         }
 
         fn wait_readable(&self, timeout: Duration) -> bool {
-            // After the end the read reports it.
-            self.pipe().map_or(true, |pipe| wait_readable(&pipe, timeout))
+            let deadline = Instant::now() + timeout;
+            while self.is_waiting() {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return false;
+                }
+                self.closed.wait(STEP.min(left));
+            }
+            // After an error the read reports the end of the connection.
+            true
         }
 
         fn receive(&self, timeout: Duration) -> std::result::Result<Object, ProtocolError> {
-            let pipe = self.pipe()?;
-            // Both directions share one time limit, so it stays the same during a message.
-            pipe.set_timeout(Some(timeout));
-            receive_message(&mut &*pipe, None)
+            let mut reader = self.reader.lock();
+            let reader = reader.as_mut().ok_or(std::io::Error::from(BrokenPipe))?;
+            receive_message(reader, Some(Instant::now() + timeout))
         }
 
         fn close(&self) {
-            self.0.lock().take();
+            // A thread that reads or writes stops at once and frees its end. A disconnect of the pipe would discard
+            // what the host has not read yet; the end of the last handle does not.
+            self.closed.set();
+            *self.reader.lock() = None;
+            *self.writer.lock() = None;
         }
     }
 }

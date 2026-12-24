@@ -137,6 +137,25 @@ fn finish(child: &mut Child, until: Instant) -> io::Result<Option<Finished>> {
     }
 }
 
+/// Run this at the first Ctrl-C, instead of the end of the process.
+pub fn on_interrupt(action: impl FnOnce() + Send + 'static) {
+    #[cfg(unix)]
+    if let Ok(mut signals) = signal_hook::iterator::Signals::new([signal_hook::consts::SIGINT]) {
+        thread::spawn(move || {
+            if signals.forever().next().is_some() {
+                action();
+            }
+        });
+    }
+    #[cfg(windows)]
+    if let Ok(event) = crate::windows::console::interrupt() {
+        thread::spawn(move || {
+            while !event.wait(Duration::MAX) {}
+            action();
+        });
+    }
+}
+
 /// Where a program is on the search path of this process.
 pub fn which(name: &str) -> Option<PathBuf> {
     which_in(name, &std::env::var_os("PATH")?)

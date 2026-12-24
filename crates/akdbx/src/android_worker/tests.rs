@@ -2,9 +2,8 @@
 //! that real processes own the sockets.
 
 use super::*;
-use crate::testing::private_folder;
+use crate::testing::{private_folder, write_program};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 
@@ -81,10 +80,7 @@ impl Setup {
         let program = std::env::current_exe().unwrap();
         let again = format!("'{}' --exact android_worker::tests::synthetic_program", program.display());
         let log = folder.join("log");
-        let write = |path: &Path, text: String| {
-            std::fs::write(path, text).unwrap();
-            std::fs::set_permissions(path, PermissionsExt::from_mode(0o700)).unwrap();
-        };
+        let write = |path: &Path, text: String| write_program(path, &text);
         let adb = folder.join("adb-program");
         let common = format!("#!/bin/sh\necho \"$(basename \"$0\") $*\" >> '{}'\n", log.display());
         write(
@@ -202,10 +198,15 @@ fn a_worker_ends_at_the_signal() {
 fn a_worker_refuses_a_device_that_does_not_start_as_expected() {
     let (stop, _sender) = stop();
     let ended = |answer: &str, boot: &str| {
-        let setup = Setup::new(answer, boot);
-        let error = setup.run(Duration::from_millis(100), &stop).unwrap_err().to_string();
-        assert!(!setup.folder.join("ready").exists());
-        error
+        loop {
+            let setup = Setup::new(answer, boot);
+            let error = setup.run(Duration::from_millis(100), &stop).unwrap_err();
+            assert!(!setup.folder.join("ready").exists());
+            // A process that another test starts can hold a copy of the socket that checked the port.
+            if !matches!(&error, WorkerError::Io(error) if error.kind() == io::ErrorKind::AddrInUse) {
+                break error.to_string();
+            }
+        }
     };
     // The device lets accessibility services speak passwords.
     assert_eq!(ended("echo 1", ":"), "could not verify Android password privacy setting");
