@@ -699,13 +699,9 @@ impl Stage<'_> {
         let mut changed = last && synchronize_deletions(&mut vault, self.originals)?;
         changed |= versions::ensure(&mut vault, self.ledger)?;
         if changed {
-            encrypted = crate::persistence::serialize_encrypted(&mut vault)?;
+            (encrypted, vault) = crate::persistence::serialize_verified(&mut vault)?;
             self.operation.manager.write(folder, OsStr::new("candidate-final.kdbx"), &encrypted, false)?;
             folder.rename(OsStr::new("candidate-final.kdbx"), OsStr::new(CANDIDATE))?;
-            vault = open_image(&encrypted, self.active).map_err(|error| match error {
-                crate::persistence::OpenError::Save(error) => error.into(),
-                _ => Refusal::failed(),
-            })?;
         }
         versions::verify(&vault, self.ledger)?;
         if last {

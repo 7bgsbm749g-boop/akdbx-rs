@@ -62,7 +62,11 @@ fn foreign_vaults_open_and_survive_a_save() {
         check(&name, &vault, &expected);
         let (first, second) = (vault.save(false).unwrap(), vault.save(false).unwrap());
         assert_ne!(first, second);
-        for saved in [first, second] {
+        let (third, opened) = vault.save_and_open(false).unwrap();
+        check(&name, &opened.unwrap(), &expected);
+        let (fourth, opened) = vault.save_and_open(true).unwrap();
+        check(&name, &opened.unwrap(), &expected);
+        for saved in [first, second, third, fourth] {
             check(&name, &Vault::open(&saved, password, None).unwrap(), &expected);
         }
     }

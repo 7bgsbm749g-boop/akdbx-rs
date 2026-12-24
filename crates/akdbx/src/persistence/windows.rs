@@ -1,6 +1,6 @@
 //! The vault file on Windows: folders held open, access lists, one lock and a receipt for every replacement.
 
-use super::{OpenError, SaveError, open_encrypted, serialize_encrypted};
+use super::{OpenError, SaveError, open_encrypted, serialize_verified};
 use crate::json::{self, Object, json};
 use crate::runtime::client_sid;
 use crate::unlock_keys::{UnlockKeys, open_with_keys};
@@ -580,17 +580,11 @@ impl VaultStore {
             let _scope = broker_files();
             mutate(&mut candidate)?;
         }
-        let encrypted = serialize_encrypted(&mut candidate)?;
+        let (encrypted, verified) = serialize_verified(&mut candidate)?;
         if encrypted.len() as u64 > MAX_FILE {
             let message = "encrypted vault exceeds the Windows input budget; update not saved";
             return Err(SaveError::refused(message).into());
         }
-        let verified = open_encrypted(&encrypted, candidate.password(), candidate.keyfile()).map_err(
-            |error| match error {
-                OpenError::Save(error) => error,
-                _ => SaveError::Format(akdbx_kdbx::Error::Credentials),
-            },
-        )?;
         drop(candidate);
         versions::verify(&verified, &retained).map_err(SaveError::from)?;
         {

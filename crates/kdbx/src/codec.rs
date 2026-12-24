@@ -11,6 +11,7 @@ use flate2::Compression;
 use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
 use hmac::{Hmac, Mac};
+use rayon::prelude::*;
 use sha2::{Digest, Sha256, Sha512};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -468,7 +469,11 @@ fn derive(header: &Header, composite: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error
             // Reserve first: a header that asks for more memory than there is must not end the process.
             let mut blocks: Vec<argon2::Block> = Vec::new();
             blocks.try_reserve_exact(parameters.block_count()).map_err(|_| Error::System)?;
-            blocks.resize(parameters.block_count(), argon2::Block::default());
+            // Every processor fills a part: the first write to each page of a large memory takes most of the time.
+            (0..parameters.block_count())
+                .into_par_iter()
+                .map(|_| argon2::Block::default())
+                .collect_into_vec(&mut blocks);
             let mut key = Zeroizing::new(vec![0; 32]);
             argon2::Argon2::new(algorithm, version, parameters)
                 .hash_password_into_with_memory(composite, &salt, &mut key, &mut blocks)
@@ -476,6 +481,29 @@ fn derive(header: &Header, composite: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error
             Ok(key)
         }
     }
+}
+
+/// The largest memory of a key derivation that two runs may use at the same time.
+const TWICE_MEMORY: u64 = 256 << 20;
+
+/// The result of a second run of the key derivation, with all that it depends on.
+pub(crate) struct Repeated {
+    kdf: (Kdf, Vec<u8>),
+    composite: Zeroizing<Vec<u8>>,
+    transformed: Zeroizing<Vec<u8>>,
+}
+
+/// Run the key derivation twice at the same time: one key encrypts, and the other one proves the file. A fault in
+/// one of the runs then shows, as if the file was opened later. There is no second key when the memory of two runs
+/// could be too much.
+fn derive_twice(header: &Header, composite: &[u8]) -> Result<(Zeroizing<Vec<u8>>, Option<Repeated>), Error> {
+    let kdf = header.kdf()?;
+    if matches!(kdf.0, Kdf::Argon2 { memory, .. } if memory > TWICE_MEMORY) {
+        return Ok((derive(header, composite)?, None));
+    }
+    let (first, second) = rayon::join(|| derive(header, composite), || derive(header, composite));
+    let composite = Zeroizing::new(composite.to_vec());
+    Ok((first?, second.ok().map(|transformed| Repeated { kdf, composite, transformed })))
 }
 
 /// The inner header of KDBX 4: the protected stream and the attachments.
@@ -641,6 +669,7 @@ pub(crate) fn open(
     encrypted: &[u8],
     password: Option<&str>,
     keyfile: Option<&[u8]>,
+    repeated: Option<Repeated>,
 ) -> Result<Content, Error> {
     let (header, length) = Header::parse(encrypted)?;
     let (raw_header, body) = encrypted.split_at(length);
@@ -651,7 +680,11 @@ pub(crate) fn open(
         }
     }
     let composite = keyfile::composite(password, keyfile).ok_or(Error::Credentials)?;
-    let transformed = derive(&header, &composite)?;
+    let kdf = header.kdf()?;
+    let transformed = match repeated {
+        Some(known) if known.kdf == kdf && same(&known.composite, &composite) => known.transformed,
+        _ => derive(&header, &composite)?,
+    };
     let master = master_key(&header, &transformed)?;
     let (inner, document) = if header.major >= 4 {
         open_4(&header, raw_header, &body[32..], &transformed, &master)?
@@ -755,13 +788,16 @@ fn open_3(header: &Header, body: &[u8], master: &[u8]) -> Result<Document, Error
 
 /// Encrypt with a fresh master seed, IV and stream key. `keep_salt` keeps the key derivation seed
 /// and the key made from it: the seed is a hardware key's challenge, and a new one needs its touch.
+/// `twice` also gives the key of a second derivation, for [`open`].
 pub(crate) fn save(
     content: &mut Content,
     password: Option<&str>,
     keyfile: Option<&[u8]>,
     keep_salt: bool,
-) -> Result<Vec<u8>, Error> {
+    twice: bool,
+) -> Result<(Vec<u8>, Option<Repeated>), Error> {
     let header = &mut content.header;
+    let mut repeated = None;
     let cipher = header.cipher()?;
     header.set(field::MASTER_SEED, &random(SEED)?);
     header.set(field::IV, &random(cipher.iv_length())?);
@@ -781,7 +817,11 @@ pub(crate) fn save(
             header.set(field::TRANSFORM_SEED, &salt);
         }
         let composite = keyfile::composite(password, keyfile).ok_or(Error::Credentials)?;
-        content.transformed = derive(header, &composite)?;
+        if twice {
+            (content.transformed, repeated) = derive_twice(header, &composite)?;
+        } else {
+            content.transformed = derive(header, &composite)?;
+        }
     }
     let master = master_key(header, &content.transformed)?;
     let mut output = header.build();
@@ -816,7 +856,7 @@ pub(crate) fn save(
             output.extend((block.len() as u32).to_le_bytes());
             output.extend(block);
         }
-        return Ok(output);
+        return Ok((output, repeated));
     }
     // KDBX 3.1 has no header checksum in the file itself: the encrypted XML holds the hash.
     let document = &mut content.document;
@@ -841,5 +881,65 @@ pub(crate) fn save(
         payload.extend(block);
     }
     output.extend(cipher.encrypt(&master, &iv, &payload)?);
-    Ok(output)
+    Ok((output, repeated))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_second_key_proves_only_the_vault_that_it_belongs_to() {
+        let kdfs = [
+            Kdf::Argon2 { id: true, iterations: 1, memory: 1 << 20, parallelism: 2, version: 0x13 },
+            Kdf::Aes { rounds: 10 },
+        ];
+        for kdf in kdfs {
+            let mut content = Content {
+                header: Header::new(4, Cipher::Aes256, kdf).unwrap(),
+                inner: Inner::new().unwrap(),
+                document: Document::new("KeePassFile"),
+                transformed: Zeroizing::default(),
+            };
+            let mut save = |twice| save(&mut content, Some("synthetic"), None, false, twice).unwrap();
+            let (first, known) = save(true);
+            let known = known.unwrap();
+            let again = |change: fn(&mut Repeated)| {
+                let mut copy = Repeated {
+                    kdf: known.kdf.clone(),
+                    composite: known.composite.clone(),
+                    transformed: known.transformed.clone(),
+                };
+                change(&mut copy);
+                Some(copy)
+            };
+            let open = |data: &[u8], repeated| open(data, Some("synthetic"), None, repeated);
+            assert!(open(&first, again(|_| ())).is_ok());
+            // A fault in one of the two runs.
+            let faulty = open(&first, again(|copy| copy.transformed[0] ^= 1));
+            assert_eq!(faulty.err(), Some(Error::Credentials));
+            // A key for another password or another seed is not used.
+            assert!(open(&first, again(|copy| (copy.composite[0], copy.transformed[0]) = (0, 0))).is_ok());
+            let (second, none) = save(false);
+            assert!(none.is_none());
+            assert!(open(&second, again(|_| ())).is_ok());
+            assert_eq!(
+                super::open(&first, Some("other"), None, again(|_| ())).err(),
+                Some(Error::Credentials)
+            );
+        }
+    }
+
+    #[test]
+    fn a_large_key_derivation_never_runs_twice_at_once() {
+        let kdf = Kdf::Argon2 {
+            id: false,
+            iterations: 1,
+            memory: TWICE_MEMORY + 1024,
+            parallelism: 4,
+            version: 0x13,
+        };
+        let header = Header::new(4, Cipher::Aes256, kdf).unwrap();
+        assert!(derive_twice(&header, &[0; 32]).unwrap().1.is_none());
+    }
 }

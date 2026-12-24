@@ -163,14 +163,30 @@ fn requires_minor_1(vault: &Vault) -> bool {
 /// Encrypt a candidate with fresh seeds. A vault with a hardware key keeps its key derivation seed: that is
 /// the key's challenge, and the broker holds only the response to it.
 pub fn serialize_encrypted(vault: &mut Vault) -> Result<Vec<u8>, SaveError> {
+    let keep_salt = prepare_format(vault)?;
+    vault.save(keep_salt).map_err(SaveError::Format)
+}
+
+/// [`serialize_encrypted`], and the vault read back from the new bytes, which proves them.
+pub fn serialize_verified(vault: &mut Vault) -> Result<(Vec<u8>, Vault), SaveError> {
+    let keep_salt = prepare_format(vault)?;
+    let (encrypted, opened) = vault.save_and_open(keep_salt).map_err(SaveError::Format)?;
+    let opened = opened.map_err(|error| match OpenError::from(error) {
+        OpenError::Save(error) => error,
+        _ => SaveError::Format(akdbx_kdbx::Error::Credentials),
+    })?;
+    Ok((encrypted, opened))
+}
+
+/// Give the vault the format that its elements need. The result says whether a save keeps the key derivation seed.
+fn prepare_format(vault: &mut Vault) -> Result<bool, SaveError> {
     let (major, minor) = vault.version();
     let requires_41 = requires_minor_1(vault);
     if major >= 4 {
         if requires_41 {
             vault.set_minor_version(minor.max(1));
         }
-        let keep = unlock_keys::uses_hardware_key(vault.keyfile());
-        return vault.save(keep).map_err(SaveError::Format);
+        return Ok(unlock_keys::uses_hardware_key(vault.keyfile()));
     }
     let doc = vault.doc();
     let custom_data = doc.descendants(doc.root()).into_iter().any(|node| {
@@ -182,7 +198,7 @@ pub fn serialize_encrypted(vault: &mut Vault) -> Result<Vec<u8>, SaveError> {
         return Err(SaveError::refused("metadata requires KDBX 4; target not replaced"));
     }
     compact_binaries(vault)?;
-    vault.save(false).map_err(SaveError::Format)
+    Ok(false)
 }
 
 /// Number the attachments of a KDBX 3 vault from 0 in order, for programs that index them by position.

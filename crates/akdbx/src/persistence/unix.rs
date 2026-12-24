@@ -2,7 +2,7 @@
 
 #![allow(clippy::unnecessary_cast)] // The field types differ between Linux and macOS.
 
-use super::{OpenError, SaveError, open_encrypted, serialize_encrypted};
+use super::{OpenError, SaveError, open_encrypted, serialize_verified};
 use crate::json::{self, Object, json};
 use crate::runtime::{self, FOLDER_FLAGS, client_uid, own_uid, serves_another_user};
 use crate::unlock_keys::{UnlockKeys, open_with_keys};
@@ -695,13 +695,7 @@ impl VaultStore {
         }
         let mut candidate = vault.clone();
         mutate(&mut candidate)?;
-        let encrypted = serialize_encrypted(&mut candidate)?;
-        let verified = open_encrypted(&encrypted, candidate.password(), candidate.keyfile()).map_err(
-            |error| match error {
-                OpenError::Save(error) => error,
-                _ => SaveError::Format(akdbx_kdbx::Error::Credentials),
-            },
-        )?;
+        let (encrypted, verified) = serialize_verified(&mut candidate)?;
         drop(candidate);
         versions::verify(&verified, &retained).map_err(SaveError::from)?;
         verify(&verified)?;

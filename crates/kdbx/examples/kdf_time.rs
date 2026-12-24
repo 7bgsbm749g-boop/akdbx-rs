@@ -1,12 +1,22 @@
-//! Time one key derivation with a strong profile: Argon2d, 119 rounds, 64 MiB, 2 lanes.
+//! Time key derivations with Argon2d: `kdf_time [ROUNDS] [MIB] [LANES]`, by default a strong profile.
 
 use akdbx_kdbx::{Cipher, Kdf, Vault};
 use std::time::Instant;
 
 fn main() {
-    let kdf = Kdf::Argon2 { id: false, iterations: 119, memory: 64 << 20, parallelism: 2, version: 0x13 };
+    let mut numbers = std::env::args().skip(1).map(|word| word.parse().expect("a number"));
+    let mut next = |default| numbers.next().unwrap_or(default);
+    let (iterations, memory, lanes) = (next(119), next(64) << 20, next(2));
+    let parallelism = u32::try_from(lanes).expect("lanes");
+    let kdf = Kdf::Argon2 { id: false, iterations, memory, parallelism, version: 0x13 };
     let mut vault = Vault::create(Some("synthetic"), None, Cipher::Aes256, kdf, 4).expect("vault");
-    let start = Instant::now();
-    vault.save(false).expect("save");
-    println!("{:.2} s", start.elapsed().as_secs_f64());
+    let mut times: Vec<f64> = (0..5)
+        .map(|_| {
+            let start = Instant::now();
+            vault.save(false).expect("save");
+            start.elapsed().as_secs_f64() * 1000.0
+        })
+        .collect();
+    times.sort_by(f64::total_cmp);
+    println!("{:.0} ms (fastest {:.0}, slowest {:.0})", times[2], times[0], times[4]);
 }

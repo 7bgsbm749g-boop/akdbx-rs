@@ -61,7 +61,7 @@ pub struct NewEntry<'a> {
 impl Vault {
     pub fn open(encrypted: &[u8], password: Option<&str>, keyfile: Option<&[u8]>) -> Result<Vault, Error> {
         Ok(Vault {
-            content: codec::open(encrypted, password, keyfile)?,
+            content: codec::open(encrypted, password, keyfile, None)?,
             password: password.map(|value| Zeroizing::new(value.to_owned())),
             keyfile: keyfile.map(|value| Zeroizing::new(value.to_vec())),
         })
@@ -105,13 +105,22 @@ impl Vault {
 
     /// Encrypt with fresh seeds. `keep_salt` keeps the key derivation seed for a hardware key.
     pub fn save(&mut self, keep_salt: bool) -> Result<Vec<u8>, Error> {
+        Ok(self.encrypt(keep_salt, false)?.0)
+    }
+
+    /// [`Vault::save`], and the vault that these bytes give when they are opened again. The key that opens them
+    /// comes from a key derivation of its own, which can run beside the one that encrypts.
+    pub fn save_and_open(&mut self, keep_salt: bool) -> Result<(Vec<u8>, Result<Vault, Error>), Error> {
+        let (encrypted, repeated) = self.encrypt(keep_salt, true)?;
+        let opened = codec::open(&encrypted, self.password(), self.keyfile(), repeated)
+            .map(|content| Vault { content, password: self.password.clone(), keyfile: self.keyfile.clone() });
+        Ok((encrypted, opened))
+    }
+
+    fn encrypt(&mut self, keep_salt: bool, twice: bool) -> Result<(Vec<u8>, Option<codec::Repeated>), Error> {
         let password = self.password.as_ref().map(|value| value.as_str());
-        codec::save(
-            &mut self.content,
-            password,
-            self.keyfile.as_ref().map(|value| value.as_slice()),
-            keep_salt,
-        )
+        let keyfile = self.keyfile.as_ref().map(|value| value.as_slice());
+        codec::save(&mut self.content, password, keyfile, keep_salt, twice)
     }
 
     /// The major and minor format version.
