@@ -14,8 +14,8 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::LazyLock;
 
-pub const PATH: &str = "src/akdbx/card_processors.json";
-pub const SUBMITTERS_PATH: &str = "src/akdbx/card_processor_submitters";
+pub const PATH: &str = "crates/akdbx/assets/card_processors.json";
+pub const SUBMITTERS_PATH: &str = "crates/akdbx/assets/card_processor_submitters";
 pub const NAMESPACE: &str = "akdbx-card-processor";
 pub const MESSAGE_HEADER: &str = "akdbx card processor list v1";
 pub const MAX_RECORDS: usize = 256;
