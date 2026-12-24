@@ -433,9 +433,6 @@ impl Lab {
     fn run_with(&self, options: &Options, key: &ApiKey, runner: Runner<'_>) -> (i32, Value) {
         let (now, sleeper) = (self.now.clone(), self.now.clone());
         *now.lock() = START;
-        let package = self.folder.join("package");
-        fs::create_dir_all(&package).unwrap();
-        fs::write(package.join("code.js"), "x").unwrap();
         let setup = Setup {
             api_base: &format!("{}/api/v5/", self.server.origin),
             ca_file: Some(&self.ca_file),
@@ -443,7 +440,7 @@ impl Lab {
             sleep: &move |seconds| *sleeper.lock() += seconds,
             clock: Clock::new(move || *now.lock()),
             wall_clock: Clock::wall(),
-            source: &|build| source_archive(&package, "0.0.1", &build.version, &build.xpi),
+            source: &|build| source_archive(&build.version, &build.xpi),
         };
         let result = run(options, key, NAME, &self.build, &setup);
         let shown = json::compact(&result.1);
@@ -490,7 +487,7 @@ fn the_build_is_uploaded_unlisted_and_the_signed_file_is_saved() {
     let source = version.source.as_ref().unwrap();
     let source = zip::Archive::open(source).unwrap();
     let names: Vec<&str> = source.entries.iter().map(|entry| entry.name.as_str()).collect();
-    assert_eq!(names, ["BUILD.md", "rebuild.py", "akdbx/code.js"]);
+    assert!(["BUILD.md", "rebuild.py", "fill_extension/content.js"].iter().all(|name| names.contains(name)));
     // The lookup by version string, then the author's version list, then the upload.
     let base = format!("/api/v5/addons/addon/{ADD_ON_ID}/");
     let calls: Vec<(&str, &str)> =
@@ -849,30 +846,54 @@ fn options_are_read() {
 }
 
 #[test]
-fn the_source_archive_has_the_notes_and_the_package() {
-    let (_keep, folder) = private_folder();
-    for name in ["b.py", "a/x.js", "a.css", "a/__pycache__/x.py", "c.pyc", "jsQR.LICENSE", ".hidden/n.txt"] {
-        fs::create_dir_all(folder.join(name).parent().unwrap()).unwrap();
-        fs::write(folder.join(name), name).unwrap();
-    }
-    let data = source_archive(&folder, "9.9.9", VERSION, b"xpi").unwrap();
+fn the_source_archive_has_the_notes_and_the_files_of_the_add_on() {
+    let build = Build::current().unwrap();
+    let data = source_archive(&build.version, &build.xpi).unwrap();
     let archive = zip::Archive::open(&data).unwrap();
-    let names: Vec<&str> = archive.entries.iter().map(|entry| entry.name.as_str()).collect();
+    let files: BTreeMap<&str, Vec<u8>> =
+        archive.entries.iter().map(|entry| (entry.name.as_str(), archive.read(entry).unwrap())).collect();
+    let folders: BTreeSet<&str> = files.keys().map(|name| name.split('/').next().unwrap()).collect();
     assert_eq!(
-        names,
-        [
-            "BUILD.md",
-            "rebuild.py",
-            "akdbx/.hidden/n.txt",
-            "akdbx/a/x.js",
-            "akdbx/a.css",
-            "akdbx/b.py",
-            "akdbx/jsQR.LICENSE",
-        ]
+        folders.into_iter().collect::<Vec<_>>(),
+        ["BUILD.md", "config.js", "fill_extension", "jsQR", "parts", "rebuild.py"]
     );
-    let notes = String::from_utf8(archive.read(&archive.entries[0]).unwrap()).unwrap();
-    let hash = versions::hex(&Sha256::digest(b"xpi"));
-    assert!(notes.contains(VERSION) && notes.contains("9.9.9") && notes.contains(&hash));
-    let script = String::from_utf8(archive.read(&archive.entries[1]).unwrap()).unwrap();
-    assert!(script.contains("built_version() != '1.2.3.4'") && !script.contains("{{"));
+    // Everything that the add-on has as it is in the source.
+    for (name, data) in &build.files {
+        let places = [name.clone(), format!("fill_extension/{name}"), format!("jsQR/{name}")];
+        let source = places.iter().find_map(|name| files.get(name.as_str())).unwrap();
+        assert_eq!(source == data, !["content.js", "manifest.json"].contains(&name.as_str()), "{name}");
+    }
+    let text = |name: &str| std::str::from_utf8(&files[name]).unwrap();
+    let hash = versions::sha256_hex(&build.xpi);
+    assert!([&build.version, crate::VERSION, &hash].iter().all(|part| text("BUILD.md").contains(*part)));
+    let constants = format!("VERSION, SHA256 = '{}', '{hash}'", build.version);
+    assert!(text("rebuild.py").contains(&constants) && !text("rebuild.py").contains("{{"));
+}
+
+/// The reviewers run this script with nothing but Python.
+#[cfg(unix)]
+#[test]
+fn the_reviewers_build_the_same_add_on() {
+    let Some(python) = crate::cli::process::which("python3") else { return };
+    let build = Build::current().unwrap();
+    let data = source_archive(&build.version, &build.xpi).unwrap();
+    let (_keep, folder) = private_folder();
+    let archive = zip::Archive::open(&data).unwrap();
+    for entry in &archive.entries {
+        let path = folder.join("source").join(&entry.name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, archive.read(entry).unwrap()).unwrap();
+    }
+    let output = folder.join("out");
+    let arguments = [python, "-I".into(), folder.join("source/rebuild.py"), output.clone()];
+    let argv = arguments.map(|word| word.into_os_string().into_string().unwrap());
+    let done = crate::cli::process::run(&argv, crate::cli::process::Limits::seconds(60)).unwrap();
+    assert_eq!(done.status, 0, "{}", done.stderr);
+    assert_eq!(fs::read(folder.join("out.xpi")).unwrap(), build.xpi);
+    let written: BTreeMap<String, Vec<u8>> = fs::read_dir(output)
+        .unwrap()
+        .map(|item| item.unwrap())
+        .map(|item| (item.file_name().into_string().unwrap(), fs::read(item.path()).unwrap()))
+        .collect();
+    assert_eq!(written, build.files);
 }

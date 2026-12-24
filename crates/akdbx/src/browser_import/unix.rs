@@ -194,15 +194,6 @@ pub struct Places<'a> {
     pub config: &'a Path,
 }
 
-fn quote_for_shell(text: &str) -> String {
-    let is_safe = |c: char| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c);
-    if !text.is_empty() && text.chars().all(is_safe) {
-        text.to_owned()
-    } else {
-        format!("'{}'", text.replace('\'', r#"'"'"'"#))
-    }
-}
-
 /// macOS: Finder starts the browser, and so the host, without the environment of the shell that installed it. A
 /// launcher restores the folder of the configuration. `None` when none is needed.
 fn launcher(executable: &Path, config: &Path) -> Result<Option<(PathBuf, String)>> {
@@ -214,7 +205,7 @@ fn launcher(executable: &Path, config: &Path) -> Result<Option<(PathBuf, String)
 }
 
 fn launcher_script(executable: &Path, config_home: &Path) -> String {
-    let quote = |path: &Path| quote_for_shell(&path.to_string_lossy());
+    let quote = |path: &Path| crate::cli::shell::quote(&path.to_string_lossy());
     format!("#!/bin/sh\nexport XDG_CONFIG_HOME={}\nexec {} \"$@\"\n", quote(config_home), quote(executable))
 }
 
@@ -422,6 +413,6 @@ mod tests {
             "#!/bin/sh\nexport XDG_CONFIG_HOME=/home/jo/.settings\nexec '/opt/it'\"'\"'s here/akdbx-browser-import' \
              \"$@\"\n"
         );
-        assert_eq!(quote_for_shell(""), "''");
+        assert_eq!(crate::cli::shell::quote(""), "''");
     }
 }

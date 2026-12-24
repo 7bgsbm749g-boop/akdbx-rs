@@ -181,7 +181,8 @@ impl PipeConnection {
 
 impl Read for &PipeConnection {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        match self.receive(buffer) {
+        // The trait for time limits has a method of the same name, which reads through this one.
+        match PipeConnection::receive(self, buffer) {
             Err(error)
                 if [ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_NOT_CONNECTED]
                     .iter()
@@ -221,6 +222,13 @@ impl Write for PipeConnection {
 }
 
 impl Timed for PipeConnection {
+    fn read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        self.set_timeout(timeout);
+        Ok(())
+    }
+}
+
+impl Timed for &PipeConnection {
     fn read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
         self.set_timeout(timeout);
         Ok(())

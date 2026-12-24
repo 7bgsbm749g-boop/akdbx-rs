@@ -23,6 +23,7 @@ const VERSION: u16 = 20;
 const NEWEST_VERSION: u8 = 63;
 /// The archive comes from a Unix system, so its file modes count.
 const UNIX: u16 = 3;
+const STORED: u16 = 0;
 const DEFLATED: u16 = 8;
 
 fn checksum(data: &[u8]) -> u32 {
@@ -45,24 +46,43 @@ fn too_large<E>(_: E) -> io::Error {
 
 /// An archive of compressed files, only readable by their owner.
 pub fn compressed<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> io::Result<Vec<u8>> {
-    let (mut output, mut directory, mut count) = (Vec::new(), Vec::new(), 0_u16);
-    for (name, data) in files {
+    let deflate = |data: &'a [u8]| {
         let mut packed = Vec::new();
         DeflateEncoder::new(data, Compression::default()).read_to_end(&mut packed)?;
+        Ok(packed)
+    };
+    archive(files, DEFLATED, 0o600, deflate)
+}
+
+/// An archive of uncompressed files that everyone can read. Its bytes depend only on the files.
+pub fn stored<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> io::Result<Vec<u8>> {
+    archive(files, STORED, 0o644, Ok)
+}
+
+fn archive<'a, D: AsRef<[u8]>>(
+    files: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+    method: u16,
+    mode: u32,
+    pack: impl Fn(&'a [u8]) -> io::Result<D>,
+) -> io::Result<Vec<u8>> {
+    let (mut output, mut directory, mut count) = (Vec::new(), Vec::new(), 0_u16);
+    for (name, data) in files {
+        let packed = pack(data)?;
+        let packed = packed.as_ref();
         let offset = u32::try_from(output.len()).map_err(too_large)?;
         let mut shared = Vec::new();
-        put(&mut shared, &[VERSION, if name.is_ascii() { 0 } else { UTF_8_NAME }, DEFLATED, 0, DATE]);
+        put(&mut shared, &[VERSION, if name.is_ascii() { 0 } else { UTF_8_NAME }, method, 0, DATE]);
         let packed_size = u32::try_from(packed.len()).map_err(too_large)?;
         put_long(&mut shared, &[checksum(data), packed_size, u32::try_from(data.len()).map_err(too_large)?]);
         // The length of the name, and no extra field.
         put(&mut shared, &[u16::try_from(name.len()).map_err(too_large)?, 0]);
-        output.extend([LOCAL, &shared, name.as_bytes(), &packed].concat());
+        output.extend([LOCAL, &shared, name.as_bytes(), packed].concat());
         directory.extend(CENTRAL);
         put(&mut directory, &[UNIX << 8 | VERSION]);
         directory.extend(shared);
         // No comment, the first disk and no internal attributes.
         put(&mut directory, &[0, 0, 0]);
-        put_long(&mut directory, &[0o600 << 16, offset]);
+        put_long(&mut directory, &[mode << 16, offset]);
         directory.extend(name.as_bytes());
         count = count.checked_add(1).ok_or_else(|| too_large(()))?;
     }
@@ -276,7 +296,7 @@ impl<'a> Archive<'a> {
         let packed = fields.0.get(..usize::try_from(entry.packed_size).ok()?)?;
         let mut content = Vec::new();
         match entry.method {
-            0 => content.extend(packed.iter().take(usize::try_from(entry.size).ok()?)),
+            STORED => content.extend(packed.iter().take(usize::try_from(entry.size).ok()?)),
             DEFLATED => match DeflateDecoder::new(packed).take(entry.size).read_to_end(&mut content) {
                 Err(error) if error.kind() != io::ErrorKind::UnexpectedEof => return None,
                 _ => {}
@@ -298,12 +318,16 @@ mod tests {
             [("a.txt", b"one"), ("folder/\u{e9}.js", large.as_bytes()), ("empty", b"")];
         let data = compressed(files).unwrap();
         assert!(data.len() < 1000);
+        let plain = stored(files).unwrap();
+        assert!(plain.windows(large.len()).any(|part| part == large.as_bytes()));
         for before in [&b""[..], b"data before the archive"] {
-            let moved = [before, &data].concat();
-            let archive = Archive::open(&moved).unwrap();
-            let found: Vec<_> =
-                archive.entries.iter().map(|entry| (entry.name.as_str(), archive.read(entry))).collect();
-            assert_eq!(found, files.map(|(name, data)| (name, Some(data.to_vec()))));
+            for data in [&data, &plain] {
+                let moved = [before, data].concat();
+                let archive = Archive::open(&moved).unwrap();
+                let found: Vec<_> =
+                    archive.entries.iter().map(|entry| (entry.name.as_str(), archive.read(entry))).collect();
+                assert_eq!(found, files.map(|(name, data)| (name, Some(data.to_vec()))));
+            }
         }
         assert!(Archive::open(&compressed([]).unwrap()).unwrap().entries.is_empty());
     }

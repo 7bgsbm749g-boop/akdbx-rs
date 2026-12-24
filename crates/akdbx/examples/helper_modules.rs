@@ -299,13 +299,6 @@ mod helper {
                     json!(true)
                 })
             }
-            "source" => {
-                let xpi = bytes(&call["xpi"]);
-                let (package, number) = (path(call, "package"), text(call, "number"));
-                answer(signing::source_archive(&package, number, text(call, "version"), &xpi), |data| {
-                    shown(&data)
-                })
-            }
             "request" => request(call),
             "install" => install(call),
             "session" => session(call),

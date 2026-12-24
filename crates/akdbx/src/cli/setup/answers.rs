@@ -4,33 +4,25 @@
 //! change comes with `--yes` only from a flag of this run; at a terminal the earlier answer is the default of the
 //! question.
 
-use super::{
-    ACCESS, BROWSERS, CHROMIUM_BROWSERS, End, Setup, is_chromium, read_regular, real_path, refused, text_of,
-};
+use super::{ACCESS, BROWSERS, CHROMIUM_BROWSERS, End, Setup, is_chromium, real_path, refused, text_of};
 use crate::args::{self, repr};
+use crate::extension_host::build::EXTENSION_KEY;
+use crate::extension_host::install::read_regular;
+use crate::extension_route::FIREFOX_EXTENSION_ID;
 use crate::json::{Value, json};
 use crate::site_url::UrlParts;
 use std::path::{Path, PathBuf};
-
-/// The public key in the manifest of the Chromium build; it fixes the extension ID.
-pub(super) const EXTENSION_KEY: &str = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxc7bzfI9oXFOvC2UNIVQYcoX5EZ++4YevmQbMTCKPJYgDb91uJ80Z3Kd\
-     AOlAyV2inpkrCPI2LMaJuhex3+cep32fMlPDdVyMf/Q/bp0jND91nrxT1C3ZHiM52GrKBDWnjR+E8gQ1q/nQM+7g22VY53oPfae\
-     hsdiTXfZxHcsz4SUkdA4efd/CZX2XXofRB1mYxKjmtm2RUG5uBFp5OHmjoj3mhLEwR8pOxyN99gxkRcsaOTCQ45HQXzjXJs124yA\
-     GzXx8B9Fuebbl4bXS9E7pNc0rmz5Mriq5BciZcI/UamdIVqyTSGHSPwa+PZAC2OUd1Iv7qG7YEpnqxBbBi8GQtQIDAQAB";
-pub const FIREFOX_ID: &str = "akdbx@akdbx.org";
 
 /// An origin, with its host and port.
 type ExplicitOrigin = (String, (String, u16));
 
 /// The format of the extension in a folder: `chrome` or `firefox`.
 fn extension_format(folder: &Path) -> Option<&'static str> {
-    const LIMIT: u64 = 64 * 1024;
-    let data =
-        read_regular(&folder.join("manifest.json"), LIMIT).filter(|data| data.len() as u64 <= LIMIT)?;
+    let data = read_regular(&folder.join("manifest.json"), 64 * 1024)?;
     let manifest: Value = serde_json::from_slice(&data).ok()?;
     if manifest["key"] == EXTENSION_KEY {
         Some("chrome")
-    } else if manifest["browser_specific_settings"]["gecko"]["id"] == FIREFOX_ID {
+    } else if manifest["browser_specific_settings"]["gecko"]["id"] == FIREFOX_EXTENSION_ID {
         Some("firefox")
     } else {
         None

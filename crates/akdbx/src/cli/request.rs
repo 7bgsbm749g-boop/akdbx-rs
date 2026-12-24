@@ -9,7 +9,7 @@ use crate::json::{Object, Value, json};
 use crate::percent::decode_query;
 use crate::protocol::ProtocolError;
 use crate::relay::{os_error_name, os_error_text};
-use crate::site_url::UrlParts;
+use crate::site_url::{UrlParts, https_origin};
 use std::fmt;
 use std::io;
 use std::net::TcpStream;
@@ -411,6 +411,13 @@ pub fn same_origin(first: &str, second: &str) -> bool {
     let identity = |origin| UrlParts::parse(origin).ok().and_then(|origin| identity(&origin));
     let first = identity(first);
     first.is_some() && first == identity(second)
+}
+
+/// The origin as a browser writes it: in lower case and without the default port. `None` for what is no HTTPS origin.
+pub fn browser_origin(origin: &str) -> Option<String> {
+    let origin = origin.trim_end_matches('/');
+    let is_bare = UrlParts::parse(origin).is_ok_and(|parts| crate::relay::is_bare_origin(&parts));
+    is_bare.then(|| https_origin(&format!("{origin}/")).ok()).flatten().map(|origin| origin.to_string())
 }
 
 fn invalid<T>(message: &str) -> Result<T> {

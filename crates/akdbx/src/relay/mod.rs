@@ -29,8 +29,8 @@ pub use certificate::{
 };
 pub use client::{ClientOptions, Event, MAX_STREAMS, RelayClient, ReloadTls};
 pub use folder::{
-    FolderError, Held, LockError, MAX_FILE, PrivateFolder, os_error_name, os_error_text, state_directory,
-    strerror,
+    FolderError, Held, LockError, MAX_FILE, PrivateFolder, os_error_name, os_error_text, path_error,
+    state_directory, strerror,
 };
 pub use store::{RelayConfig, RelayStore, default_directory, saved_origin};
 pub use tls::client_config;

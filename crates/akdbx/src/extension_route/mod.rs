@@ -38,6 +38,8 @@ pub mod seal;
 pub(crate) mod tests;
 pub mod versions;
 
+#[cfg(windows)]
+pub use channel::PipeHost;
 #[cfg(unix)]
 pub use channel::SocketHost;
 pub use channel::{Channel, HostConnection};

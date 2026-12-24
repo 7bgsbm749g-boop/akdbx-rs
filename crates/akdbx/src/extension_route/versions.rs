@@ -3,6 +3,7 @@
 //! The extension has a version of its own, `MAJOR.MINOR.PATCH`. A build adds a fourth part from its contents, and a
 //! loaded extension reports all four parts. An older extension never gets a request that it does not know.
 
+pub use crate::extension_host::build::built_version;
 use crate::json::Value;
 use std::sync::LazyLock;
 
@@ -56,17 +57,6 @@ pub static EXTENSION_VERSION: LazyLock<String> = LazyLock::new(|| {
         .expect("the packaged manifest is JSON");
     manifest["version"].as_str().expect("the packaged manifest has a version").to_owned()
 });
-
-/// The fourth part of the version: the first 16 bits of the hash over the files of the built extension.
-/// `tools/extension_interop.py` checks it, and a changed asset needs a new number.
-const BUILD: u16 = 11;
-
-static BUILT_VERSION: LazyLock<String> = LazyLock::new(|| format!("{}.{BUILD}", *EXTENSION_VERSION));
-
-/// The version that an extension built by this program reports.
-pub fn built_version() -> &'static str {
-    &BUILT_VERSION
-}
 
 /// The parts of a reported version: three numbers of at most five digits, and maybe a build of at most nine.
 fn parse(version: &str) -> Option<Version> {

@@ -1,18 +1,18 @@
 //! The stages of setup, except for the login service.
 
-use super::answers::FIREFOX_ID;
-use super::host::{Capture, extension_version};
+use super::host::Capture;
 use super::{
     ACCESS, Applied, BROWSERS, End, Found, Platform, SERVICE_NAME, Setup, TASK_NAME, is_chromium,
     make_folder, same_folder, text_of, value_text,
 };
 use crate::cli::process::Limits;
-use crate::cli::request::DEFAULT_UNLOCK_ORIGIN;
+use crate::cli::request::{DEFAULT_UNLOCK_ORIGIN, browser_origin};
 use crate::cli::shell;
+use crate::extension_route::{EXTENSION_ID, EXTENSION_VERSION, FIREFOX_EXTENSION_ID};
 use crate::json::{Object, Value, json};
 use crate::local_https::local_origin;
 use crate::native_merge;
-use crate::site_url::{UrlParts, https_origin};
+use crate::site_url::UrlParts;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -23,7 +23,6 @@ const DECRYPTING_WARNING: &str = "WARNING: a proxy that decrypts HTTPS (for exam
 const NOTIFICATIONS: &str = "Unlock notifications: an agent can register a one-shot HTTPS webhook with 'akdbx \
      subscribe-unlock --webhook-url-file FILE' and end its turn; the broker posts one event when the vault is \
      unlocked (no polling). Nothing to set up here; see the skill's unlock-notifications reference.";
-const EXTENSION_ID: &str = "jjoamaejjkldcjcpgncoomoaagdfimhg";
 const FUNNEL_PORTS: [i64; 3] = [443, 8443, 10000];
 /// The programs of each browser on Linux.
 const LINUX_BROWSERS: [(&str, &[&str]); 6] = [
@@ -59,13 +58,6 @@ fn link_target(path: &Path) -> Place {
         Ok(target) => Place::Link(path.parent().unwrap_or(path).join(target)),
         Err(_) => Place::Other,
     }
-}
-
-/// The origin as a browser writes it: in lower case and without the default port. `None` for what is no HTTPS origin.
-fn browser_origin(origin: &str) -> Option<String> {
-    let origin = origin.trim_end_matches('/');
-    let is_bare = UrlParts::parse(origin).is_ok_and(|parts| crate::relay::is_bare_origin(&parts));
-    is_bare.then(|| https_origin(&format!("{origin}/")).ok()).flatten().map(|origin| origin.to_string())
 }
 
 impl Setup<'_> {
@@ -696,7 +688,7 @@ impl Setup<'_> {
     fn build_extension(&mut self, browser: &str) -> Result<&'static str, End> {
         let folder = self.extension_folder(browser);
         let shown = folder.display();
-        let version = extension_version();
+        let version = EXTENSION_VERSION.as_str();
         let mut result = "done";
         // The build is the same for every broker: a folder that holds exactly this program's build stays. One that
         // another version built is built again; the extension keeps its saved trust.
@@ -733,7 +725,7 @@ impl Setup<'_> {
             self.step(
                 &format!(
                     "Firefox 153 or newer: open about:debugging#/runtime/this-firefox, choose Load Temporary Add-on \
-                     and select {}. The add-on ID is {FIREFOX_ID}. For Snap or Flatpak, select a ZIP of the same build \
+                     and select {}. The add-on ID is {FIREFOX_EXTENSION_ID}. For Snap or Flatpak, select a ZIP of the same build \
                      instead: {} (after an akdbx update, pack and load the new ZIP). Load the add-on again after \
                      Firefox restarts. For a permanent installation, install the Mozilla-signed XPI from the GitHub \
                      release of this akdbx version ({}; docs/firefox.md): it is the same generic build.",

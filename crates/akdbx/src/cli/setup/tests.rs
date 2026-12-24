@@ -1,9 +1,10 @@
 //! Every stage with a temporary home, synthetic files and scripted programs: no browser, network or service.
 
-use super::answers::{EXTENSION_KEY, FIREFOX_ID};
 use super::host::{Capture, HostState, SavedRelay};
 use super::*;
 use crate::cli::commands;
+use crate::extension_host::build::EXTENSION_KEY;
+use crate::extension_route::FIREFOX_EXTENSION_ID;
 use crate::relay::fakes::{Authority, now};
 use crate::testing::private_folder;
 use std::cell::{Cell, RefCell};
@@ -121,7 +122,7 @@ fn read(path: &Path) -> String {
 /// A manifest of an extension build.
 fn manifest(browser: &str) -> String {
     let manifest = if browser == "firefox" {
-        json!({"browser_specific_settings": {"gecko": {"id": FIREFOX_ID}}})
+        json!({"browser_specific_settings": {"gecko": {"id": FIREFOX_EXTENSION_ID}}})
     } else {
         json!({"key": EXTENSION_KEY})
     };

@@ -15,7 +15,7 @@ use super::summary::Kind;
 use super::{Fault, INTERNAL, refused};
 use crate::json::{Value, json};
 use crate::site_access::{canonical_json, setup_key};
-use crate::versions::{hex, sha256_hex};
+use crate::versions::{from_hex, hex, sha256_hex};
 use crate::{clock::Clock, random};
 
 /// How many days a withdrawn record stays, only to answer the same install's retry.
@@ -59,12 +59,6 @@ pub struct Store {
 pub(super) fn day(seconds: f64) -> String {
     let time = chrono::DateTime::from_timestamp(seconds.floor() as i64, 0).unwrap_or_default();
     time.format("%Y-%m-%d").to_string()
-}
-
-fn from_hex(text: &str) -> Option<Vec<u8>> {
-    let digits: Vec<u32> = text.chars().map(|c| c.to_digit(16)).collect::<Option<_>>()?;
-    let (pairs, rest) = digits.as_chunks();
-    rest.is_empty().then(|| pairs.iter().map(|[high, low]| (high * 16 + low) as u8).collect())
 }
 
 fn parsed(text: &str) -> Result<Value, Fault> {
