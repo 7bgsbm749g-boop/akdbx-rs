@@ -8,8 +8,9 @@ use p256::ecdsa::signature::hazmat::PrehashVerifier;
 use p256::ecdsa::{Signature, VerifyingKey};
 use rsa::{BigUint, Pkcs1v15Sign, RsaPublicKey};
 use sha2::{Digest, Sha224, Sha256, Sha384, Sha512};
+use x509_parser::asn1_rs::Header;
 use x509_parser::certification_request::X509CertificationRequest;
-use x509_parser::cri_attributes::ParsedCriAttribute;
+use x509_parser::cri_attributes::{ParsedCriAttribute, X509CriAttribute};
 use x509_parser::extensions::{GeneralName, ParsedExtension, X509Extension};
 use x509_parser::oid_registry::{
     OID_EC_P256, OID_KEY_TYPE_EC_PUBLIC_KEY, OID_PKCS1_RSAENCRYPTION, OID_PKCS1_SHA224WITHRSA,
@@ -92,6 +93,9 @@ fn check(der: &[u8], expected_name: &str) -> Result<(), Refused> {
     if attributes.any(|attribute| attribute.oid != OID_PKCS9_EXTENSION_REQUEST) {
         return Err("csr contains an attribute that is not allowed");
     }
+    if !info.iter_attributes().all(|attribute| is_only_list(&request, attribute)) {
+        return Err(EXTENSIONS);
+    }
     Ok(())
 }
 
@@ -171,6 +175,16 @@ fn check_subject(request: &X509CertificationRequest, expected_name: &str) -> Res
         }
     }
     Ok(())
+}
+
+/// Whether the request ends with this one list of extensions. The parser reads only the first list of an attribute,
+/// so a second one could hold a name that nothing here checks.
+fn is_only_list(request: &X509CertificationRequest, attribute: &X509CriAttribute) -> bool {
+    let info = &request.certification_request_info;
+    let Ok((list, _)) = Header::from_der(attribute.value) else { return false };
+    let kind = element(6, &[attribute.oid.as_bytes()]);
+    let attributes = element(0xa0, &[&element(0x30, &[&kind, &element(0x31, &[list])])]);
+    info.iter_attributes().count() == 1 && info.raw.ends_with(&attributes)
 }
 
 fn check_extensions(request: &X509CertificationRequest, expected_name: &str) -> Result<(), Refused> {
@@ -311,6 +325,48 @@ pub mod tests {
             validate(&pem(&parameters(&[NAME]), &ed25519), NAME),
             Err("key must be ECDSA P-256 or RSA 2048 or larger")
         );
+    }
+
+    /// A signed request with these attributes, each with these values.
+    fn with_attributes(attributes: &[&[&str]]) -> Vec<u8> {
+        use p256::ecdsa::signature::Signer;
+        let key = p256::ecdsa::SigningKey::from_slice(&[7; 32]).unwrap();
+        let point = key.verifying_key().to_sec1_point(false);
+        let curve =
+            [element(6, &[OID_KEY_TYPE_EC_PUBLIC_KEY.as_bytes()]), element(6, &[OID_EC_P256.as_bytes()])]
+                .concat();
+        let public = element(0x30, &[&element(0x30, &[&curve]), &element(3, &[&[0], point.as_bytes()])]);
+        let extensions = |name: &&str| {
+            let names = element(4, &[&element(0x30, &[&element(0x82, &[name.as_bytes()])])]);
+            let extension =
+                element(0x30, &[&element(6, &[OID_X509_EXT_SUBJECT_ALT_NAME.as_bytes()]), &names]);
+            element(0x30, &[&extension])
+        };
+        let attributes: Vec<u8> = attributes
+            .iter()
+            .flat_map(|names| {
+                let values: Vec<u8> = names.iter().flat_map(extensions).collect();
+                let kind = element(6, &[OID_PKCS9_EXTENSION_REQUEST.as_bytes()]);
+                element(0x30, &[&kind, &element(0x31, &[&values])])
+            })
+            .collect();
+        let info = element(
+            0x30,
+            &[&element(2, &[&[0]]), &element(0x30, &[]), &public, &element(0xa0, &[&attributes])],
+        );
+        let signature: Signature = key.sign(&info);
+        let algorithm = element(0x30, &[&element(6, &[OID_SIG_ECDSA_WITH_SHA256.as_bytes()])]);
+        element(0x30, &[&info, &algorithm, &element(3, &[&[0], signature.to_der().as_bytes()])])
+    }
+
+    #[test]
+    fn a_second_list_of_extensions_is_refused() {
+        let check = |attributes: &[&[&str]]| super::check(&with_attributes(attributes), NAME);
+        assert_eq!(check(&[&[NAME]]), Ok(()));
+        assert_eq!(check(&[&["www.akdbx.link"]]), Err("the DNS name must equal the broker name"));
+        for attributes in [&[&[NAME][..], &["www.akdbx.link"]][..], &[&[NAME, "www.akdbx.link"]]] {
+            assert_eq!(check(attributes), Err(EXTENSIONS), "{attributes:?}");
+        }
     }
 
     #[test]
