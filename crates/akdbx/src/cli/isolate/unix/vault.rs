@@ -1,5 +1,6 @@
 //! The vault of the desktop user: given to the broker account in place or as a copy, and back again.
 
+use super::super::stamp;
 use super::chain::*;
 use super::*;
 use std::collections::BTreeMap;

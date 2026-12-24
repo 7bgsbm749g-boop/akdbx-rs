@@ -1,7 +1,7 @@
 //! Files of the desktop user and of root, opened part by part without following links.
 
 use super::{Fault, Rights};
-use crate::json::{self, Object, Value, json};
+use crate::json::{Object, Value, json};
 use crate::random;
 use rustix::fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, Stat};
 use rustix::io::Errno;
@@ -362,11 +362,6 @@ pub fn aside_name(vault: &Path, stamp: &str) -> OsString {
     OsString::from_vec([stem, &tail].concat())
 }
 
-/// A time and a random part for a new name that no earlier run used.
-pub fn stamp() -> String {
-    format!("{}-{}", chrono::Utc::now().format("%Y%m%dT%H%M%SZ"), random::hex(3))
-}
-
 fn beside(vault_name: &OsStr, rest: &str) -> Vec<u8> {
     [b".", vault_name.as_bytes(), rest.as_bytes()].concat()
 }
@@ -461,8 +456,4 @@ pub fn read_text(path: &Path) -> Result<Option<String>> {
 /// Whether a path names something, also a link without a target.
 pub fn exists(path: &Path) -> bool {
     path.symlink_metadata().is_ok()
-}
-
-pub fn indented(value: &Value) -> String {
-    json::indented(value, 2) + "\n"
 }

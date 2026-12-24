@@ -1,6 +1,7 @@
 //! Copies of files, and access lists that the kernel keeps.
 
 use super::*;
+use crate::cli::isolate::stamp;
 use crate::posix_acl::{self, ACCESS, DEFAULT, GROUP_OBJ, MASK, NO_ID, OTHER, USER, USER_OBJ, pack};
 use std::fs::File;
 use std::os::fd::AsFd;

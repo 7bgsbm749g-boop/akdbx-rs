@@ -12,7 +12,7 @@ fn entries(path: &Path) -> Vec<String> {
 }
 
 fn problem(name: &str, data: &[u8]) -> String {
-    wheel::read(name, data, false).err().unwrap_or_default()
+    wheel::read(name, data, Platform::Linux).err().unwrap_or_default()
 }
 
 #[test]
@@ -26,7 +26,7 @@ fn a_wheel_must_hold_the_programs_for_this_computer() {
         format!("linux_{arch}"),
     ] {
         assert_eq!(
-            wheel::read(&name(&tag), &good, false).ok().map(|wheel| wheel.version),
+            wheel::read(&name(&tag), &good, Platform::Linux).ok().map(|wheel| wheel.version),
             Some("1.2.3".into())
         );
     }
@@ -34,8 +34,8 @@ fn a_wheel_must_hold_the_programs_for_this_computer() {
         assert!(problem(&name(tag), &good).starts_with("its name is not that of an akdbx wheel"), "{tag}");
     }
     let mac = if arch == "aarch64" { "arm64" } else { arch };
-    assert!(wheel::read(&name(&format!("macosx_11_0_{mac}")), &good, true).is_ok());
-    assert!(wheel::read(&name("macosx_12_0_universal2"), &good, true).is_ok());
+    assert!(wheel::read(&name(&format!("macosx_11_0_{mac}")), &good, Platform::Macos).is_ok());
+    assert!(wheel::read(&name("macosx_12_0_universal2"), &good, Platform::Macos).is_ok());
     let own = name(&format!("manylinux_2_17_{arch}"));
     assert_eq!(problem(&own, b"synthetic"), "it is not a valid wheel");
     assert_eq!(problem(&own, &good[..good.len() - 30]), "it is not a valid wheel");
@@ -197,15 +197,15 @@ fn an_interrupted_installation_leaves_the_earlier_programs() {
     let program = lab.venv().join("bin/akdbx");
     write(&program, "the earlier program");
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let wheel = wheel::read_file(&lab.wheel, false).unwrap();
+    let wheel = programs::read_wheel(&lab.wheel, Platform::Linux).unwrap();
     lab.set(|script| script.fail_sync = true);
-    lab.with_system(|system| assert!(wheel::install(system, &lab.venv(), &wheel).is_err()));
+    lab.with_system(|system| assert!(programs::install(system, &lab.venv(), &wheel).is_err()));
     assert_eq!(
         (read(&program), entries(&lab.paths.install.join("alice"))),
         ("the earlier program".into(), vec!["venv".into()])
     );
     lab.set(|script| script.fail_sync = false);
-    lab.with_system(|system| wheel::install(system, &lab.venv(), &wheel).unwrap());
+    lab.with_system(|system| programs::install(system, &lab.venv(), &wheel).unwrap());
     assert_eq!(read(&program), format!("program akdbx {}", crate::VERSION));
 }
 
