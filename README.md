@@ -8,4 +8,4 @@ npm install -g akdbx
 akdbx setup
 ```
 
-[AKDBX documentation](https://docs.akdbx.org/) · [Build from source](docs/development.md)
+[AKDBX documentation](https://docs.akdbx.org/) · [Relay server](docs/relay/README.md) · [Build from source](docs/development.md)
