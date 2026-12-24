@@ -2,6 +2,8 @@
 
 #[cfg(unix)]
 mod unix;
+#[cfg(unix)]
+mod windows;
 
 fn main() {
     #[cfg(unix)]

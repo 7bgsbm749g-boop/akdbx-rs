@@ -10,6 +10,9 @@ const MAX_NAME: usize = 160;
 pub const BAD_PIPE: &str = r"Windows --socket must be a local \\.\pipe\akdbx-NAME pipe";
 pub const BAD_CAPTURE: &str = "the broker RPC pipe name must not end with -capture";
 
+/// The first word of the command line that runs the broker as a service.
+pub const SERVICE_COMMAND: &str = "windows-service";
+
 /// The pipe of the user's own broker in one logon session.
 pub fn default_pipe(sid: &str, session: u32) -> String {
     format!("{PIPE_PREFIX}akdbx-{sid}-{session}")

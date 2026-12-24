@@ -1,6 +1,6 @@
 //! The vault of the desktop user: given to the broker account in place or as a copy, and back again.
 
-use super::super::stamp;
+use super::super::{aside_name, stamp};
 use super::chain::*;
 use super::*;
 use std::collections::BTreeMap;
@@ -400,8 +400,8 @@ impl Isolation<'_> {
             state = Some(before);
             same = digest(current.as_fd())? == digest(source.as_fd())?;
             if !same {
-                let backup = aside_name(&vault, &stamp());
-                copy_file(rights, current.as_fd(), folder, &backup, owner, None)?;
+                let backup = aside_name(&name_of(&vault).to_string_lossy(), &stamp());
+                copy_file(rights, current.as_fd(), folder, backup.as_ref(), owner, None)?;
                 self.note(format!(
                     "your earlier {} differed from the broker's vault; it is kept as {}",
                     name_of(&vault).display(),

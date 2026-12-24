@@ -176,6 +176,16 @@ fn stamp() -> String {
     format!("{}-{}", chrono::Utc::now().format("%Y%m%dT%H%M%SZ"), random::hex(3))
 }
 
+/// `NAME.before-akdbx-undo-STAMP.kdbx` for a vault that is kept aside. A long name is cut to fit 255 bytes.
+fn aside_name(vault_name: &str, stamp: &str) -> String {
+    let dot = vault_name.rfind('.').filter(|dot| *dot > 0 && dot + 1 < vault_name.len());
+    let (stem, suffix) = vault_name.split_at(dot.unwrap_or(vault_name.len()));
+    let tail = format!(".before-akdbx-undo-{stamp}{suffix}");
+    // Cut at a whole character.
+    let end = stem.floor_char_boundary(255_usize.saturating_sub(tail.len()));
+    format!("{}{tail}", &stem[..end])
+}
+
 // ----- the routes of pins
 
 /// The CDP profile and the default route of the broker account, and whether an option chose the profile.

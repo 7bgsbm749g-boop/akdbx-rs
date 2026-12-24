@@ -52,7 +52,7 @@ use windows::Win32::UI::WindowsAndMessaging::DEVICE_NOTIFY_CALLBACK;
 use windows::core::PWSTR;
 
 /// The first word of the command line that runs the service.
-pub const COMMAND: &str = "windows-service";
+pub const COMMAND: &str = super::names::SERVICE_COMMAND;
 const NAME: &str = "akdbx";
 const LOG_NAME: &str = "service.log";
 

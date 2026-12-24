@@ -349,19 +349,6 @@ pub fn digest(fd: BorrowedFd<'_>) -> Result<[u8; 32]> {
     }
 }
 
-/// `NAME.before-akdbx-undo-STAMP.kdbx` for a vault that is kept aside. A long name is cut to fit 255 bytes.
-pub fn aside_name(vault: &Path, stamp: &str) -> OsString {
-    let suffix = vault.extension().map(|suffix| [b".", suffix.as_bytes()].concat()).unwrap_or_default();
-    let tail = [format!(".before-akdbx-undo-{stamp}").as_bytes(), &suffix].concat();
-    let stem = vault.file_stem().unwrap_or_default().as_bytes();
-    let mut stem = &stem[..stem.len().min(255_usize.saturating_sub(tail.len()))];
-    // Cut at a whole character.
-    if let Err(error) = std::str::from_utf8(stem) {
-        stem = &stem[..error.valid_up_to()];
-    }
-    OsString::from_vec([stem, &tail].concat())
-}
-
 fn beside(vault_name: &OsStr, rest: &str) -> Vec<u8> {
     [b".", vault_name.as_bytes(), rest.as_bytes()].concat()
 }
