@@ -469,6 +469,7 @@ impl Server {
             };
             let app = Arc::clone(&self.app);
             let _ = thread::Builder::new().name("site-access".to_owned()).spawn(move || {
+                let _ = stream.set_nodelay(true);
                 if let Ok(peer) = stream.peer_addr() {
                     let _ = app.serve(&stream, peer);
                 }

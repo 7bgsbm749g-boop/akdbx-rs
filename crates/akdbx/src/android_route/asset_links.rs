@@ -81,6 +81,7 @@ fn connect(site: &Origin) -> io::Result<TcpStream> {
     for address in (site.host.as_str(), site.port).to_socket_addrs()? {
         match TcpStream::connect_timeout(&address, TIMEOUT) {
             Ok(stream) => {
+                let _ = stream.set_nodelay(true);
                 stream.set_read_timeout(Some(TIMEOUT))?;
                 stream.set_write_timeout(Some(TIMEOUT))?;
                 return Ok(stream);

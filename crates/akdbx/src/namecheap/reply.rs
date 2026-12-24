@@ -63,6 +63,7 @@ pub(super) fn call(config: ClientConfig, form: &str) -> Result<u64, ApiFailure> 
 
 /// Prove the server's name, then send the form.
 pub(super) fn secured(config: ClientConfig, stream: TcpStream, form: &str) -> Result<u64, ApiFailure> {
+    let _ = stream.set_nodelay(true);
     stream.set_read_timeout(Some(TIMEOUT))?;
     stream.set_write_timeout(Some(TIMEOUT))?;
     let name = ServerName::try_from(HOST).map_err(|_| NETWORK)?;

@@ -234,6 +234,7 @@ fn connect(
         .to_socket_addrs()
         .ok()?
         .find_map(|address| TcpStream::connect_timeout(&address, timeout).ok())?;
+    let _ = stream.set_nodelay(true);
     stream.set_read_timeout(Some(timeout)).ok()?;
     stream.set_write_timeout(Some(timeout)).ok()?;
     Some(StreamOwned::new(connection, stream))

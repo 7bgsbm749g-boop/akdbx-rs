@@ -67,6 +67,7 @@ fn connect(url: &UrlParts, timeout: Duration) -> Result<Box<dyn Stream>, Failure
                 continue;
             }
         };
+        let _ = tcp.set_nodelay(true);
         let limited = tcp.set_read_timeout(Some(timeout)).and_then(|()| tcp.set_write_timeout(Some(timeout)));
         limited.map_err(|error| describe(&error))?;
         if !secure {

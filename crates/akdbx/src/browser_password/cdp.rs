@@ -117,6 +117,7 @@ pub fn connect(port: u16) -> Result<TcpStream> {
     let socket =
         TcpStream::connect_timeout(&address, CONNECT_TIMEOUT).map_err(|_| TargetError::Unavailable)?;
     cdp_peer::verify_peer(&socket, None).map_err(|_| TargetError::Unavailable)?;
+    let _ = socket.set_nodelay(true);
     Ok(socket)
 }
 

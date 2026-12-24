@@ -95,6 +95,7 @@ impl Write for Timed {
 fn connect(host: &str, port: u16, deadline: Instant) -> Option<Timed> {
     (host, port).to_socket_addrs().ok()?.find_map(|address| {
         let stream = TcpStream::connect_timeout(&address, left(deadline)?).ok()?;
+        let _ = stream.set_nodelay(true);
         Some(Timed { stream, deadline })
     })
 }

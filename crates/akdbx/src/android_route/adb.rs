@@ -294,6 +294,7 @@ impl Adb {
     pub(super) fn connect_loopback(&self, port: u16, timeout: Duration) -> Result<TcpStream> {
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
         let connection = TcpStream::connect_timeout(&address, timeout)?;
+        let _ = connection.set_nodelay(true);
         if !(self.verify_peer)(&connection) {
             return refuse("the adb server port belongs to another account");
         }

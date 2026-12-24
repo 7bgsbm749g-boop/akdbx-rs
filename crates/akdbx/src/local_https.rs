@@ -380,6 +380,8 @@ fn serve(tcp: TcpStream, context: Arc<TlsContext>, handler: &dyn ConnectionHandl
         }
     }
 
+    // A page goes out in several writes. Without this, each one could wait for the answer to the one before.
+    let _ = tcp.set_nodelay(true);
     let socket = Socket(Arc::new(tcp));
     let _end = End(socket.clone());
     let watched = {
@@ -524,6 +526,7 @@ mod tests {
         fn client(&self, port: u16) -> StreamOwned<ClientConnection, TcpStream> {
             let tcp = TcpStream::connect(("127.0.0.1", port)).unwrap();
             tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            tcp.set_nodelay(true).unwrap();
             let name = "localhost".try_into().unwrap();
             StreamOwned::new(ClientConnection::new(self.authority.client_config(), name).unwrap(), tcp)
         }
@@ -557,6 +560,39 @@ mod tests {
         fn idle(&self) {
             self.idle.fetch_add(1, Ordering::SeqCst);
         }
+    }
+
+    /// Answers one byte with several writes, as a page with its head and its body.
+    struct Parts;
+
+    impl ConnectionHandler for Parts {
+        fn handle(&self, connection: &mut dyn Connection) {
+            if connection.read_exact(&mut [0]).is_ok() {
+                for _ in 0..4 {
+                    let _ = connection.write_all(b"x").and_then(|()| connection.flush());
+                }
+                // The end of the connection would send everything at once.
+                let _ = connection.read_exact(&mut [0]);
+            }
+        }
+
+        fn idle(&self) {}
+    }
+
+    #[test]
+    fn an_answer_does_not_wait_for_the_other_end() {
+        let files = files();
+        let mut server = files.server();
+        server.start(Arc::new(Parts)).unwrap();
+        // A held packet leaves only after 40 milliseconds. The fastest of several answers is free of other delays.
+        let fastest = (0..8).map(|_| {
+            let mut client = files.client(server.port());
+            client.write_all(b"x").unwrap();
+            let start = std::time::Instant::now();
+            client.read_exact(&mut [0; 4]).unwrap();
+            start.elapsed()
+        });
+        assert!(fastest.min().unwrap() < Duration::from_millis(30));
     }
 
     #[test]
