@@ -6,7 +6,7 @@
 use crate::relay::{is_bare_origin, is_dns_name};
 use crate::site_url::{UrlParts, is_ip};
 pub use crate::web::{Connection, ConnectionHandler, MAX_CONNECTIONS, REQUEST_IO_TIMEOUT};
-use crate::web::{Deadline, Gate};
+use crate::web::{Deadline, Gate, end_connection};
 use parking_lot::Mutex;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -387,7 +387,7 @@ fn serve(tcp: TcpStream, context: Arc<TlsContext>, handler: &dyn ConnectionHandl
     let watched = {
         let socket = socket.clone();
         Deadline::watch(move || {
-            let _ = socket.0.shutdown(Shutdown::Both);
+            end_connection(&socket.0);
         })?
     };
     socket.0.set_read_timeout(Some(REQUEST_IO_TIMEOUT))?;

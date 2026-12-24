@@ -3,6 +3,7 @@
 use crate::relay::Event;
 use parking_lot::{Condvar, Mutex};
 use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -181,6 +182,13 @@ impl Gate {
             serve();
         });
     }
+}
+
+/// End a connection in both directions, and wake each thread that waits on it.
+pub(crate) fn end_connection(tcp: &TcpStream) {
+    let _ = tcp.shutdown(Shutdown::Both);
+    #[cfg(windows)]
+    crate::windows::socket::cancel(tcp);
 }
 
 #[cfg(test)]

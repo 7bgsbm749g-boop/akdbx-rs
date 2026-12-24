@@ -29,7 +29,7 @@ mod unlock;
 pub use connection::{
     CONNECTION_TIMEOUT, Connection, ConnectionHandler, MAX_CONNECTIONS, REQUEST_IO_TIMEOUT,
 };
-pub(crate) use connection::{Deadline, Gate};
+pub(crate) use connection::{Deadline, Gate, end_connection};
 pub use credentials::{Opener, open_vault};
 pub use exchange::Exchange;
 pub use form::{Form, Malformed, Part};

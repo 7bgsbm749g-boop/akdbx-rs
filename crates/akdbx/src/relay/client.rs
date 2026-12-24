@@ -9,10 +9,11 @@ use super::tls::TlsSocket;
 use super::websocket::{self, CONNECT_TIMEOUT, Received, SocketError, WebSocket};
 use crate::clock::Clock;
 use crate::json::{Object, Value};
+use crate::web::end_connection;
 use parking_lot::{Condvar, Mutex};
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, Shutdown, TcpStream};
+use std::net::{Ipv4Addr, TcpStream};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -127,7 +128,7 @@ impl Live {
     fn abort(&self) {
         match self {
             Live::Relay(socket) => socket.abort(),
-            Live::Page(socket) => drop(socket.shutdown(Shutdown::Both)),
+            Live::Page(socket) => end_connection(socket),
         }
     }
 }
@@ -399,7 +400,7 @@ impl RelayClient {
             .spawn(upstream)
             .map_err(|_| SocketError::Thread)?;
         let result = relay_to_page(&ws, &page);
-        let _ = page.shutdown(Shutdown::Both);
+        end_connection(&page);
         if result.is_ok() {
             ended.wait(Duration::from_secs(10));
         }

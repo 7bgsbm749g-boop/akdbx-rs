@@ -9,7 +9,7 @@ use rustls::crypto::ring::kx_group;
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, Connection, RootCertStore};
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, TcpStream, ToSocketAddrs};
+use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -229,7 +229,7 @@ impl TlsSocket {
 
     /// End the connection now and wake each thread that waits on it.
     pub fn abort(&self) {
-        let _ = self.tcp.shutdown(Shutdown::Both);
+        crate::web::end_connection(&self.tcp);
     }
 }
 
@@ -333,10 +333,6 @@ mod tests {
 
     #[test]
     fn an_abort_wakes_a_reader_and_a_writer() {
-        #[cfg(windows)]
-        if crate::testing::is_wine() {
-            return;
-        }
         let (near, far) = pair(Duration::from_secs(60));
         let reader = {
             let near = near.clone();

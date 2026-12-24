@@ -2,14 +2,18 @@
 
 use super::handle::{denied, os_error};
 use std::io;
-use std::net::{Ipv4Addr, TcpListener};
-use std::os::windows::io::{AsRawHandle, FromRawSocket, IntoRawHandle, OwnedHandle, OwnedSocket, RawSocket};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::os::windows::io::{
+    AsRawHandle, AsRawSocket, FromRawSocket, IntoRawHandle, OwnedHandle, OwnedSocket, RawSocket,
+};
 use std::sync::Once;
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Networking::WinSock::{
     AF_INET, IN_ADDR, IN_ADDR_0, IPPROTO_TCP, SO_EXCLUSIVEADDRUSE, SO_TYPE, SOCK_STREAM, SOCKADDR_IN, SOCKET,
     SOL_SOCKET, WSA_FLAG_NO_HANDLE_INHERIT, WSA_FLAG_OVERLAPPED, WSADATA, WSAGetLastError, WSASocketW,
     WSAStartup, bind, getsockopt, listen, setsockopt,
 };
+use windows::Win32::System::IO::CancelIoEx;
 use windows::core::PSTR;
 
 fn start() {
@@ -41,6 +45,13 @@ pub fn from_handle(handle: OwnedHandle) -> io::Result<OwnedSocket> {
     let _ = handle.into_raw_handle();
     // SAFETY: the handle is a socket, and the line above gave its ownership away.
     Ok(unsafe { OwnedSocket::from_raw_socket(value as RawSocket) })
+}
+
+/// Wake each thread that waits on a connection. Windows ends the waits itself only for some of them when a connection
+/// is shut down.
+pub fn cancel(connection: &TcpStream) {
+    // SAFETY: the socket is open while the reference lives. Without a structure the call is for every wait on it.
+    let _ = unsafe { CancelIoEx(HANDLE(connection.as_raw_socket() as *mut _), None) };
 }
 
 /// Listen on a loopback port that no other socket can share. By default another program could take a part of the
