@@ -174,18 +174,27 @@ class Browser:
         options = {} if WINDOWS else {'umask': 0o077, 'start_new_session': True}
         self.process = subprocess.Popen([*command, 'about:blank'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                         stderr=self.log, env=environment, **options)
-        self.devtools = wait(self.connect, 'the browser opens its debugging port', 60)
+        try:
+            self.devtools = wait(self.connect, 'the browser opens its debugging port', 60)
+        except AssertionError as error:
+            self.process.kill()
+            self.process.wait()
+            self.log.close()
+            raise AssertionError(f'{error}\n{self.messages()}') from None
         target = wait(lambda: [t for t in self.devtools.targets() if t['type'] == 'page'], 'the first tab')[0]
         self.page = Page(self.devtools, target['targetId'])
 
     def connect(self):
         if self.process.poll() is not None:
-            raise AssertionError('the browser ended: ' + (self.profile.parent / 'browser.log').read_text('utf-8', 'replace'))
+            raise AssertionError('the browser ended')
         try:
             port, path = (self.profile / 'DevToolsActivePort').read_text().split('\n')
             return DevTools(int(port), path)
         except (OSError, ValueError):
             return None
+
+    def messages(self):
+        return (self.profile.parent / 'browser.log').read_text('utf-8', 'replace')
 
     def tab(self, url):
         target = self.devtools.call('Target.createTarget', {'url': 'about:blank'})['targetId']
@@ -279,10 +288,12 @@ class Lab:
                      TEMP=str(self.folder), TMP=str(self.folder), DBUS_SESSION_BUS_ADDRESS='unix:path=/nonexistent')
         for name in ('config', 'state', 'data', 'cache'):
             found[f'XDG_{name.upper()}_HOME'] = str(self.home / name)
-        for name in ('APPDATA', 'LOCALAPPDATA'):
-            found[name] = str(self.home / name)
-            if WINDOWS:
-                (self.home / name).mkdir()
+        if WINDOWS:
+            # Chrome opens no debugging port when the profile of the user has no local application data.
+            for name, part in (('APPDATA', 'Roaming'), ('LOCALAPPDATA', 'Local')):
+                folder = self.home / 'AppData' / part
+                folder.mkdir(parents=True)
+                found[name] = str(folder)
         self.socket = rf'\\.\pipe\akdbx-{self.folder.name}' if WINDOWS else str(run / 'broker.sock')
         found['PYTHONIOENCODING'] = 'utf-8'
         return found
