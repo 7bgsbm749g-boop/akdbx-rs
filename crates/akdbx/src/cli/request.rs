@@ -13,7 +13,7 @@ use crate::site_url::UrlParts;
 use std::fmt;
 use std::io;
 use std::net::TcpStream;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -279,6 +279,7 @@ mod unix {
     use rustix::fs::{AtFlags, FileType, statat};
     use std::os::fd::{AsFd, OwnedFd};
     use std::os::unix::net::UnixStream;
+    use std::path::Path;
 
     fn untrusted<T>(message: impl Into<String>) -> Result<T> {
         Err(RequestError::Permission(message.into()))
@@ -348,10 +349,44 @@ mod unix {
 #[cfg(unix)]
 pub use unix::{checked_socket, connect};
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 impl Client {
-    fn exchange(&self, _payload: Object, _timeout: Duration, _call: Call<'_>) -> Result<Object> {
-        Err(RequestError::Unavailable("the broker's named pipe is not available in this build".to_owned()))
+    fn exchange(&self, payload: Object, timeout: Duration, call: Call<'_>) -> Result<Object> {
+        use crate::client_trust;
+        use crate::devtools_handoff::HANDLE_FIELD;
+        use crate::protocol::{frame, receive_message, send_message};
+        use crate::windows::{pipe, process::lend_handles};
+        use std::os::windows::io::AsRawSocket;
+
+        // The administrator's file names the account that must own the pipe. Without it, the broker is one of this
+        // user and logon session.
+        let broker =
+            client_trust::broker_sid().map_err(|error| RequestError::Permission(error.to_string()))?;
+        if call.handoff.is_some() && broker.is_none() {
+            let message = "a browser connection goes only to a broker in its own account";
+            return Err(RequestError::Value(message.to_owned()));
+        }
+        let mut payload = Wiped(Value::Object(payload));
+        let name = self.socket.to_str().unwrap_or_default();
+        let mut connection = pipe::connect(name, broker.as_deref()).map_err(|error| match error.kind() {
+            io::ErrorKind::InvalidInput => RequestError::Value(error.to_string()),
+            _ => error.into(),
+        })?;
+        connection.set_timeout(Some(timeout));
+        if let (Some(browser), Value::Object(payload)) = (&call.handoff, &mut payload.0) {
+            payload.insert(HANDLE_FIELD.to_owned(), json!(browser.as_raw_socket()));
+        }
+        drop(Zeroizing::new(frame(&payload.0)?));
+        // The broker copies the socket before it reads the request on, so both handles stay until the answer.
+        let _lent = match (&call.handoff, &broker) {
+            (Some(_), Some(broker)) => Some(lend_handles(broker)?),
+            _ => None,
+        };
+        if let Some(before_send) = call.before_send {
+            before_send();
+        }
+        send_message(&mut connection, &payload.0)?;
+        Ok(receive_message(&mut connection, None)?)
     }
 }
 

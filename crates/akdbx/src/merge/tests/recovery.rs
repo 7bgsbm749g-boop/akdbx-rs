@@ -1,12 +1,11 @@
 //! Receipts after an interruption: what a new program finds, and what it refuses.
 
+#[cfg(unix)]
 use super::files::fifo;
 use super::*;
 use crate::persistence::SaveError;
+#[cfg(unix)]
 use std::os::unix::fs::symlink;
-use std::sync::mpsc;
-use std::thread;
-use std::time::Duration;
 
 const ACTIONS: [&str; 2] = ["merge", "admit"];
 
@@ -44,8 +43,11 @@ fn bundle_name(operation: &str) -> String {
     format!(".target.kdbx.akdbx-merge-{operation}")
 }
 
+#[cfg(unix)]
 #[test]
 fn a_receipt_that_is_a_pipe_does_not_block() {
+    use std::sync::mpsc;
+    use std::time::Duration;
     for (external, locked) in [(false, false), (false, true), (true, false), (true, true)] {
         let mut case = addition();
         let mut root = case.target.parent().unwrap().to_owned();
@@ -62,13 +64,12 @@ fn a_receipt_that_is_a_pipe_does_not_block() {
         }
         let operation = operation();
         let bundle = root.join(bundle_name(&operation));
-        fs::create_dir(&bundle).unwrap();
-        fs::set_permissions(&bundle, Permissions::from_mode(0o700)).unwrap();
+        create_private_folder(&bundle);
         fifo(&bundle.join("receipt.json"));
         let (send, receive) = mpsc::channel();
         let open = Arc::new(case.open);
         let worker = Arc::clone(&open);
-        thread::spawn(move || send.send(worker.status(&operation)));
+        std::thread::spawn(move || send.send(worker.status(&operation)));
         let answer = receive.recv_timeout(Duration::from_secs(10)).expect("the lookup does not wait");
         assert_eq!(Value::Object(answer), json!({"ok": false, "error": "unsafe merge receipt"}));
         assert!(open.broker.lock.try_lock().is_some());
@@ -118,7 +119,11 @@ fn a_save_finds_the_interrupted_operation_of_another_program() {
         interrupted(|| peer.begin(request(&case, action, json!({"operation_id": operation}))));
         assert!(peer.store().recovery_required() && !case.open.store().recovery_required());
         let refused = save_entry(&case.open).err().unwrap();
-        let message = "incomplete merge receipt; recovery required; update not saved";
+        let message = if cfg!(windows) {
+            "private writes unavailable; check vault/key changes and path safety"
+        } else {
+            "incomplete merge receipt; recovery required; update not saved"
+        };
         assert_eq!(refused.public(), Some(message));
         assert!(case.open.store().recovery_required());
         assert_eq!(case.bytes(), before);
@@ -180,14 +185,13 @@ fn a_restart_needs_a_trusted_receipt() {
             assert_eq!(state(&checked), "checked", "{checked:?}");
             let receipt = bundle(&checked).join("receipt.json");
             let mut value = stored(&receipt);
-            let mode = |path: &Path, mode| fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
             match change {
                 "prepared" => drop(value.insert("state".into(), json!("prepared"))),
                 "wrong-id" => drop(value.insert("operation_id".into(), json!(operation()))),
                 "missing-id" => drop(value.shift_remove("operation_id")),
-                "receipt-mode" => mode(&receipt, 0o644),
-                "bundle-0755" => mode(receipt.parent().unwrap(), 0o755),
-                "bundle-0777" => mode(receipt.parent().unwrap(), 0o777),
+                "receipt-mode" => share(&receipt),
+                "bundle-0755" => share(receipt.parent().unwrap()),
+                "bundle-0777" => share_with_writers(receipt.parent().unwrap()),
                 "hardlink" => fs::hard_link(&receipt, receipt.with_file_name("link.json")).unwrap(),
                 _ => {}
             }
@@ -207,6 +211,7 @@ fn a_restart_needs_a_trusted_receipt() {
 }
 
 /// Another path of the vault. A link to the file has another name, so its receipts would have one too.
+#[cfg(unix)]
 fn alias(case: &Case, kind: &str) -> PathBuf {
     let link = case.folder.join("alias.kdbx");
     match kind {
@@ -220,9 +225,16 @@ fn alias(case: &Case, kind: &str) -> PathBuf {
     link
 }
 
+/// A link needs a right that an ordinary Windows account does not have.
+#[cfg(windows)]
+fn alias(case: &Case, _kind: &str) -> PathBuf {
+    case.target.clone()
+}
+
 #[test]
 fn a_locked_program_finds_the_receipt_behind_a_link() {
-    for kind in ["file", "folder", "none"] {
+    let kinds: &[&str] = if cfg!(unix) { &["file", "folder", "none"] } else { &["none"] };
+    for kind in kinds {
         for action in ACTIONS {
             for (saved, present) in [(true, true), (true, false), (false, true), (false, false)] {
                 let mut case = addition();
@@ -257,7 +269,13 @@ fn a_locked_program_finds_the_receipt_behind_a_link() {
 
 #[test]
 fn a_link_to_the_vault_excuses_no_unsafe_receipt() {
-    for change in ["folder", "receipt-link", "receipt-mode", "receipt-corrupt"] {
+    for change in [
+        "folder",
+        #[cfg(unix)]
+        "receipt-link",
+        "receipt-mode",
+        "receipt-corrupt",
+    ] {
         let mut case = addition();
         let path = alias(&case, "file");
         case.open = Open::new(&path, MASTER, None);
@@ -265,15 +283,14 @@ fn a_link_to_the_vault_excuses_no_unsafe_receipt() {
         assert!(ok(&saved));
         let receipt = bundle(&saved).join("receipt.json");
         match change {
-            "folder" => {
-                fs::set_permissions(case.target.parent().unwrap(), Permissions::from_mode(0o777)).unwrap();
-            }
+            "folder" => share_with_writers(case.target.parent().unwrap()),
+            #[cfg(unix)]
             "receipt-link" => {
                 let original = receipt.with_file_name("original.json");
                 fs::rename(&receipt, &original).unwrap();
                 symlink(&original, &receipt).unwrap();
             }
-            "receipt-mode" => fs::set_permissions(&receipt, Permissions::from_mode(0o644)).unwrap(),
+            "receipt-mode" => share(&receipt),
             _ => fs::write(&receipt, b"not a receipt").unwrap(),
         }
         let locked = Open::locked();

@@ -16,7 +16,7 @@ use akdbx::page_shape::{self, ShapeSource};
 use akdbx::target_error::TargetError;
 use akdbx::{browser_code, field_rules, password_frames, public_suffix};
 use std::io::{BufRead, stdin};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -140,7 +140,7 @@ fn handoff_rule(call: &[Value]) -> Value {
         }
         "own-status" => {
             serve(&call[1]);
-            let profile = |index: usize| call[index].as_str().map(Path::new);
+            let profile = |index: usize| call[index].as_str().map(std::path::Path::new);
             let [password, card, identity, code] = [2, 3, 4, 5].map(profile);
             handoff::capabilities(&handoff::Profiles { password, card, identity, code }).into()
         }

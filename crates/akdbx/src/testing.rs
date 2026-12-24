@@ -13,14 +13,101 @@ use tempfile::TempDir;
 
 /// A folder that only this user can open, below trusted folders, and its real path. The path is short enough
 /// for a Unix socket.
+#[cfg(unix)]
 pub fn private_folder() -> (TempDir, PathBuf) {
-    let mut builder = tempfile::Builder::new();
-    #[cfg(unix)]
-    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
-    let folder = builder.tempdir().expect("a temporary folder");
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+    let folder = tempfile::Builder::new().permissions(mode).tempdir().expect("a temporary folder");
     let path = folder.path().canonicalize().expect("its path");
     (folder, path)
 }
+
+/// A folder that only this user can open, below trusted folders, and its real path.
+#[cfg(windows)]
+pub fn private_folder() -> (TempDir, PathBuf) {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    let path = crate::windows::handle::long_path(folder.path()).expect("its path").join("private");
+    crate::windows::files::create_private_folder(&path).expect("a private folder");
+    (folder, path)
+}
+
+/// Whether the tests run on Wine. It lets a second server take the name of a pipe, does not wake a blocked read when
+/// the socket is shut down, and takes no copied handle as a socket.
+#[cfg(windows)]
+pub fn is_wine() -> bool {
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows::core::{s, w};
+    // SAFETY: the names have their end marks, and this library is loaded in every process.
+    unsafe {
+        GetModuleHandleW(w!("ntdll.dll"))
+            .is_ok_and(|library| GetProcAddress(library, s!("wine_get_version")).is_some())
+    }
+}
+
+#[cfg(unix)]
+mod access {
+    use std::fs::{Permissions, create_dir, metadata, set_permissions, write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    /// Write a file that only this user can open.
+    pub fn write_private(path: &Path, data: &[u8]) {
+        write(path, data).expect("a file");
+        set_permissions(path, Permissions::from_mode(0o600)).expect("private");
+    }
+
+    pub fn create_private_folder(path: &Path) {
+        create_dir(path).expect("a folder");
+        set_permissions(path, Permissions::from_mode(0o700)).expect("private");
+    }
+
+    pub fn is_private(path: &Path) -> bool {
+        let info = metadata(path).expect("its metadata");
+        info.permissions().mode() & 0o7777 == if info.is_dir() { 0o700 } else { 0o600 }
+    }
+
+    /// Let other users write in a folder.
+    pub fn share_with_writers(path: &Path) {
+        set_permissions(path, Permissions::from_mode(0o777)).expect("shared");
+    }
+
+    /// Let other users open a file or a folder.
+    pub fn share(path: &Path) {
+        let mode = if path.is_dir() { 0o755 } else { 0o644 };
+        set_permissions(path, Permissions::from_mode(mode)).expect("shared");
+    }
+}
+
+#[cfg(windows)]
+mod access {
+    use crate::windows::files::{Checked, checked, create_private_folder as create, write_new};
+    use std::path::Path;
+
+    pub fn write_private(path: &Path, data: &[u8]) {
+        if path.exists() {
+            std::fs::write(path, data).expect("a file");
+        } else {
+            write_new(path, data, false).expect("a file");
+        }
+    }
+
+    pub fn create_private_folder(path: &Path) {
+        create(path).expect("a folder");
+    }
+
+    pub fn is_private(path: &Path) -> bool {
+        checked(path, Checked { folder: path.is_dir(), ..Checked::PRIVATE }).is_ok()
+    }
+
+    pub fn share_with_writers(path: &Path) {
+        crate::windows::security::set_list(path, "D:P(A;;FA;;;WD)").expect("shared");
+    }
+
+    pub fn share(path: &Path) {
+        share_with_writers(path);
+    }
+}
+
+pub use access::{create_private_folder, is_private, share, share_with_writers, write_private};
 
 /// The master password of a synthetic vault.
 pub const MASTER: &str = "master";
@@ -50,10 +137,7 @@ impl Bench {
         let path = path.join("vault.kdbx");
         let mut vault = Vault::create(Some(MASTER), None, Cipher::Aes256, KDF, 4).expect("a vault");
         fill(&mut vault);
-        std::fs::write(&path, vault.save(false).expect("its bytes")).expect("a file");
-        #[cfg(unix)]
-        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))
-            .expect("private");
+        write_private(&path, &vault.save(false).expect("its bytes"));
         let store = VaultStore::new(&path).expect("a store");
         let vault = store.open(Some(MASTER), None, None).expect("the vault");
         let times = Arc::new(Mutex::new((1000.0, crate::clock::wall().floor() + 100.0)));

@@ -6,7 +6,6 @@ use akdbx::processor_list::{self as list, Action};
 use akdbx::processor_records as records;
 use akdbx::ssh_keys::{self, KeyType, PrivateKey, SshKeyError};
 use akdbx_kdbx::{decode64, encode64};
-use chrono::DateTime;
 use std::io::{BufRead, Write};
 
 fn text<'a>(call: &'a Value, key: &str) -> &'a str {
@@ -69,8 +68,11 @@ fn answer(call: &Value) -> Value {
         "change" => {
             record(records::change(text(call, "base"), text(call, "head")).map(|change| json!(change)))
         }
+        // Signatures are checked with the tools of a Unix system.
+        #[cfg(unix)]
         "check" => {
-            let now = DateTime::from_timestamp(call["now"].as_i64().expect("a time"), 0).expect("a time");
+            let now =
+                chrono::DateTime::from_timestamp(call["now"].as_i64().expect("a time"), 0).expect("a time");
             let (base, head) = (text(call, "base"), text(call, "head"));
             let checked = records::check(base, head, text(call, "submitters"), now, &records::ssh_verify);
             record(checked.map(|(submission, signer)| json!([submission, signer])))

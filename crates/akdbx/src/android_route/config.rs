@@ -3,6 +3,7 @@
 use super::{AndroidError, MANAGED_LINUX_ONLY, Result, equals, is_integer, refuse};
 use crate::json::{self, Object, Value, json};
 use indexmap::IndexMap;
+#[cfg(unix)]
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -188,13 +189,10 @@ pub(crate) fn read_private_file(path: &Path) -> Result<Option<Vec<u8>>> {
     Ok(Some(data))
 }
 
-/// The owner and access list of the file cannot be checked here, so no file passes.
 #[cfg(windows)]
 pub(crate) fn read_private_file(path: &Path) -> Result<Option<Vec<u8>>> {
-    match path.symlink_metadata() {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        _ => refuse("Android device configuration is unsafe or unavailable"),
-    }
+    crate::windows::files::read_private_optional(path, MAX_CONFIG as u64)
+        .or_else(|_| refuse("Android device configuration is unsafe or unavailable"))
 }
 
 /// Read `{"version": 1, "devices": {NAME: {"adb", "adb_server_port", "serial"}}}`. No file means no devices.

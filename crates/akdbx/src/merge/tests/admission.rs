@@ -1,6 +1,7 @@
 //! The admission of an image: its exact bytes become the vault, or nothing changes.
 
 use super::*;
+#[cfg(unix)]
 use std::os::unix::fs::symlink;
 
 const NEWER: &str = "synthetic newer phone value";
@@ -45,7 +46,7 @@ fn an_admission_keeps_the_exact_bytes() {
         ("candidate.kdbx", &incoming),
     ] {
         assert_eq!(fs::read(bundle.join(name)).unwrap(), *data);
-        assert_eq!(fs::metadata(bundle.join(name)).unwrap().permissions().mode() & 0o7777, 0o600);
+        assert!(is_private(&bundle.join(name)));
     }
     assert_eq!(case.admit(json!({"operation_id": result["operation_id"]})), result);
     assert_eq!(state(&case.admit(json!({}))), "unchanged");
@@ -339,24 +340,27 @@ fn a_changed_key_file_is_refused() {
 #[test]
 fn unsafe_paths_and_snapshot_folders_are_refused() {
     for change in [
+        #[cfg(unix)]
         "symlink-source",
         "same-file",
         "public-snapshots",
         "inside-vault",
         "rebind",
         "missing-locator",
+        // On Windows each step uses the folder by its path, so the later files go into the new folder.
+        #[cfg(unix)]
         "snapshot-race",
     ] {
         let case = edited(2);
         let before = fs::read(&case.target).unwrap();
         let folder = |path: PathBuf| {
-            fs::create_dir(&path).unwrap();
-            fs::set_permissions(&path, Permissions::from_mode(0o700)).unwrap();
+            create_private_folder(&path);
             path
         };
         let mut snapshots = case.snapshots.clone();
         let retained = case.folder.join("retained");
         match change {
+            #[cfg(unix)]
             "symlink-source" => {
                 let real = case.folder.join("real.kdbx");
                 fs::rename(&case.source, &real).unwrap();
@@ -366,7 +370,7 @@ fn unsafe_paths_and_snapshot_folders_are_refused() {
                 fs::remove_file(&case.source).unwrap();
                 fs::hard_link(&case.target, &case.source).unwrap();
             }
-            "public-snapshots" => fs::set_permissions(&snapshots, Permissions::from_mode(0o755)).unwrap(),
+            "public-snapshots" => share(&snapshots),
             "inside-vault" => snapshots = folder(case.target.with_file_name("snapshots")),
             "rebind" | "missing-locator" => {
                 assert!(ok(&case.admit(json!({"check": true}))));
@@ -382,8 +386,7 @@ fn unsafe_paths_and_snapshot_folders_are_refused() {
                 case.open.fail_at(move |point| {
                     if point == "receipt prepared written" {
                         fs::rename(&path, &retained).unwrap();
-                        fs::create_dir(&path).unwrap();
-                        fs::set_permissions(&path, Permissions::from_mode(0o700)).unwrap();
+                        create_private_folder(&path);
                     }
                     Ok(())
                 });

@@ -18,10 +18,8 @@ fn output_columns() -> Option<usize> {
     (size.ws_col > 0).then_some(usize::from(size.ws_col))
 }
 
-#[cfg(not(unix))]
-fn output_columns() -> Option<usize> {
-    None
-}
+#[cfg(windows)]
+use crate::windows::handle::output_columns;
 
 fn is_blank(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{b}' | '\u{c}')

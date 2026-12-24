@@ -86,11 +86,11 @@ fn fits(value: &Value) -> bool {
 }
 
 /// The error of a save as the caller shows it. A folder that fails its checks gets one fixed text.
-fn save_error(error: StateError, folder: &'static str) -> io::Error {
+fn save_error(error: StateError, _folder: &'static str) -> io::Error {
     match error {
         StateError::Io(error) => error,
         #[cfg(unix)]
-        StateError::Folder(_) => io::Error::other(folder),
+        StateError::Folder(_) => io::Error::other(_folder),
         error => io::Error::other(error.to_string()),
     }
 }

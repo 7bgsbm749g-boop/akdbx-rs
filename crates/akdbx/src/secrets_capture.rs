@@ -8,10 +8,10 @@ mod captures;
 
 pub use captures::SecretCaptures;
 
-use crate::failure::Outcome;
-use crate::sink_helper::{Config, Sink, SinkError};
+use crate::failure::{Failure, Outcome};
 #[cfg(unix)]
-use crate::{failure::Failure, sink_helper::Writer};
+use crate::sink_helper::Writer;
+use crate::sink_helper::{Config, Sink, SinkError};
 
 /// The answer when a delivery failed without a fixed text of its own.
 pub const DELIVERY_FAILED: &str = "secret delivery failed; check the sink before any retry";
@@ -32,13 +32,27 @@ pub fn deliver(config: &Config, sink: &Sink, value: &str) -> Outcome<Option<bool
             let path = config.helper_socket.as_deref().ok_or(Failure::Other)?;
             client::deliver(path, sink, value)
         }
+        Writer::WindowsPipe => Err(Failure::Other),
     }
 }
 
-/// The helper of the desktop user on Windows is not available in this build.
-#[cfg(not(unix))]
-pub fn deliver(_config: &Config, _sink: &Sink, _value: &str) -> Outcome<Option<bool>> {
-    Err(crate::failure::Failure::Other)
+/// Send a value to the helper of the desktop user, which restarts no service.
+#[cfg(windows)]
+pub fn deliver(config: &Config, sink: &Sink, value: &str) -> Outcome<Option<bool>> {
+    let pipe = config.helper_socket.as_deref().ok_or(Failure::Other)?;
+    match crate::sink_helper::windows::deliver(pipe, sink, value) {
+        Ok(true) => Ok(None),
+        Ok(false) => {
+            crate::failure::refuse("Windows sink delivery unconfirmed; check the sink before any retry")
+        }
+        Err(_) => Err(Failure::Other),
+    }
+}
+
+/// The sinks of a broker. Without a file it has none; only this user and the system may be able to open a file.
+#[cfg(windows)]
+pub fn load_config(path: Option<&str>) -> Result<Config, SinkError> {
+    path.map_or_else(|| Ok(Config::default()), |path| crate::sink_helper::windows::load_config(path.as_ref()))
 }
 
 #[cfg(unix)]

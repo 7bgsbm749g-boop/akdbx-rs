@@ -13,12 +13,16 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use uuid::Uuid;
 
-#[cfg(all(test, unix))]
+#[cfg(unix)]
+#[path = "merge/folder_unix.rs"]
+mod folder;
+#[cfg(windows)]
+#[path = "merge/folder_windows.rs"]
+mod folder;
+#[cfg(test)]
 mod tests;
-#[cfg(unix)]
-mod unix;
-#[cfg(unix)]
-pub use unix::{MergeBroker, MergeManager, run_engine};
+mod transaction;
+pub use transaction::{MergeBroker, MergeManager};
 
 /// The answer when another operation holds the vault.
 pub const BUSY: &str = "vault busy; merge not started; check merge-status before retry";

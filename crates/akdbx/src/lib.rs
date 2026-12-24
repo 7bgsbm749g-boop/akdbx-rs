@@ -99,6 +99,11 @@ pub mod users;
 pub mod vault_lock;
 pub mod versions;
 pub mod web;
+pub mod windows;
+#[cfg(windows)]
+pub mod windows_fields;
+#[cfg(windows)]
+mod windows_uia;
 pub mod writes;
 mod zip;
 

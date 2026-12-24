@@ -110,7 +110,10 @@ fn check_lock_file(path: &Path, name: &str) -> Option<InUse> {
     match fs::OpenOptions::new().read(true).write(true).open(path) {
         Ok(_) => None,
         // The browser shares its lock file with nobody.
-        Err(error) if error.kind() == ErrorKind::PermissionDenied || error.raw_os_error() == Some(32) => {
+        Err(error)
+            if error.kind() == ErrorKind::PermissionDenied
+                || matches!(error.raw_os_error(), Some(32 | 33)) =>
+        {
             certain(format!("{name} is held by a running browser"))
         }
         Err(_) => maybe(format!("{name} could not be checked")),

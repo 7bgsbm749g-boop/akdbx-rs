@@ -24,7 +24,11 @@ fn main() {
     });
     let broker = Client {
         socket: args.path("socket").expect("a socket").to_owned(),
+        #[cfg(unix)]
         broker_uid: akdbx::runtime::own_uid(),
+        // Accounts have no number on Windows.
+        #[cfg(windows)]
+        broker_uid: 0,
         unlock_origin: args.text("unlock_origin").unwrap_or("https://localhost:9443").to_owned(),
     };
     if args.word("command") == "codename" {

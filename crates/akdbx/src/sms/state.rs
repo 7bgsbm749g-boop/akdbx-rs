@@ -3,7 +3,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use crate::json::{Object, Value};
+use crate::json::{Object, Value, spaced_sorted};
 
 const STATE_LIMIT: usize = 64 * 1024;
 
@@ -45,8 +45,10 @@ pub(super) enum Saved {
 pub(super) enum Step {
     Lock,
     Write,
+    #[cfg(unix)]
     SyncFile,
     Publish,
+    #[cfg(unix)]
     SyncFolder,
 }
 
@@ -89,18 +91,75 @@ pub(super) fn rows(state: &mut Object) -> Result<&mut Vec<Value>, StateError> {
     }
 }
 
-#[cfg(not(unix))]
-impl StateFile {
-    pub(super) fn read(&self) -> Result<Option<Vec<u8>>, StateError> {
-        Ok(None)
+impl From<std::io::Error> for StateError {
+    fn from(error: std::io::Error) -> Self {
+        StateError::new(error.to_string())
     }
+}
 
-    pub(super) fn update(
-        &self,
-        _change: impl FnOnce(Option<&[u8]>) -> Result<Option<Value>, StateError>,
-    ) -> Result<Saved, StateError> {
-        let _ = &self.path;
-        Err(StateError::new("SMS source state is not available on this system"))
+impl StateFile {
+    #[cfg(test)]
+    fn step(&self, step: Step) -> Result<(), StateError> {
+        match &*self.hook.read() {
+            Some(hook) if !hook(step) => Err(StateError::new("synthetic fault")),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn text_of(state: &Value) -> Result<String, StateError> {
+    let data = spaced_sorted(state);
+    if data.len() > STATE_LIMIT { Err(StateError::invalid()) } else { Ok(data) }
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::{STATE_LIMIT, Saved, StateError, StateFile, text_of};
+    use crate::json::Value;
+    use crate::windows::files::{
+        Checked, checked, ensure_private_folder, lock, read_private_optional, replace_private, trusted_folder,
+    };
+    use std::path::Path;
+
+    impl StateFile {
+        fn folder(&self) -> Result<&Path, StateError> {
+            let place =
+                self.path.parent().filter(|_| self.path.is_absolute() && self.path.file_name().is_some());
+            place.ok_or_else(|| StateError::new("invalid SMS source state path"))
+        }
+
+        pub(in crate::sms) fn read(&self) -> Result<Option<Vec<u8>>, StateError> {
+            let folder = self.folder()?;
+            if !folder.exists() {
+                return Ok(None); // Nothing saved yet: create and check no folder until a save.
+            }
+            ensure_private_folder(folder)?;
+            Ok(read_private_optional(&self.path, STATE_LIMIT as u64)?)
+        }
+
+        /// Replace the file with what `change` makes of it. A writer holds the lock file beside it, because the
+        /// file itself is replaced.
+        pub(in crate::sms) fn update(
+            &self,
+            change: impl FnOnce(Option<&[u8]>) -> Result<Option<Value>, StateError>,
+        ) -> Result<Saved, StateError> {
+            let folder = self.folder()?;
+            ensure_private_folder(folder)?;
+            let name = self.path.file_name().unwrap_or_default().to_string_lossy();
+            let _folder = trusted_folder(folder)?;
+            let file = checked(&folder.join(format!(".{name}.lock")), Checked::LOCK)?;
+            #[cfg(test)]
+            self.step(super::Step::Lock)?;
+            let _lock = lock(file)?.ok_or_else(|| StateError::new("SMS source state is locked"))?;
+            let Some(state) = change(self.read()?.as_deref())? else { return Ok(Saved::Unchanged) };
+            #[cfg(test)]
+            self.step(super::Step::Write)?;
+            let data = text_of(&state)?;
+            #[cfg(test)]
+            self.step(super::Step::Publish)?;
+            replace_private(&self.path, data.as_bytes(), true)?;
+            Ok(Saved::Durable)
+        }
     }
 }
 
@@ -117,15 +176,9 @@ mod unix {
     };
     use rustix::io::Errno;
 
-    use super::{STATE_LIMIT, Saved, StateError, StateFile};
-    use crate::json::{Value, spaced_sorted};
+    use super::{STATE_LIMIT, Saved, StateError, StateFile, text_of};
+    use crate::json::Value;
     use crate::runtime::{RuntimeError, RuntimeFolder, open_runtime_folder, own_uid};
-
-    impl From<std::io::Error> for StateError {
-        fn from(error: std::io::Error) -> Self {
-            StateError::new(error.to_string())
-        }
-    }
 
     impl From<Errno> for StateError {
         fn from(error: Errno) -> Self {
@@ -140,14 +193,6 @@ mod unix {
     }
 
     impl StateFile {
-        #[cfg(test)]
-        fn step(&self, step: super::Step) -> Result<(), StateError> {
-            match &*self.hook.read() {
-                Some(hook) if !hook(step) => Err(StateError::new("synthetic fault")),
-                _ => Ok(()),
-            }
-        }
-
         /// The name of the file in its checked private folder.
         fn folder(&self) -> Result<(OwnedFd, &OsStr), StateError> {
             let place = self.path.parent().zip(self.path.file_name()).filter(|_| self.path.is_absolute());
@@ -227,10 +272,7 @@ mod unix {
         fn write(&self, folder: &OwnedFd, name: &OsStr, state: &Value) -> Result<(), StateError> {
             #[cfg(test)]
             self.step(super::Step::Write)?;
-            let data = spaced_sorted(state);
-            if data.len() > STATE_LIMIT {
-                return Err(StateError::invalid());
-            }
+            let data = text_of(state)?;
             let temporary = format!(".sms-sources-{}", uuid::Uuid::new_v4().simple());
             let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
             let file = openat(folder, &temporary, flags, Mode::RUSR | Mode::WUSR)?;

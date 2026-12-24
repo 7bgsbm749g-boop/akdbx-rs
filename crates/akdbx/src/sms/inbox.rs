@@ -234,7 +234,7 @@ impl SmsInbox {
         state.setups.clear();
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn state_file(&self) -> &StateFile {
         self.file.as_ref().expect("a state file")
     }

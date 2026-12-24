@@ -14,7 +14,7 @@ use super::pins::DeviceLink;
 use super::*;
 use crate::clock::Clock;
 use crate::target_error::DeliveryError;
-use crate::testing::private_folder;
+use crate::testing::{private_folder, write_private};
 use indexmap::IndexMap;
 use parking_lot::Mutex;
 use std::collections::VecDeque;
@@ -419,16 +419,18 @@ struct Phone {
     _folder: TempDir,
 }
 
+const ADB: &str =
+    if cfg!(windows) { r"C:\android\platform-tools\adb.exe" } else { "/opt/android/platform-tools/adb" };
+const SDK: &str = if cfg!(windows) { r"C:\sdk" } else { "/opt/sdk" };
+
 fn write_config(folder: &std::path::Path, devices: Value) -> PathBuf {
     let path = folder.join("android.json");
-    std::fs::write(&path, json!({"version": 1, "devices": devices}).to_string()).unwrap();
-    #[cfg(unix)]
-    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    write_private(&path, json!({"version": 1, "devices": devices}).to_string().as_bytes());
     path
 }
 
 fn device_entry() -> Value {
-    json!({"adb": "/opt/android/platform-tools/adb", "adb_server_port": 5043, "serial": "emulator-5584"})
+    json!({"adb": ADB, "adb_server_port": 5043, "serial": "emulator-5584"})
 }
 
 fn scripts() -> PageScripts {
@@ -565,7 +567,7 @@ fn the_device_list_and_inspection_need_a_configured_device() {
 fn a_managed_device_that_sleeps_is_listed_but_never_contacted() {
     let phone = Phone::app();
     let (_guard, folder) = private_folder();
-    let managed = json!({"avd": "test", "sdk": "/opt/sdk", "avd_home": folder.to_str(), "idle_seconds": 120});
+    let managed = json!({"avd": "test", "sdk": SDK, "avd_home": folder.to_str(), "idle_seconds": 120});
     let config = write_config(&folder, json!({"phone": with(device_entry(), json!({"managed": managed}))}));
     let links = |_: &Device| -> Arc<dyn DeviceLink> { panic!("contacted the device") };
     let services = phone.targets.services.clone();

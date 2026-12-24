@@ -11,9 +11,13 @@ mod merges;
 mod search;
 #[cfg(unix)]
 pub mod serve;
+#[cfg(windows)]
+#[path = "serve_windows.rs"]
+pub mod serve;
 mod session;
 pub mod settings;
 mod sms;
+mod workers;
 
 use crate::android_route::AndroidTargets;
 use crate::broker_identity::Identity;

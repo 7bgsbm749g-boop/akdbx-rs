@@ -11,12 +11,15 @@
 //!   account. It runs from a systemd socket with `Accept=yes`, reads only the root-owned configuration at
 //!   [`HELPER_CONFIG`] and accepts only the broker UIDs that this file lists.
 //!
+//! On Windows a helper of the desktop user writes every sink, and the broker sends it the value over a named pipe.
+//!
 //! No error, reply or log line contains the value.
 
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
 pub use unix::{Host, load_config, main, serve_connection};
+pub mod windows;
 
 use crate::json::{self, Object, Value, json};
 use regex::Regex;
@@ -28,6 +31,8 @@ use std::path::PathBuf;
 use zeroize::Zeroizing;
 
 pub const PROTOCOL: u64 = 1;
+/// The first word of the command line that runs the helper of the desktop user on Windows.
+pub const COMMAND: &str = "windows-sink-helper";
 pub const HELPER_CONFIG: &str = "/etc/akdbx/secret-sinks.json";
 pub const MAX_CONFIG: usize = 64 * 1024;
 pub const MAX_FILE: usize = 1024 * 1024;
@@ -50,6 +55,8 @@ impl std::error::Error for SinkError {}
 /// a helper's reply.
 macro_rules! refusals {
     ($($name:ident = $text:literal;)*) => {
+        // The helper of Windows needs only a part of them.
+        #[cfg_attr(windows, allow(dead_code))]
         pub(crate) mod refusal {
             use super::{Cow, SinkError};
             $(pub const $name: SinkError = SinkError(Cow::Borrowed($text));)*
@@ -110,6 +117,8 @@ pub enum Writer {
     Direct,
     /// The helper of root writes the file.
     RootHelper,
+    /// Windows: the helper of the desktop user writes the file.
+    WindowsPipe,
 }
 
 impl Writer {
@@ -117,6 +126,7 @@ impl Writer {
         match self {
             Writer::Direct => "direct",
             Writer::RootHelper => "root-helper",
+            Writer::WindowsPipe => "windows-pipe",
         }
     }
 }
@@ -147,6 +157,7 @@ pub struct Sink {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Config {
     pub sinks: Vec<Sink>,
+    /// The socket of the helper; on Windows its pipe.
     pub helper_socket: Option<PathBuf>,
     pub broker_uids: BTreeSet<u32>,
 }
@@ -207,7 +218,7 @@ pub fn valid_value(value: &str) -> bool {
         && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._+/=:@%,^-".contains(&byte))
 }
 
-fn check_value(value: &str) -> Result<()> {
+pub fn check_value(value: &str) -> Result<()> {
     if valid_value(value) { Ok(()) } else { Err(refusal::VALUE) }
 }
 
@@ -308,6 +319,14 @@ pub fn validate_sink(name: &str, value: &Value) -> Result<Sink> {
 
 /// Bind a helper request to the exact definition that the broker authorized.
 pub fn sink_digest(sink: &Sink) -> String {
+    let digest = |definition: &Value| crate::versions::hex(&Sha256::digest(json::spaced_sorted(definition)));
+    if sink.writer == Writer::WindowsPipe {
+        // Such a sink has no owner, mode or restart.
+        return digest(&json!({
+            "name": sink.name, "writer": sink.writer.name(), "field": sink.field, "entry_origin": sink.entry_origin,
+            "path": sink.path, "key": sink.key,
+        }));
+    }
     let restart = sink.restart.as_ref().map(|restart| {
         let env: Object = restart.env.iter().map(|(key, value)| (key.clone(), json!(value))).collect();
         json!({"argv": restart.argv, "user": restart.user, "env": env})
@@ -317,7 +336,7 @@ pub fn sink_digest(sink: &Sink) -> String {
         "path": sink.path, "key": sink.key, "owner": sink.owner, "group": sink.group, "mode": sink.mode,
         "restart": restart,
     });
-    crate::versions::hex(&Sha256::digest(json::spaced_sorted(&definition)))
+    digest(&definition)
 }
 
 /// Read the operator's sink file: `{"version": 1, "sinks": {NAME: {...}}, ...}`.

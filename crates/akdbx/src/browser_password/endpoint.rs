@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 const PORT_FILE: &str = "DevToolsActivePort";
-#[cfg(unix)]
 const MAX_PORT_FILE: usize = 256;
 
 /// A DevTools WebSocket on 127.0.0.1. It displays as its address.
@@ -145,10 +144,21 @@ pub fn endpoint(profile: &Path, writers: &[u32]) -> Result<Endpoint> {
         .and_then(|data| parse_port_file(&data).ok_or(TargetError::Unavailable))
 }
 
-/// The process that owns the port file is not known here, so no profile passes.
+/// The endpoint of a private profile folder.
+///
+/// No other user may be able to replace a folder above the profile, or to open the profile or its port file.
 #[cfg(windows)]
-pub fn endpoint(_profile: &Path, _writers: &[u32]) -> Result<Endpoint> {
-    Err(TargetError::Unavailable)
+pub fn endpoint(profile: &Path, _writers: &[u32]) -> Result<Endpoint> {
+    use crate::windows::files::{Checked, checked, parent, read_private, trusted_folder};
+    let read = || {
+        let path = std::path::absolute(profile)?;
+        let _above = trusted_folder(parent(&path))?;
+        let _profile = checked(&path, Checked { folder: true, ..Checked::default() })?;
+        read_private(&path.join(PORT_FILE), MAX_PORT_FILE as u64)
+    };
+    let (data, _) = read().map_err(|_| TargetError::Unavailable)?;
+    let text = std::str::from_utf8(&data).map_err(|_| TargetError::Unavailable)?;
+    parse_port_file(text).ok_or(TargetError::Unavailable)
 }
 
 /// The port file of an open profile folder: a small regular file of this user that no other user can write.

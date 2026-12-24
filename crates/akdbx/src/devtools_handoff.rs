@@ -419,10 +419,11 @@ pub fn other_account(broker_uid: Option<u32>) -> bool {
     broker_uid.is_some_and(|uid| uid != crate::runtime::own_uid())
 }
 
-/// The administrator's file that names the broker's account cannot be read here, so no request passes one.
+/// The broker runs in another account when the administrator's file names one. With a file that cannot be used, the
+/// request itself refuses.
 #[cfg(windows)]
 pub fn other_account(_broker_uid: Option<u32>) -> bool {
-    false
+    crate::client_trust::broker_sid().is_ok_and(|sid| sid.is_some())
 }
 
 /// The Chrome profile for a request: the slot below the broker's root, else the profile that the broker names.

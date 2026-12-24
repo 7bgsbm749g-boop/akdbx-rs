@@ -48,8 +48,20 @@ pub fn user_home(name: Option<&str>) -> Option<PathBuf> {
     users::by(key).map(|user| user.home)
 }
 
+/// The home folder of an account: beside the own one, when that has the name of the own account.
+#[cfg(windows)]
+pub fn user_home(name: Option<&str>) -> Option<PathBuf> {
+    let own = home()?;
+    let user = std::env::var_os("USERNAME");
+    match name {
+        Some(name) if user.as_deref() != Some(OsStr::new(name)) => {
+            (user.as_deref() == own.file_name()).then(|| own.with_file_name(name))
+        }
+        _ => Some(own),
+    }
+}
+
 /// Put the home folder in place of `~` or `~name` at the start of a path. Without one the path stays.
-#[cfg(unix)]
 pub fn expand_user(path: &Path) -> PathBuf {
     use std::path::Component;
     let mut parts = path.components();
@@ -57,12 +69,6 @@ pub fn expand_user(path: &Path) -> PathBuf {
     let Some(name) = first.to_str().and_then(|first| first.strip_prefix('~')) else { return path.to_owned() };
     let home = if name.is_empty() { home() } else { user_home(Some(name)) };
     home.map_or_else(|| path.to_owned(), |home| home.join(parts.as_path()))
-}
-
-/// A Windows pipe name or path stays as given.
-#[cfg(windows)]
-pub fn expand_user(path: &Path) -> PathBuf {
-    path.to_owned()
 }
 
 /// The folder of akdbx's own settings of this user.
@@ -78,14 +84,8 @@ pub fn config_folder() -> PathBuf {
 }
 
 /// The absolute path, with `..` parts resolved by name only. Without a current folder the path stays.
-#[cfg(unix)]
 pub fn absolute(path: &Path) -> PathBuf {
     crate::runtime::absolute(path).unwrap_or_else(|_| path.to_owned())
-}
-
-#[cfg(windows)]
-pub fn absolute(path: &Path) -> PathBuf {
-    path.to_owned()
 }
 
 #[cfg(all(test, unix))]

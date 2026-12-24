@@ -7,18 +7,19 @@ mod records;
 mod recovery;
 mod selection;
 
-use super::unix::{MergeBroker, MergeManager};
+use super::{MergeBroker, MergeManager};
 use crate::json::{self, Object, Value, json};
 use crate::persistence::VaultStore;
 use crate::selection::Result;
-use crate::testing::private_folder;
+use crate::testing::{
+    create_private_folder, is_private, private_folder, share, share_with_writers, write_private as write,
+};
 use crate::versions::Ledger;
 use crate::{admission as policy, versions};
 use akdbx_kdbx::{Cipher, Entry, Group, Kdf, NewEntry, NodeId, Vault, encode64};
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use parking_lot::Mutex;
-use std::fs::{self, Permissions};
-use std::os::unix::fs::PermissionsExt;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -116,11 +117,6 @@ fn attachment(vault: &Vault, entry: Entry) -> Vec<u8> {
 
 fn passwords(vault: &Vault, entry: Entry) -> Vec<&str> {
     entry.history(vault).into_iter().map(|item| item.password(vault).unwrap()).collect()
-}
-
-fn write(path: &Path, data: &[u8]) {
-    fs::write(path, data).unwrap();
-    fs::set_permissions(path, Permissions::from_mode(0o600)).unwrap();
 }
 
 fn save(path: &Path, vault: &mut Vault) {
@@ -291,8 +287,7 @@ impl Case {
         let (temporary, folder) = private_folder();
         let make = |name: &str| {
             let path = folder.join(name);
-            fs::create_dir(&path).unwrap();
-            fs::set_permissions(&path, Permissions::from_mode(0o700)).unwrap();
+            create_private_folder(&path);
             path
         };
         let (target_path, snapshots) = (make("vault").join("target.kdbx"), make("snapshots"));
