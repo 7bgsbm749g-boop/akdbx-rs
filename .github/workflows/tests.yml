@@ -101,7 +101,7 @@ jobs:
             ~/.cargo/registry
             target
           key: linux-${{ hashFiles('Cargo.lock') }}
-      - run: cargo test --locked --workspace
+      - run: cargo test --locked --workspace --no-fail-fast
         env:
           # A missing application fails the native field tests here.
           AKDBX_TEST_NATIVE_LINUX: '1'
@@ -134,7 +134,7 @@ jobs:
           New-Item -ItemType Directory -Path $folder | Out-Null
           "TEMP=$folder" >> $env:GITHUB_ENV
           "TMP=$folder" >> $env:GITHUB_ENV
-      - run: cargo test --locked --workspace
+      - run: cargo test --locked --workspace --no-fail-fast
 
   macos:
     needs: changes
@@ -156,7 +156,7 @@ jobs:
             ~/.cargo/registry
             target
           key: macos-${{ hashFiles('Cargo.lock') }}
-      - run: cargo test --locked --workspace
+      - run: cargo test --locked --workspace --no-fail-fast
         env:
           # The AppKit tests need the runner's Accessibility grant, and fail without it.
           AKDBX_TEST_APPKIT: '1'
