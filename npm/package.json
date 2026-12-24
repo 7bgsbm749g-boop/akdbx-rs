@@ -3,13 +3,13 @@
   "version": "0.0.0",
   "description": "A secret-withholding KeePass autofill broker for local agents",
   "license": "MIT",
-  "homepage": "https://github.com/7bgsbm749g-boop/akdbx#readme",
+  "homepage": "https://github.com/7bgsbm749g-boop/akdbx-rs#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/7bgsbm749g-boop/akdbx.git"
+    "url": "git+https://github.com/7bgsbm749g-boop/akdbx-rs.git"
   },
   "bugs": {
-    "url": "https://github.com/7bgsbm749g-boop/akdbx/issues"
+    "url": "https://github.com/7bgsbm749g-boop/akdbx-rs/issues"
   },
   "keywords": [
     "keepass",

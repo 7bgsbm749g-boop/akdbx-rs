@@ -14,8 +14,8 @@ install it:
 
 | Way | Command | Needs |
 | --- | --- | --- |
-| [npm](https://www.npmjs.com/package/akdbx) | `npm install -g akdbx` | Node.js 18 or newer. The package holds the release wheels, and its first run unpacks the programs of your platform into a private folder; see [npm/README.md](https://github.com/7bgsbm749g-boop/akdbx/blob/main/npm/README.md) |
-| pipx, uv or pip | `pipx install ./WHEEL`, `uv tool install ./WHEEL` or `pip install ./WHEEL` with the wheel of your platform from the [release](https://github.com/7bgsbm749g-boop/akdbx/releases) | A Python with that tool for the installation only: the wheel holds built programs and has no Python dependencies |
+| [npm](https://www.npmjs.com/package/akdbx) | `npm install -g akdbx` | Node.js 18 or newer. The package holds the release wheels, and its first run unpacks the programs of your platform into a private folder; see [npm/README.md](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/npm/README.md) |
+| pipx, uv or pip | `pipx install ./WHEEL`, `uv tool install ./WHEEL` or `pip install ./WHEEL` with the wheel of your platform from the [release](https://github.com/7bgsbm749g-boop/akdbx-rs/releases) | A Python with that tool for the installation only: the wheel holds built programs and has no Python dependencies |
 | Source | `cargo build --release --workspace` in a checkout, then `target/release/akdbx` | Rust and a C compiler; see [Development](development.md) |
 
 Keep the three programs `akdbx`, `akdbx-browser-import` and

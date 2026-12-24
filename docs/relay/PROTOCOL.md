@@ -25,7 +25,7 @@ another public tunnel. Proxies that decrypt HTTPS are strongly discouraged.
   Caddy on port 443 for other sites, behind Cloudflare. Earlier versions used
   port 8443 (`https://<id>.akdbx.link:8443`); a relay can keep that port open
   while brokers move (see "Moving the public port" in
-  [DEPLOY.md](https://github.com/7bgsbm749g-boop/akdbx/blob/main/deploy/relay/DEPLOY.md)).
+  [DEPLOY.md](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/deploy/relay/DEPLOY.md)).
 - Control API: `https://relay.akdbx.link/api/v1/...` (the control host
   name is configurable). It is served on the same public port: the relay
   reads the SNI name, and for the control host name it terminates TLS

@@ -1,3 +1,5 @@
+# The programs hold many of these files, and some have a recorded hash: they are the same on every system.
+* text=auto eol=lf
 crates/akdbx/assets/import_assets/jsQR.js linguist-vendored
 crates/akdbx/assets/import_assets/jsQR.LICENSE linguist-vendored -whitespace
 crates/akdbx/assets/public_suffix_assets/public_suffix_list.dat linguist-vendored -whitespace -text

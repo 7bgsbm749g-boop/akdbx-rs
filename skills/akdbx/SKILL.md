@@ -52,7 +52,7 @@ session.
 | Merge two vaults | [Merge](references/merge.md), [preservation format](references/preservation-format.md) |
 | Snapshot admission (review prototype) | [Admission](references/snapshot-admission.md), [group selection](references/group-selection.md), [selection verification](references/selection-verification.md) |
 | Open the private pages from any device (no Tailscale) | [The akdbx relay](#the-akdbx-relay) |
-| Which route works on this platform | [Routes by platform](#routes-by-platform), then the repository's [support matrix](https://github.com/7bgsbm749g-boop/akdbx/blob/main/docs/support-matrix.md) |
+| Which route works on this platform | [Routes by platform](#routes-by-platform), then the repository's [support matrix](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/docs/support-matrix.md) |
 | macOS host | [Routes by platform](#routes-by-platform). Check `native_field_accessibility_granted` for native apps, `lock_event_sources.macos` for desktop lock and `relay.connected` when using the relay. Android: attached devices only (`android_managed_emulators: false`). |
 | Windows host | [Windows operation](references/windows.md) |
 | Fill login, generated password, SMS, card or identity fields on Android, sign in inside an app's web view (prove first, otherwise the user approves the app once), capture a shown-once value in Chrome, or wake an emulator for a mobile approval | [Android devices](references/android.md) |
@@ -409,7 +409,7 @@ or forget a relay that another workflow's broker uses. Details:
 
 On macOS, use CDP only when the operator has verified that only trusted clients
 can reach the debugging port. Route and profile status do not verify that
-isolation. Otherwise use the paired extension. See the [macOS CDP setup](https://github.com/7bgsbm749g-boop/akdbx/blob/main/docs/macos.md#chromium-cdp).
+isolation. Otherwise use the paired extension. See the [macOS CDP setup](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/docs/macos.md#chromium-cdp).
 
 Web fills can reach the page in two ways. Check `fill_routes`,
 `default_fill_route`, `extension_connected` and `extension_paired` in `status`.
@@ -511,7 +511,7 @@ value. The commands are the same; add `--route extension` or `--route cdp` to
 
 ### Routes by platform
 
-Follow this table, and the repository's [support matrix](https://github.com/7bgsbm749g-boop/akdbx/blob/main/docs/support-matrix.md) for each
+Follow this table, and the repository's [support matrix](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/docs/support-matrix.md) for each
 operation. A route the running broker does not report in `status` is not
 available, whatever the table says.
 

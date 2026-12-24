@@ -29,7 +29,7 @@ python -m unittest discover -s tests/e2e        # the built program with a real 
 ```
 
 They need Node.js 22 and Python 3.11 or newer, without other packages.
-[tests/e2e/README.md](https://github.com/7bgsbm749g-boop/akdbx/blob/main/tests/e2e/README.md) names their settings.
+[tests/e2e/README.md](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/tests/e2e/README.md) names their settings.
 
 Every test makes its own private folder with synthetic vaults, sockets and
 browser profiles, and uses no broker, browser or display that exists already.
@@ -62,13 +62,13 @@ akdbx admit /absolute/private-staging/upload.kdbx --policy snapshot-admission-v1
   --snapshot-dir /absolute/private-backups/one-vault-admission --check
 ```
 
-Read the [full admission contract](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/snapshot-admission.md)
+Read the [full admission contract](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/snapshot-admission.md)
 before use, including capability/result checks, retention differences, real
 conflict recovery, deadline limits, and coordinated restart/private unlock.
 Synthetic transport evidence does not establish native iPhone compatibility.
 Version 0.8.0 adds explicit `--group-verification group-tag-sequence-v1` and
 `--group-verification native-group-selection-v1` profiles. Read the
-[group contract and remaining limits](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/group-selection.md)
+[group contract and remaining limits](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/group-selection.md)
 before selecting either. The old default `group-semantic-v1` remains narrower.
 New CLI requires group protocol 2 and checks the exact requested profile in
 capabilities and durable results; old 0.7.0/0.7.1 processes are rejected before

@@ -32,7 +32,7 @@ verified encrypted persistence, backups and recovery rules. The entry has
 password updates/generation refuse it. Username-only fill still requires the
 existing fresh target pin. Empty or incomplete managed markers fail closed.
 Google/GitHub remain on the unchanged SSO protocol 1 and `create-sso-entry`.
-See [email-code save and parent activation](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/password-writes.md#passwordless-email-code-identity-records-091).
+See [email-code save and parent activation](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/password-writes.md#passwordless-email-code-identity-records-091).
 
 ## Passwordless SSO identity records (0.8.1)
 
@@ -53,4 +53,4 @@ verified encrypted persistence and backups are reused. Search reports provider
 and passwordless flags; login/password fills and password writes refuse these
 records, while username-only fill remains available. The ordinary chosen-
 password workflow below still requires private confirmation and a nonempty
-password. Read [the exact SSO workflow and activation requirements](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/password-writes.md#passwordless-sso-identity-records-081).
+password. Read [the exact SSO workflow and activation requirements](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/password-writes.md#passwordless-sso-identity-records-081).

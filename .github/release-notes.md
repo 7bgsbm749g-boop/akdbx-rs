@@ -8,9 +8,9 @@ From 0.78.0, site lookups require one action (`sign_up`, `sign_in` or `checkout`
 | Linux | Established; loopback HTTPS unlock from 0.23.0; relay from 0.26.0; native field pins on X11 and Wayland from 0.44.0 | Passwords and logins to verified DOM inputs (CDP and the extension) and to native AT-SPI fields; usernames, TOTP and SMS codes to pinned X11 or XWayland windows; cards and identity fields; SMS codes to native AT-SPI fields and TOTP from the extension popup (0.49.0), and addresses with the agent's field checks and texted codes from it (0.52.0+); SMS codes through the extension and authenticator QR capture from setup pages (0.50.1); the extension route in Helium, Chrome, Edge, Chromium, Brave (0.49.0) and Firefox 153+ (0.47.0); Android devices and the managed emulator | Numeric window pins for native Wayland surfaces (use native field pins) |
 | Windows 10/11 | Same feature set from 0.17.0; unlock from another device and authenticator capture from 0.22.0; the akdbx relay from 0.26.0 | Passwords and logins to verified DOM inputs (CDP and the extension) and to native Win32 Edit fields; usernames, TOTP and SMS codes to pinned windows; cards and identity fields; SMS codes to native Edit controls and TOTP from the extension popup (0.49.0), and addresses with the agent's field checks and texted codes from it (0.52.0+); WinForms and WPF native fields, SMS codes through the extension and authenticator QR capture from setup pages (0.50.1); the extension route (Helium, Chrome, Edge, Firefox 153+ from 0.47.0; Chromium and Brave from 0.49.0); authenticator capture through the Chromium and Firefox (0.48.0) native hosts; secret sinks over a private named pipe (0.48.0) | Agent desktop slot window pins; UWP, WinUI and Qt native controls (not proven); the managed Android emulator |
 
-Every operation, per route and platform, with the CI job that proves it and the reason for each gap: [support matrix](https://github.com/7bgsbm749g-boop/akdbx/blob/v{{VERSION}}/docs/support-matrix.md).
+Every operation, per route and platform, with the CI job that proves it and the reason for each gap: [support matrix](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/v{{VERSION}}/docs/support-matrix.md).
 
-[AKDBX for Android](https://github.com/7bgsbm749g-boop/akdbx/blob/v{{VERSION}}/docs/android-provider.md) adds passkey creation, sign-in and form autofill on Android 14 and later. Pair with a broker or use a device KDBX. When included, the APK is named `akdbx-android-{{VERSION}}.apk` and is covered by `SHA256SUMS`.
+[AKDBX for Android](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/v{{VERSION}}/docs/android-provider.md) adds passkey creation, sign-in and form autofill on Android 14 and later. Pair with a broker or use a device KDBX. When included, the APK is named `akdbx-android-{{VERSION}}.apk` and is covered by `SHA256SUMS`.
 
 From 0.50.1, the private unlock page also accepts a vault key file. From 0.56.0, it unlocks with a hardware key touch (HMAC-SHA1 challenge-response over USB, a smart card or NFC: YubiKey, OnlyKey, Nitrokey 3 and others), written in-house with no new dependency, and vaults with no master password. The key can be on the broker's computer, or on the browsing computer through the akdbx extension 0.21.0. The 0.50.1 copy-and-paste response flow is gone. Version 0.50.0 was tagged but not published; its changes ship in 0.50.1.
 
@@ -58,8 +58,8 @@ Verify a download before installing it:
 
 ```sh
 sha256sum --check SHA256SUMS
-gh attestation verify akdbx-{{VERSION}}-*.whl --repo 7bgsbm749g-boop/akdbx
-gh attestation verify akdbx-extension-chrome-*.zip --repo 7bgsbm749g-boop/akdbx   # and each other extension file
+gh attestation verify akdbx-{{VERSION}}-*.whl --repo 7bgsbm749g-boop/akdbx-rs
+gh attestation verify akdbx-extension-chrome-*.zip --repo 7bgsbm749g-boop/akdbx-rs   # and each other extension file
 ```
 
 Merge and snapshot admission run inside akdbx on Linux, macOS and Windows. No KeePass or KeePassXC installation is required.

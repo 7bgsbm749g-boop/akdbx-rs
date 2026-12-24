@@ -152,4 +152,4 @@ For a native app, use `pin-native-target --mode code` and the same
 `sms_fill_routes`. Only a 0.49.x macOS broker reports an empty list: it can
 receive texts but has no supported desktop fill route. An Android `--mode sms` pin is a separate
 destination: check `android_fill_modes` and `android_devices_configured`.
-See [the SMS workflow](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/sms.md).
+See [the SMS workflow](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/sms.md).

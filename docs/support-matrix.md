@@ -417,7 +417,7 @@ program which the computer does not have says so and does nothing.
   ([Browser extension trust](private-pages.md#browser-extension-trust)).
 - **AJ** akdbx answers WebAuthn (`navigator.credentials.create` and `get`)
   for one agent pin in one top document, through the paired extension
-  ([passkeys](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/passkeys.md)). The credential is
+  ([passkeys](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/passkeys.md)). The credential is
   saved in KeePassXC's passkey attributes. From 0.60.0 (fill extension 0.23.0)
   the same passkeys can be approved by the person in the extension's passkey
   window, with no pin. The tests check the authenticator data, the attestation
@@ -434,7 +434,7 @@ program which the computer does not have says so and does nothing.
   confirmation, destination or lifetime constraints, keys not added at
   database open, recycle-bin entries and RSA under 2048 bits, and adding
   or removing keys through the agent. See
-  [SSH keys and Git signing](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/ssh.md).
+  [SSH keys and Git signing](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/ssh.md).
 - **AL** After an unlock, the page sets up a FIDO2 security key or a passkey
   through WebAuthn PRF; the broker saves the vault's unlock keys encrypted
   with the key's secret in its private state folder, and the next unlock page

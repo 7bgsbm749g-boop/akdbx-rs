@@ -78,11 +78,11 @@ AMO, Mozilla reviews and signs every submission, and the developer
 distributes the file.
 
 ```sh
-gh release download vX.Y.Z --repo 7bgsbm749g-boop/akdbx --pattern 'akdbx-extension-firefox-*' --pattern SHA256SUMS
+gh release download vX.Y.Z --repo 7bgsbm749g-boop/akdbx-rs --pattern 'akdbx-extension-firefox-*' --pattern SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
 # An XPI that Mozilla signed after the release has its own checksum file instead of a SHA256SUMS line:
 for sum in akdbx-extension-firefox-*.xpi.sha256; do if [ -e "$sum" ]; then sha256sum --check "$sum"; fi; done
-gh attestation verify akdbx-extension-firefox-*.xpi --repo 7bgsbm749g-boop/akdbx
+gh attestation verify akdbx-extension-firefox-*.xpi --repo 7bgsbm749g-boop/akdbx-rs
 ```
 
 A release can publish before Mozilla signs its Firefox add-on (see
@@ -236,7 +236,7 @@ its manifest as a temporary add-on. Register `org.akdbx.private_import` with
 `akdbx-browser-import install-host --browser firefox --origin ORIGIN`, adding
 `--socket CAPTURE_SOCKET` on Linux and macOS. Its host allows only
 `private-import@akdbx.org`. The user confirms the account on the private page
-before saving. See [private import](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/private-import.md).
+before saving. See [private import](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/private-import.md).
 
 From fill extension 0.11.1, a card or address field inside a clipped drawer
 can pass the inset check in Firefox. The extension checks open and closed shadow
@@ -278,7 +278,7 @@ so no route refuses such a cover. See
 Fill extension 0.5.0 to 0.15.x had an experimental Enhanced security pixel
 check with tab screenshots. Fill extension 0.16.0 (after akdbx 0.52.0) removes
 it, with its settings page and its `<all_urls>` request
-([why](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/extension.md#removed-enhanced-security)). A
+([why](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/extension.md#removed-enhanced-security)). A
 temporary add-on that was granted `<all_urls>` keeps the grant after a reload
 with the new build, until Firefox exits (tested with Firefox 161). 0.16.0 never
 uses it, and the QR check above still refuses a tainted canvas.

@@ -11,7 +11,7 @@ circle on the **Your credentials** screen to choose **Light**, **Dark**, or
 **Use device theme**. Android controls the appearance of its system picker.
 
 Install the APK named `akdbx-android-VERSION.apk` from the
-[GitHub release](https://github.com/7bgsbm749g-boop/akdbx/releases).
+[GitHub release](https://github.com/7bgsbm749g-boop/akdbx-rs/releases).
 Check its file hash against the release's `SHA256SUMS`. The official signing
 certificate has this SHA-256 fingerprint, shown by
 `apksigner verify --print-certs FILE.apk`.

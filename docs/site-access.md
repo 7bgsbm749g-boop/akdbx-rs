@@ -4,7 +4,7 @@ The public service is `https://data.akdbx.link`. The server is
 `akdbx.site_access_server` in this package; the schema both sides check is
 `akdbx.site_access`. Agents use it through the CLI (`akdbx site-access`) or
 the MCP endpoint; the skill reference
-[site-access.md](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/site-access.md) describes the
+[site-access.md](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/site-access.md) describes the
 agent workflow.
 
 ## Records

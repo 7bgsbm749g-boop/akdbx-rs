@@ -23,9 +23,9 @@ If you do not give this authorization, do not use akdbx with an agent.
 
 ## License
 
-akdbx's own code is MIT licensed. See [LICENSE](https://github.com/7bgsbm749g-boop/akdbx/blob/main/LICENSE).
+akdbx's own code is MIT licensed. See [LICENSE](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/LICENSE).
 
 The package also bundles third-party files under their own licenses:
 
-- jsQR, Apache-2.0: [crates/akdbx/assets/import_assets/jsQR.LICENSE](https://github.com/7bgsbm749g-boop/akdbx/blob/main/crates/akdbx/assets/import_assets/jsQR.LICENSE) and [VENDOR.txt](https://github.com/7bgsbm749g-boop/akdbx/blob/main/crates/akdbx/assets/import_assets/VENDOR.txt).
-- The Public Suffix List, MPL-2.0: the notice at the top of [crates/akdbx/assets/public_suffix_assets/public_suffix_list.dat](https://github.com/7bgsbm749g-boop/akdbx/blob/main/crates/akdbx/assets/public_suffix_assets/public_suffix_list.dat), see [VENDOR.txt](https://github.com/7bgsbm749g-boop/akdbx/blob/main/crates/akdbx/assets/public_suffix_assets/VENDOR.txt).
+- jsQR, Apache-2.0: [crates/akdbx/assets/import_assets/jsQR.LICENSE](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/crates/akdbx/assets/import_assets/jsQR.LICENSE) and [VENDOR.txt](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/crates/akdbx/assets/import_assets/VENDOR.txt).
+- The Public Suffix List, MPL-2.0: the notice at the top of [crates/akdbx/assets/public_suffix_assets/public_suffix_list.dat](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/crates/akdbx/assets/public_suffix_assets/public_suffix_list.dat), see [VENDOR.txt](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/crates/akdbx/assets/public_suffix_assets/VENDOR.txt).

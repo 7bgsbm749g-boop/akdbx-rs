@@ -16,7 +16,7 @@ offers mobile confirmation, run `akdbx android wake --device android`
 **before requesting the push**. Match the request in the app to that login.
 A sleeping emulator cannot wake itself on an incoming push. Vault TOTP and
 ordinary browser fills work while the emulator is off.
-[Setup, device ownership and approval procedure](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/android.md#on-demand-emulator-0370)
+[Setup, device ownership and approval procedure](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/android.md#on-demand-emulator-0370)
 
 `akdbx android inspect | pin | fill | fill-totp | google-sign-in` reach a
 device through adb. For a managed emulator the broker uses a Unix socket in
@@ -68,11 +68,11 @@ or additional URL is the verified site:
   web view, as if the user typed it there; the page says so.
 
 App fields and Google sign-in use the same helper (`crates/akdbx/assets/android_assets`,
-built reproducibly from [`android/helper`](https://github.com/7bgsbm749g-boop/akdbx/tree/main/android/helper)), which finds the
+built reproducibly from [`android/helper`](https://github.com/7bgsbm749g-boop/akdbx-rs/tree/main/android/helper)), which finds the
 exact field through Android's accessibility API and sets the value there. A
 value travels only on the helper's standard input: never an argument, typed
 by the agent, on the clipboard, in a response or in a log. The broker refuses
 while the device lets accessibility read password text.
 
 Setup, the agent procedure, Google Play and GitHub Mobile steps and the
-limits are in [Android devices](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/android.md).
+limits are in [Android devices](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/android.md).

@@ -1,11 +1,11 @@
 # Agent contract
 
-The agent skill is [skills/akdbx/SKILL.md](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/SKILL.md). Install it by
+The agent skill is [skills/akdbx/SKILL.md](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/SKILL.md). Install it by
 linking your agent's skills directory to that folder, so it stays in sync with
 the checkout (`akdbx setup --link-skill` does this; a wheel install also ships
 the skill); agents can then invoke it as `$akdbx`. It explains route choice,
 unlock, account selection, pinning, fills, writes and recovery, and links a
-reference file for each workflow. The [setup reference](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/vps-setup.md)
+reference file for each workflow. The [setup reference](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/vps-setup.md)
 covers the Linux desktop, socket discovery, startup and Tailscale configuration
 with portable examples.
 
@@ -36,7 +36,7 @@ A running broker keeps its loaded code until it restarts. The workflow that owns
 it stops the old broker, starts the new version with the same database, key
 file, socket and desktop environment, and asks the user for a fresh private
 unlock. Old handles do not survive a restart. See the
-[VPS setup reference](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/vps-setup.md) for the deployment
+[VPS setup reference](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/vps-setup.md) for the deployment
 command.
 
 Remote unlock requires Tailscale Serve to proxy HTTPS either to the broker's

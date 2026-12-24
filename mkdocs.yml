@@ -2,7 +2,7 @@ site_name: AKDBX Docs
 site_url: https://docs.akdbx.org/
 site_description: Set up the AKDBX KeePass broker and use autofill, passkeys and encrypted vaults with your agents.
 site_dir: build/site
-repo_url: https://github.com/7bgsbm749g-boop/akdbx
+repo_url: https://github.com/7bgsbm749g-boop/akdbx-rs
 repo_name: GitHub
 edit_uri: edit/main/docs/
 exclude_docs: |

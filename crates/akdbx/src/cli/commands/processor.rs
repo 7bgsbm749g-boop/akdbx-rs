@@ -64,8 +64,8 @@ pub(super) fn commands() -> Vec<Parser> {
                         )
                         .arg(
                             Arg::option("--repo")
-                                .default_text("7bgsbm749g-boop/akdbx")
-                                .help("GitHub repository (default 7bgsbm749g-boop/akdbx)"),
+                                .default_text("7bgsbm749g-boop/akdbx-rs")
+                                .help("GitHub repository (default 7bgsbm749g-boop/akdbx-rs)"),
                         ),
                 ],
             ),

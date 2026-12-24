@@ -76,7 +76,7 @@ is returned or written to disk. A lost response must be resolved with
 restart until authorized recovery. Keep competing editors/sync writers away
 from the inputs during merge; filesystem advisory locks cannot constrain them.
 
-Read [the supported merge workflow](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/merge.md)
+Read [the supported merge workflow](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/merge.md)
 for the normal command path, exact semantics, recovery and activation. A source
 update does not replace a running broker. Development uses synthetic vaults and
 isolated sockets only; it does not access or restart the production broker.

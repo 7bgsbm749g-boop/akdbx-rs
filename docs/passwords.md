@@ -51,7 +51,7 @@ immediately searchable/fillable and invalidate previous selection handles.
 The advisory disk lock does not constrain uncooperative external editors;
 arrange exclusive vault editing during saves.
 
-See [password workflows and recovery](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/password-writes.md)
+See [password workflows and recovery](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/password-writes.md)
 for reset coordination, policy constraints, focus/origin checks, cancellation,
 conflicts, backup recovery and activation. Installing new code does not replace
 a running broker: coordinate restart and private re-unlock with its owner after

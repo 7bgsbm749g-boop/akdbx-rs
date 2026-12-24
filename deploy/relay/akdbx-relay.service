@@ -1,6 +1,6 @@
 [Unit]
 Description=akdbx relay (forwards encrypted TLS connections to akdbx brokers)
-Documentation=https://github.com/7bgsbm749g-boop/akdbx/blob/main/docs/relay/README.md
+Documentation=https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/docs/relay/README.md
 After=network-online.target
 Wants=network-online.target
 

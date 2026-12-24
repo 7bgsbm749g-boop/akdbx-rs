@@ -71,8 +71,8 @@ Linux, Chromium-family hosts use the browser’s `NativeMessagingHosts` folder.
 Run `akdbx extension info` to see each location. From 0.49.0,
 `extension_host_browsers` in `status` lists the supported installer names. From 0.31.1 the Linux and macOS launcher names
 the akdbx program that installed it, so the host runs that akdbx even when
-another one is on `PATH`; see [host launcher](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/extension.md#host-launcher-0311).
-See [the extension route](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/extension.md)
+another one is on `PATH`; see [host launcher](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/extension.md#host-launcher-0311).
+See [the extension route](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/extension.md)
 and [Windows setup](windows.md#browser-extension-route). The real-browser
 checks (`tests/e2e/test_extension.py`) run in CI with Chrome for Testing,
 because Google Chrome loads no unpacked extension from its command line.

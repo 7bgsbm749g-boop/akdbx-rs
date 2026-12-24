@@ -155,7 +155,7 @@ socket, `agentic-kdbx-unlock.sock` beside a legacy `agentic-kdbx.sock`, or
 host's capture request from the same user. It serves no page and cannot
 unlock the vault. Register the native host with that socket on both Linux
 routes. On macOS register the capture socket `~/Library/Application Support/akdbx/run/u`
-for the default broker. See [private import](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/private-import.md).
+for the default broker. See [private import](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/private-import.md).
 
 ## Unlock from another device
 
@@ -412,7 +412,7 @@ serve a fake page there. Every publicly trusted certificate is written to the
 public Certificate Transparency logs, so such a certificate would be visible,
 for example on [crt.sh](https://crt.sh/?q=%25.akdbx.link). Tailscale Serve
 (option 2) has no such point outside your tailnet. The relay's
-[source](https://github.com/7bgsbm749g-boop/akdbx/tree/main/crates/relay) and [protocol](relay/PROTOCOL.md) are
+[source](https://github.com/7bgsbm749g-boop/akdbx-rs/tree/main/crates/relay) and [protocol](relay/PROTOCOL.md) are
 public, and you can [run a relay of your own](relay/README.md).
 
 Limits: the relay accepts a few registrations per network address each day
@@ -901,7 +901,7 @@ While the link is blocked, `status` and locked responses report
 `unlock_blocked: true` and contain no unlock link; `status` names only the
 link's origin (`unlock_origin`), which the CLI checks before it asks for a new
 link. The broker sends an `akdbx.unlock-blocked` event to each waiting
-[unlock notification](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/unlock-notifications.md)
+[unlock notification](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/unlock-notifications.md)
 subscription that opted in; the subscription keeps waiting and later sends
 the normal unlock event.
 
@@ -952,5 +952,5 @@ stopped backend, so this route needs no certificate.
 The page on this route opens only through Tailscale, not on a plain loopback
 origin: a loopback origin on Linux requires `--tls-cert` and `--tls-key`.
 Windows has no such route, because Tailscale Serve on Windows cannot proxy to a
-Unix socket. See the [setup reference](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/vps-setup.md#tailscale-web-page)
+Unix socket. See the [setup reference](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/vps-setup.md#tailscale-web-page)
 for checks and migration.

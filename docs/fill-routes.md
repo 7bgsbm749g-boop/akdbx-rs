@@ -46,7 +46,7 @@ covers over card, address, code and read targets. From 0.53.0 (fill extension
 are removed. A page could beat the check, and the page that gets a value can read
 it anyway. Fills and reads work as with the setting off; a stored setting is
 ignored. See [Visibility checks](security.md#visibility-checks-what-they-stop) and
-[the extension route](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/extension.md#removed-enhanced-security).
+[the extension route](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/extension.md#removed-enhanced-security).
 
 From 0.35.0 (fill extension 0.6.0) read pins on both routes also accept an
 authenticator setup key printed in space-separated Base32 groups, for
@@ -89,7 +89,7 @@ pattern and never runs it against a code. A pattern over 128 characters, an
 unbalanced group or class, a nested group, a lookaround, a named group, a
 modifier or a backreference still refuses. The same check runs on the CDP
 route, the extension route and the extension popup (which offers codes only
-for `autocomplete="one-time-code"` fields). See [TOTP](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/totp.md).
+for `autocomplete="one-time-code"` fields). See [TOTP](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/totp.md).
 
 From 0.61.6 (fill extension 0.25.0, `extension_read_focus_min_version`) an
 extension read pin, text or QR, focuses its element itself before its checks,
@@ -102,7 +102,7 @@ focused, visible top document with no selection, adds `tabindex="-1"` only to an
 element with no tabindex, and then makes every check as before. A read-only
 input still needs the person's focus: focusing it could select its text, which
 X11 publishes to PRIMARY. See
-[the extension route](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/extension.md).
+[the extension route](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/extension.md).
 
 From 0.44.0, native apps can use **native field pins** for passwords, combined logins,
 generated passwords, usernames, TOTP codes, cards, addresses and read-only
@@ -115,7 +115,7 @@ secure field has no character count, so the broker checks the length of its
 masked value. Native read pins
 cannot feed `capture-totp`, because the OS cannot verify the website origin. Native apps have no browser origin:
 the service URL is a caller assertion and is matched to login/capture origins,
-not claimed as OS URL verification. See [Native desktop fields](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/native-fields.md)
+not claimed as OS URL verification. See [Native desktop fields](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/native-fields.md)
 for supported controls, explicit field selection and limits.
 
 Legacy numeric window pins (`pin-target`) use X11 or XWayland on Linux and HWNDs on

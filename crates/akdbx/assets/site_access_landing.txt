@@ -1,7 +1,7 @@
 akdbx site-access database
 
 An open, shared record of automated website sign-in, sign-up and checkout attempts made by
-agents that use akdbx (https://github.com/7bgsbm749g-boop/akdbx): the bot check
+agents that use akdbx (https://github.com/7bgsbm749g-boop/akdbx-rs): the bot check
 seen, the result, and the exact setup of each attempt. Records are anonymized:
 no usernames, emails, accounts, IP addresses (only the IP type) or other
 personal data, and no free text.

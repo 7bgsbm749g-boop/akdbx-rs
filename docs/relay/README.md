@@ -24,7 +24,7 @@ The relay is optional. In order of security, akdbx supports:
 the relay with a broker. This page is for people who run a relay: it is a
 separate program, `akdbx-relay`, and is not in the akdbx packages. The design
 and wire protocol are in [PROTOCOL.md](PROTOCOL.md). Deployment notes are in
-[DEPLOY.md](https://github.com/7bgsbm749g-boop/akdbx/blob/main/deploy/relay/DEPLOY.md).
+[DEPLOY.md](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/deploy/relay/DEPLOY.md).
 
 ## How it works
 
@@ -89,7 +89,7 @@ phone --TLS (SNI = <id>.akdbx.link)--> relay :443 --WebSocket--> broker --> 127.
 
 The relay reads `AKDBX_RELAY_*` environment variables, usually from
 `/etc/akdbx-relay/relay.env` (mode 0600, see
-[relay.env.example](https://github.com/7bgsbm749g-boop/akdbx/blob/main/deploy/relay/relay.env.example)). `akdbx-relay
+[relay.env.example](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/deploy/relay/relay.env.example)). `akdbx-relay
 --env-file FILE` reads a file directly; variables already set in the
 environment take precedence. Never commit a filled-in file.
 
@@ -107,7 +107,7 @@ environment take precedence. Never commit a filled-in file.
 | `AKDBX_RELAY_CERTIFICATE_DEADLINE` | `90` | Seconds for a whole certificate request: queue wait plus ACME order. Brokers should wait longer than this. |
 | `AKDBX_RELAY_DOMAIN` | `akdbx.link` | Relay domain. Broker names are `<id>.<domain>`. |
 | `AKDBX_RELAY_PUBLIC_HOSTS` | `0.0.0.0,::` | Comma-separated addresses for the public listener. With port 443, use only addresses where nothing else listens on 443 (for example the relay's own IPv4 and the host IPv6). |
-| `AKDBX_RELAY_PUBLIC_PORT` | `8443` | Public listener port. Recommended: `443`, on a dedicated address (see [DEPLOY.md](https://github.com/7bgsbm749g-boop/akdbx/blob/main/deploy/relay/DEPLOY.md)). |
+| `AKDBX_RELAY_PUBLIC_PORT` | `8443` | Public listener port. Recommended: `443`, on a dedicated address (see [DEPLOY.md](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/deploy/relay/DEPLOY.md)). |
 | `AKDBX_RELAY_PUBLIC_EXTRA_LISTEN` | (none) | Comma-separated extra public listeners, `IP:PORT` or `[IPv6]:PORT`, with the same behavior as the main one. Use it to keep the old port open while brokers move to a new one, for example `192.0.2.10:8443,[2001:db8::10]:8443`. |
 | `AKDBX_RELAY_ADVERTISED_PORT` | public port | `public_port` returned at registration and by `GET /api/v1/broker`. |
 | `AKDBX_RELAY_CONTROL_HOSTNAME` | `relay.<domain>` | SNI name for which the relay terminates TLS and serves the control API on the public port. Must be DNS only. |
@@ -144,7 +144,7 @@ environment take precedence. Never commit a filled-in file.
 
 ## Running locally
 
-From a checkout of the [repository](https://github.com/7bgsbm749g-boop/akdbx):
+From a checkout of the [repository](https://github.com/7bgsbm749g-boop/akdbx-rs):
 
 ```sh
 cargo build --release -p akdbx-relay    # target/release/akdbx-relay
@@ -169,7 +169,7 @@ curl -s --cacert /tmp/relay/control-chain.pem \
 ```
 
 The local example keeps the default port 8443, so it needs no privilege. A
-production relay uses port 443 (see [DEPLOY.md](https://github.com/7bgsbm749g-boop/akdbx/blob/main/deploy/relay/DEPLOY.md)),
+production relay uses port 443 (see [DEPLOY.md](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/deploy/relay/DEPLOY.md)),
 for example:
 
 ```sh
@@ -182,4 +182,4 @@ the relay with the real relay client of akdbx.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/7bgsbm749g-boop/akdbx/blob/main/LICENSE).
+MIT. See [LICENSE](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/LICENSE).

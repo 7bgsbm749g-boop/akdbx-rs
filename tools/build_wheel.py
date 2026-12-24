@@ -36,9 +36,9 @@ Version: {version}
 Summary: A secret-withholding KeePass autofill broker for local agents
 License-Expression: MIT
 {licenses}
-Project-URL: Homepage, https://github.com/7bgsbm749g-boop/akdbx
-Project-URL: Repository, https://github.com/7bgsbm749g-boop/akdbx
-Project-URL: Issues, https://github.com/7bgsbm749g-boop/akdbx/issues
+Project-URL: Homepage, https://github.com/7bgsbm749g-boop/akdbx-rs
+Project-URL: Repository, https://github.com/7bgsbm749g-boop/akdbx-rs
+Project-URL: Issues, https://github.com/7bgsbm749g-boop/akdbx-rs/issues
 """
 WHEEL = """\
 Wheel-Version: 1.0

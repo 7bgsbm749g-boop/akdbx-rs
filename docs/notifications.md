@@ -29,7 +29,7 @@ notification-state file plus `.writes`, which holds only a hash of the write
 handle; a page that was still open reports `interrupted`. Delivery makes at
 most three attempts. Generated passwords have no page and take no
 subscription. See the
-[write-result notification workflow](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/write-notifications.md).
+[write-result notification workflow](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/write-notifications.md).
 
 ## Card-save notifications
 
@@ -56,7 +56,7 @@ state and opaque event/subscription IDs. Card values, metadata, form tokens and
 write handles are excluded. Pending callbacks survive restart in the configured
 notification-state file plus `.card-saves`; an unfinished form reports
 `interrupted` because private form contents are never restored. See the
-[card-save notification workflow](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/card-save-notifications.md)
+[card-save notification workflow](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/card-save-notifications.md)
 for host registration, verification, duplicate handling and cleanup.
 
 ## Pairing notifications (0.33.0)
@@ -87,7 +87,7 @@ connected at registration queues the event at once. Waits have no TTL by default
 saved in the notification-state file plus `.pairings`. Require
 `pairing_notifications_supported: true`, `pairing_notifications_protocol: 1`
 and `pairing_notifications_until_paired: true`. See the
-[pairing notification workflow](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/pairing-notifications.md).
+[pairing notification workflow](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/pairing-notifications.md).
 
 ## Unlock notifications (0.11.0)
 
@@ -118,7 +118,7 @@ the host trigger and recheck broker readiness before continuing.
 
 Require the running broker's `unlock_notifications_supported: true` and integer
 `unlock_notifications_protocol: 1`; source/CLI updates alone do not activate a
-running broker. See [the notification workflow](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/unlock-notifications.md)
+running broker. See [the notification workflow](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/unlock-notifications.md)
 for exact T3 registration, cleanup and recovery.
 
 From 0.25.0, a subscription can opt in with `blocked_events: true` (the CLI

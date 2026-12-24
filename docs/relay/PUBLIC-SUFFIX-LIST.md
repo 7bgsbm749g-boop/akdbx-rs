@@ -32,7 +32,7 @@ registrations pause at the weekly certificate budget, and renewals continue
      never at the end of the file:
 
      ```
-     // akdbx : https://github.com/7bgsbm749g-boop/akdbx
+     // akdbx : https://github.com/7bgsbm749g-boop/akdbx-rs
      // Submitted by <maintainer> <<maintainer email>>
      akdbx.link
      ```

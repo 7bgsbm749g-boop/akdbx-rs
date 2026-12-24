@@ -7,7 +7,7 @@ The default for a manual Base32 key is SHA-1, six digits and 30 seconds.
 Other settings require an `otpauth://totp/` URI. HOTP and Steam codes are not
 supported. There is no code-reveal or key-export command.
 
-Version 0.12.0 adds [private QR/Google transfer import and Chrome native capture](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/private-import.md).
+Version 0.12.0 adds [private QR/Google transfer import and Chrome native capture](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/private-import.md).
 The private setup page can decode QR images on the user's device, review a
 complete Google export batch, and save one explicitly selected account to an
 existing entry. It copies the existing key without removing phone accounts or
@@ -84,7 +84,7 @@ and its ASCII HTTPS origin must be authorized by the entry before the broker
 reads OTP configuration. Child frames use the existing same-site route:
 `--frame-id CHILD_FRAME_ID --frame-origin EXACT_CHILD_ORIGIN`; `--top-url` stays
 the top URL, while `fill-totp --target-url` names the exact child challenge URL.
-See [TOTP delivery](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/totp.md) for format limits and examples.
+See [TOTP delivery](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/totp.md) for format limits and examples.
 Current Window (`pin-target`) and Android keep their existing TOTP workflows;
 a window pin's URL is a caller assertion, not a DOM origin attestation.
 The receipt contains only `ok`, `filled: totp` and `target_delivery`.
@@ -106,7 +106,7 @@ example GitHub's two-factor setup), the agent can enroll it with no private
 page and no user step. The broker reads the setup key from the site's page
 through a single-use CDP or extension read pin. Native controls cannot verify
 the enrollment site's origin. For the browser pin checks, see
-[secret capture](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/secret-capture.md):
+[secret capture](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/secret-capture.md):
 
 ```bash
 akdbx pin-password-target --mode read --page-id PAGE --frame-id FRAME --top-url URL --selector '#setup-key'
@@ -124,7 +124,7 @@ entry history; `commit-totp --discard` removes a pending key. The page must be
 on the entry's origin, and the value must be a supported Base32 key (one token
 or space-separated groups) or `otpauth://totp/` URI. Search shows
 `totp_pending: true` while a key is pending. Require `totp_capture_protocol: 1`.
-Details: [automatic authenticator enrollment](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/totp-enrollment.md).
+Details: [automatic authenticator enrollment](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/totp-enrollment.md).
 
 When the enrollment page shows only a QR code and no text key, pin the QR
 element and pass `--qr` to both commands (`totp_qr_capture_protocol: 1`):

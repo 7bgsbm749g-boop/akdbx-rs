@@ -10,7 +10,7 @@ The [support matrix](support-matrix.md) has the full list per route and platform
   (guided setup does not configure it), and native field pins use Accessibility, except for passwords. Numeric
   window delivery is unavailable. Safari needs a signed Apple app wrapper and is not built. See
   [macOS setup and limits](macos.md).
-- **Linux** (X11 or Wayland desktop): the original platform. The [quick start](quick-start.md) and the [VPS setup reference](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/vps-setup.md)
+- **Linux** (X11 or Wayland desktop): the original platform. The [quick start](quick-start.md) and the [VPS setup reference](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/vps-setup.md)
   describe it. The unlock page is the same loopback HTTPS page as on Windows
   (0.23.0+), optionally reached from other tailnet devices through Tailscale
   Serve or from any device through the akdbx relay (0.26.0+), or the earlier
@@ -31,4 +31,4 @@ The [support matrix](support-matrix.md) has the full list per route and platform
   passwords, SMS codes, card and identity fields, and Chrome read pins for
   shown-once secrets and authenticator enrollment. The managed emulator needs
   Linux (`android_managed_emulators` in `status`). A Windows broker has no
-  end-to-end proof. [Android setup and operations](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/android.md)
+  end-to-end proof. [Android setup and operations](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/android.md)

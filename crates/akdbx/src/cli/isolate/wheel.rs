@@ -13,7 +13,7 @@ pub const PROGRAMS: [&str; 3] = ["akdbx", "akdbx-browser-import", "akdbx-extensi
 pub const WHEEL_LIMIT: usize = 64 * 1024 * 1024;
 const SUMS_LIMIT: usize = 64 * 1024;
 const PROGRAM_LIMIT: u64 = 256 * 1024 * 1024;
-const RELEASES: &str = "https://github.com/7bgsbm749g-boop/akdbx/releases/download";
+const RELEASES: &str = "https://github.com/7bgsbm749g-boop/akdbx-rs/releases/download";
 const TIMEOUT: Duration = Duration::from_secs(60);
 const REDIRECTS: usize = 10;
 

@@ -19,7 +19,7 @@ akdbx setup
 ```
 
 `akdbx setup` takes you from install to a working broker. See the
-[quick start](https://github.com/7bgsbm749g-boop/akdbx#quick-start-akdbx-setup).
+[quick start](https://docs.akdbx.org/quick-start/).
 
 ## How the package works
 
@@ -72,8 +72,8 @@ provenance. Compare the wheel with the GitHub release:
 
 ```sh
 npm audit signatures
-gh attestation verify "$(npm root -g)/akdbx/wheels/akdbx-VERSION-py3-none-PLATFORM.whl" --repo 7bgsbm749g-boop/akdbx
+gh attestation verify "$(npm root -g)/akdbx/wheels/akdbx-VERSION-py3-none-PLATFORM.whl" --repo 7bgsbm749g-boop/akdbx-rs
 ```
 
 Source, documentation and issues:
-[7bgsbm749g-boop/akdbx](https://github.com/7bgsbm749g-boop/akdbx).
+[7bgsbm749g-boop/akdbx-rs](https://github.com/7bgsbm749g-boop/akdbx-rs).

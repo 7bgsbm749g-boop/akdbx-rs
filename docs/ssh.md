@@ -24,4 +24,4 @@ broker's agent; one per agent endpoint) and an `allowed_signers` file in the pri
 `gpg.format ssh`, `user.signingkey`, `gpg.ssh.program`,
 `gpg.ssh.allowedSignersFile` and `commit.gpgsign`. Status advertises
 `ssh_key_protocol: 1`, `ssh_agent_protocol: 1`, `ssh_agent` and
-`ssh_auth_sock`. See [SSH keys and Git signing](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/ssh.md).
+`ssh_auth_sock`. See [SSH keys and Git signing](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/ssh.md).

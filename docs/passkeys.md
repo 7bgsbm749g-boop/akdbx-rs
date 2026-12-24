@@ -15,7 +15,7 @@ entry's passkey, so KeePassXC and other KeePass apps can use it too.
 akdbx's own provider ID (AAGUID `dc7e23c2-babe-49f3-a060-9b92e818e504`), so a
 site that names passkey providers can show akdbx for it. Status:
 `passkey_protocol: 1`. Details:
-[passkeys](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/passkeys.md).
+[passkeys](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/passkeys.md).
 
 From 0.96.0 an account whose only sign-in is a passkey gets its entry from
 `create-passwordless-entry --auth-method passkey` (no password; search shows

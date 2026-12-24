@@ -71,7 +71,7 @@ fill writes only digit N of the last M digits of the saved number, and refuses
 when a disabled box of the group shows a digit that differs from the saved one
 (`identity_phone_digit_protocol: 1`, fill extension 0.20.0 on the extension
 route). See
-[identity workflows](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/identities.md) for
+[identity workflows](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/identities.md) for
 supported fields, target discovery and example commands.
 
 ## Date of birth
@@ -102,5 +102,5 @@ can expose several spinbuttons to assistive technology. Fill that input
 once with `bday`.
 
 See [field rules](field-rules.md#date-of-birth) for verified purposes and
-editable spinbuttons. The [agent instructions](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/identities.md#date-of-birth-01021)
+editable spinbuttons. The [agent instructions](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/identities.md#date-of-birth-01021)
 give the private save and fill commands.

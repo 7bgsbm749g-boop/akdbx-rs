@@ -72,7 +72,7 @@ test("every relative link and every link to this repository's files leads to a f
     const text = read(name).replace(/^```[\s\S]*?^```/gm, "").replace(/`[^`\n]*`/g, "");
     const links = [...text.matchAll(/\]\(<?([^)\s>]+)>?(?: "[^"]*")?\)/g), ...text.matchAll(/(?:href|src)="([^"]+)"/g)];
     for (const [, link] of links) {
-      const own = link.match(/^https:\/\/github\.com\/7bgsbm749g-boop\/akdbx\/(?:blob|tree|raw)\/main\/([^#]*)(#.*)?$/);
+      const own = link.match(/^https:\/\/github\.com\/7bgsbm749g-boop\/akdbx-rs\/(?:blob|tree|raw)\/main\/([^#]*)(#.*)?$/);
       if (!own && /^[a-z+]+:/i.test(link)) continue;
       const [file, anchor] = own ? [own[1], (own[2] ?? "").slice(1)] : link.split("#");
       const target = own ? path.normalize(file) : file ? path.join(path.dirname(name), decodeURIComponent(file)) : name;

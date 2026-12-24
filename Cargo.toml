@@ -6,7 +6,7 @@ members = ["crates/kdbx", "crates/akdbx", "crates/launchers", "crates/relay"]
 version = "0.102.9"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/7bgsbm749g-boop/akdbx"
+repository = "https://github.com/7bgsbm749g-boop/akdbx-rs"
 
 [workspace.dependencies]
 akdbx-kdbx = { path = "crates/kdbx" }

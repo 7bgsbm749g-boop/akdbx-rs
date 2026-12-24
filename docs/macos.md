@@ -67,7 +67,7 @@ Load the built extension (the same generic build as the release's Chrome
 ZIP), confirm the broker address that its popup shows on first use
 (`https://localhost:9443` here; `akdbx status` shows it as
 `extension_trust.origin`) and pair it as
-[Extension route](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/extension.md) describes. Chrome's host manifest is under
+[Extension route](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/extension.md) describes. Chrome's host manifest is under
 `~/Library/Application Support/Google/Chrome/NativeMessagingHosts`; Edge's is
 under `~/Library/Application Support/Microsoft Edge/NativeMessagingHosts`.
 Pairing and sealed values use the same protocol as Linux and Windows.
@@ -81,7 +81,7 @@ The default capture socket is `~/Library/Application Support/akdbx/run/u`.
 From 0.49.0 the importer also accepts `--browser chromium|brave` and uses the
 fill extension host's folders. Brave reads Chrome's folder, so Chrome's importer
 registration already serves Brave.
-See [private import](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/private-import.md) for browser builds and registration.
+See [private import](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/private-import.md) for browser builds and registration.
 
 ## Guided setup and login
 
@@ -117,7 +117,7 @@ sleep and wake in the GUI login session. Losing a listening helper locks the vau
   [private pages](private-pages.md#tailscale-serve-unix-socket-linux-and-macos).
 - One-shot unlock webhooks use `unlock_notifications_protocol: 1`. SMS ingest
   uses `sms_protocol: 1`; the phone or SMS provider needs access to the
-  configured HTTPS origin. See [SMS sources](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/sms.md).
+  configured HTTPS origin. See [SMS sources](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/sms.md).
 - SMS codes fill web pages through the paired extension (fill extension
   0.13.0+, `extension_code_protocol: 1`): `pin-code-target --route extension`,
   then `fill-sms-code`. Without a CDP profile, status reports
@@ -161,7 +161,7 @@ must be your UID, and your CLI checks it too. The broker (with a broker in its
 own account, your CLI) checks the profile ancestry, directory and port file for
 extended allow ACLs: keep the profile yours, and give the broker account no
 access to it. An unverifiable peer or path
-refuses delivery. See [browser pins](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/target-fill.md).
+refuses delivery. See [browser pins](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/target-fill.md).
 
 ## Android devices (after 0.50.1)
 
@@ -188,7 +188,7 @@ Before it sends a byte to the adb server, or a WebSocket handshake to Chrome's
 forwarded DevTools port, the broker finds that exact loopback connection in
 Darwin's kernel TCP table and requires your UID as the owner of the server
 side. The same Chrome typed check, site rules and single-use pins apply as on
-Linux. See [Android devices](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/android.md).
+Linux. See [Android devices](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/android.md).
 
 adb's loopback server accepts a client from any local account, and adb gives
 that client full control of the device. akdbx checks the server's owner, not
@@ -358,7 +358,7 @@ socket accepts you and the broker account only.
   Accessibility, grant access to the process macOS identifies for the broker.
   Check `native_field_accessibility_granted: true` in `akdbx status`. The broker
   checks permission without prompting. It can operate only on fields that
-  pass the [native field checks](https://github.com/7bgsbm749g-boop/akdbx/blob/main/skills/akdbx/references/native-fields.md).
+  pass the [native field checks](https://github.com/7bgsbm749g-boop/akdbx-rs/blob/main/skills/akdbx/references/native-fields.md).
 - From 0.52.0, password, combined login and generated-password pins fill a
   stock AppKit secure field (`NSSecureTextField`). This field reports no
   character count. Its Accessibility value has one mask character for each

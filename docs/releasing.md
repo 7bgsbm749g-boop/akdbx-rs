@@ -187,10 +187,10 @@ bumps.
 Download the assets from the release and verify them before use:
 
 ```sh
-gh release download v1.2.3 --repo 7bgsbm749g-boop/akdbx
+gh release download v1.2.3 --repo 7bgsbm749g-boop/akdbx-rs
 sha256sum --check SHA256SUMS
-gh attestation verify akdbx-1.2.3-py3-none-manylinux_2_17_x86_64.whl --repo 7bgsbm749g-boop/akdbx
-gh attestation verify akdbx-extension-chrome-*.zip --repo 7bgsbm749g-boop/akdbx   # likewise each extension file
+gh attestation verify akdbx-1.2.3-py3-none-manylinux_2_17_x86_64.whl --repo 7bgsbm749g-boop/akdbx-rs
+gh attestation verify akdbx-extension-chrome-*.zip --repo 7bgsbm749g-boop/akdbx-rs   # likewise each extension file
 ```
 
 The extension files need no rebuild on the broker: they are the same generic

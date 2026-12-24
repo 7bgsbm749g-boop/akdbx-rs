@@ -572,7 +572,8 @@ fn programs_that_others_can_change_are_not_used() {
 fn the_release_wheel_must_match_its_sums() {
     let lab = Lab::new();
     let (name, data) = (wheel_name(crate::VERSION), wheel_bytes(crate::VERSION));
-    let release = format!("https://github.com/7bgsbm749g-boop/akdbx/releases/download/v{}", crate::VERSION);
+    let release =
+        format!("https://github.com/7bgsbm749g-boop/akdbx-rs/releases/download/v{}", crate::VERSION);
     let serve = |sum: &str| {
         lab.set(|script| {
             script.downloads.insert(format!("{release}/SHA256SUMS"), format!("{sum}  {name}\n").into());

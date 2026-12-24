@@ -687,7 +687,7 @@ add-on. A release can also publish while Mozilla is still reviewing the add-on
 release is not available yet**, and it has no `.xpi` asset until Mozilla signs
 it (later, with its own `.xpi.sha256` file). Before you tell a user to install
 the XPI, check that the release lists it:
-`gh release view vX.Y.Z --repo 7bgsbm749g-boop/akdbx --json assets --jq '.assets[].name'`.
+`gh release view vX.Y.Z --repo 7bgsbm749g-boop/akdbx-rs --json assets --jq '.assets[].name'`.
 If it is not there yet, tell the user that the updated Firefox add-on is not
 available yet; the broker update itself is complete, and an older signed
 add-on keeps working where its version still meets the broker's needs (for

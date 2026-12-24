@@ -1,6 +1,6 @@
 # Source of the akdbx Firefox add-on {version}
 
-akdbx {package} (https://github.com/7bgsbm749g-boop/akdbx) built this add-on.
+akdbx {package} (https://github.com/7bgsbm749g-boop/akdbx-rs) built this add-on.
 It is the same generic build for every user: it holds no broker address and no
 per-user value. No minifier, bundler or transpiler runs.
 
