@@ -224,7 +224,7 @@ fn write_text(text: &Text, output: &mut String) {
             Some('\t') => output.push_str("\\t"),
             Some('\u{8}') => output.push_str("\\b"),
             Some('\u{c}') => output.push_str("\\f"),
-            Some(c @ ' '..='\u{7f}') => output.push(c),
+            Some(c @ ' '..='~') => output.push(c),
             Some(c) => {
                 for unit in c.encode_utf16(&mut [0; 2]) {
                     write!(output, "\\u{unit:04x}").expect("writing to a string");
@@ -288,7 +288,7 @@ mod tests {
     fn values_keep_their_exact_form() {
         for text in [
             r#"{"a":[1,-2,123456789012345678901234567890,2.5,1e+22,1.5e-07,0.1,-0.0],"b":{},"c":[]}"#,
-            r#"{"text":"\ud800 \ud83d\ude00 \u00e9\"\\\n\u0001","n":null,"t":true,"f":false}"#,
+            r#"{"text":"\ud800 \ud83d\ude00 \u00e9\"\\\n\u0001\u007f","n":null,"t":true,"f":false}"#,
             r#"[NaN,Infinity,-Infinity]"#,
             r#""\ud800\u0041""#,
         ] {

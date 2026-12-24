@@ -204,6 +204,10 @@ fn open_pull_request(args: &Matches, broker: &dyn Requests) -> Result<Value, Fai
 fn submit(repository: &str, submission: &Object) -> Answer<Value> {
     let known = github(&[&format!("repos/{repository}")], None)?;
     let base = field(&known, "/default_branch")?;
+    if known.get("permissions").is_some_and(|permissions| !permissions.is_object()) {
+        return Err(Problem::Other);
+    }
+    let may_push = known.pointer("/permissions/push").is_some_and(|push| push == true);
     let head = github(&[&format!("repos/{repository}/git/refs/heads/{base}")], None)?;
     let head = field(&head, "/object/sha")?;
     let current = github(&[&format!("repos/{repository}/contents/{PATH}?ref={head}")], None)?;
@@ -221,7 +225,6 @@ fn submit(repository: &str, submission: &Object) -> Answer<Value> {
     let day = stamp.get(..10).ok_or(Problem::Other)?;
     // A new try does not meet the branch that a failed one left behind.
     let branch = format!("processor/{name}-{host}-{day}-{}", random::hex(3));
-    let may_push = known.pointer("/permissions/push").is_some_and(|push| push == true);
     let target = if may_push { repository.to_owned() } else { fork(repository)? };
     github(
         &["-X", "POST", &format!("repos/{target}/git/refs")],

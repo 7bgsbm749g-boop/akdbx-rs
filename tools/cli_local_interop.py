@@ -87,8 +87,8 @@ class Check:
             same = results[1][0] != 0 and 'panicked' not in results[1][2]
         else:
             same = clean(json.dumps(results[0])) == clean(json.dumps(results[1])) and clean(json.dumps(kept[0])) == clean(json.dumps(kept[1]))
-        if not same and refusal and refusal in results[1][1] and results[1][0] == 1:
-            same = True  # One side reads a value of another type as text, or gives a general error.
+        if not same and refusal and results[1][0] == 1 and '"ok": false' in results[1][1]:
+            same = refusal in results[1][1] or refusal in results[0][2]  # One side gives a general error.
         if not same:
             self.failures += 1
             if self.failures <= 6:
@@ -497,7 +497,7 @@ def check_processor(check, chance, folder, count):
         # The log goes line by line: the order of the names in a request has no meaning.
         broker.step(['processors', 'open-pr', 'a' * 64, *chance.choice([['--repo', 'owner/repo']] * 5 + [['--repo', 'x'], []])],
                     files=['gh.log'], clean=clean, note=[changes, failing],
-                    refusal='"pull request not opened"' if changes else None)
+                    refusal='pull request not opened' if changes else 'request failed; response withheld')
 
 
 # ----- extension -----

@@ -348,7 +348,7 @@ fn ec(data: &[u8], outside: Option<&[u8]>) -> Read<Loaded> {
         let public = match key.optional(0xa1)? {
             Some(value) => {
                 let mut bits = Der(value);
-                let point = bits.value(BITS)?.strip_prefix(&[0])?;
+                let point = bits.value(BITS).filter(|bits| is_bits(bits))?;
                 bits.end()?;
                 Some(point)
             }
@@ -365,7 +365,8 @@ fn ec(data: &[u8], outside: Option<&[u8]>) -> Read<Loaded> {
         Group::Other => Ok(Loaded::OtherCurve),
         Group::Supported(curve) => {
             let key = wrong(curve.key(secret))?;
-            wrong(public.is_none_or(|public| key.is_public(public)).then_some(Loaded::Key(key)))
+            let is_own = |point: &[u8]| point.strip_prefix(&[0]).is_some_and(|point| key.is_public(point));
+            wrong(public.is_none_or(is_own).then_some(Loaded::Key(key)))
         }
     }
 }

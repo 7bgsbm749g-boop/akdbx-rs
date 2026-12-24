@@ -1,7 +1,7 @@
 //! JSON text in the exact forms that other parts of akdbx sign, hash or print.
 //!
-//! The browser extension, the phone app and saved state compare some of these texts byte for byte, so
-//! each form follows Python's `json.dumps`.
+//! The browser extension, the phone app and saved state compare some of these texts byte for byte, so their spaces,
+//! escapes and numbers never change.
 
 pub use serde_json::{Map, Value, json};
 use std::fmt::Write;
@@ -106,7 +106,7 @@ fn write(value: &Value, form: Form, depth: usize, output: &mut String) {
     }
 }
 
-/// A number as Python writes it: an exponent has a sign and at least two digits.
+/// The text of a number: an exponent has a sign and at least two digits.
 fn number(number: &serde_json::Number) -> String {
     let Some(value) = number.as_f64().filter(|_| number.is_f64()) else { return number.to_string() };
     if value == 0.0 || (1e-4..1e16).contains(&value.abs()) {
@@ -235,7 +235,7 @@ mod tests {
     }
 
     #[test]
-    fn texts_match_python() {
+    fn each_form_has_its_exact_text() {
         let value = json!({"b": [1, 2.5, 1e22, 1.5e-7, 100.0], "a": "é\u{1F600}\"\\\n\u{1}\u{7f}", "c": {}, "d": [null, true]});
         assert_eq!(
             compact(&value),

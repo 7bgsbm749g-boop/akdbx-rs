@@ -315,3 +315,26 @@ fn numbers_have_the_short_form_without_a_sign() {
         assert_eq!(output, expected);
     }
 }
+
+#[test]
+fn the_point_of_a_key_has_no_unused_bits() {
+    // An EC key in PKCS #8 with this curve and a point that ends with a zero bit.
+    let error = |curve: u8, unused: u8| {
+        let mut point = vec![4; 65];
+        point[64] = 2;
+        let key =
+            [&[0x30, 0x6b, 2, 1, 1, 4, 32][..], &[1; 32], &[0xa1, 0x44, 3, 0x42, unused], &point].concat();
+        let oid = [6, 7, 0x2a, 0x86, 0x48, 0xce, 0x3d, 2, 1, 6, 8, 0x2a, 0x86, 0x48, 0xce, 0x3d, 3, 1, curve];
+        let head = [0x30, 0x81, 135, 2, 1, 0, 0x30, 19];
+        let data = [&head[..], &oid, &[4, 109], &key].concat();
+        let data = base64::engine::general_purpose::STANDARD.encode(data);
+        let file = format!("-----BEGIN PRIVATE KEY-----\n{data}\n-----END PRIVATE KEY-----\n");
+        match load_private_key(file.as_bytes(), None).err().unwrap() {
+            SshKeyError::Refused(text) => text.contains("unsupported algorithm"),
+            SshKeyError::Broken => panic!("another error"),
+        }
+    };
+    // The form comes first, then the curve, and then the point.
+    assert_eq!([error(9, 0), error(9, 1), error(9, 2)], [true, true, false]);
+    assert_eq!([error(7, 0), error(7, 1)], [false, false]);
+}
