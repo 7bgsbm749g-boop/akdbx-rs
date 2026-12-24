@@ -90,6 +90,9 @@ nav:
     - Field rules: field-rules.md
     - Site access: site-access-overview.md
     - Site-access database: site-access.md
+    - Relay server: relay/README.md
+    - Relay protocol: relay/PROTOCOL.md
+    - Relay and the Public Suffix List: relay/PUBLIC-SUFFIX-LIST.md
     - Development: development.md
     - Releases: releasing.md
     - Terms and license: terms.md

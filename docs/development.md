@@ -3,11 +3,12 @@
 ## Development
 
 akdbx is a Rust workspace. `crates/akdbx` has the library and the program,
-`crates/launchers` the two small programs that start it for a browser. You need
-the current stable Rust and a C compiler.
+`crates/launchers` the two small programs that start it for a browser, and
+`crates/relay` the separate [relay server](relay/README.md), which is not in the
+wheels or the npm package. You need the current stable Rust and a C compiler.
 
 ```bash
-cargo build --release --workspace     # target/release/akdbx and the two launchers
+cargo build --release -p akdbx -p akdbx-launchers   # target/release/akdbx and the two launchers
 cargo test
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
@@ -38,7 +39,7 @@ temporary fixtures outside every synced vault.
 ### Build for another platform
 
 ```bash
-cargo zigbuild --release --workspace --target x86_64-unknown-linux-gnu.2.17
+cargo zigbuild --release -p akdbx -p akdbx-launchers --target x86_64-unknown-linux-gnu.2.17
 python tools/build_wheel.py target/x86_64-unknown-linux-gnu/release manylinux_2_17_x86_64 dist
 ```
 

@@ -93,7 +93,7 @@ def build(programs, platform, output, notices=None, root=ROOT):
     for name in PROGRAMS:
         path = Path(programs) / (name + suffix)
         if not path.is_file():
-            raise SystemExit(f'{path} is missing: run `cargo build --release --workspace`')
+            raise SystemExit(f'{path} is missing: run `cargo build --release -p akdbx -p akdbx-launchers`')
         content = path.read_bytes()
         check_program(path, content, platform)
         files[f'{data}/scripts/{name}{suffix}'] = content

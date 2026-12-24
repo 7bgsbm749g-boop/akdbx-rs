@@ -1,0 +1,41 @@
+[package]
+name = "akdbx-relay"
+description = "Relay that forwards encrypted TLS connections to akdbx brokers without decrypting them"
+# The relay is a server with releases of its own.
+version = "0.3.0"
+edition.workspace = true
+license.workspace = true
+repository = "https://github.com/7bgsbm749g-boop/akdbx"
+publish = false
+
+[dependencies]
+base64.workspace = true
+chrono.workspace = true
+getrandom.workspace = true
+httparse.workspace = true
+icu_properties.workspace = true
+p256.workspace = true
+parking_lot.workspace = true
+pem.workspace = true
+rcgen.workspace = true
+rsa.workspace = true
+rusqlite.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+socket2.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-rustls.workspace = true
+x509-parser.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+akdbx = { path = "../akdbx" }
+rcgen = { workspace = true, features = ["x509-parser"] }
+tempfile.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix.workspace = true

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kdbx", "crates/akdbx", "crates/launchers"]
+members = ["crates/kdbx", "crates/akdbx", "crates/launchers", "crates/relay"]
 
 [workspace.package]
 version = "0.102.9"
@@ -34,6 +34,9 @@ rustls-native-certs = "0.8"
 rustls-pki-types = "1"
 sha1 = "0.11"
 signal-hook = "0.4"
+socket2 = "0.6"
+tokio = "1.55"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 x11rb = { version = "0.13", features = ["xtest", "xinput", "res", "composite"] }
 x509-parser = "0.18"
@@ -48,12 +51,14 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 flate2 = "1.1"
 getrandom = "0.4"
 hmac = "0.13"
+httparse = "1.10"
 salsa20 = "0.11"
 indexmap = "2"
 md-5 = "0.11"
 p384 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 p521 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 parking_lot = "0.12"
+pem = "4"
 pkcs8 = { version = "0.11", features = ["encryption", "3des", "sha1-insecure"] }
 rustix = { version = "1.1", features = ["termios", "fs", "net", "process", "system", "thread", "event", "pipe", "time"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
