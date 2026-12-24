@@ -15,7 +15,7 @@ pub mod wheel;
 pub mod windows;
 
 use super::output::Step;
-use super::process::{self, Finished, RunError};
+use super::process::RunError;
 use crate::args::{Matches, repr};
 use crate::json::{self, Object, Value, json};
 use crate::random;

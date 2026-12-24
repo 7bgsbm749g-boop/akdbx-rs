@@ -83,6 +83,12 @@ impl Authority {
         params.signed_by(&Point(point), &self.issuer).unwrap()
     }
 
+    /// The certificate that a computer must trust (PEM).
+    #[cfg(windows)]
+    pub fn pem(&self) -> String {
+        self.certificate.pem()
+    }
+
     /// A certificate for the key, then the authority's own (PEM).
     pub fn chain(&self, key: &p256::SecretKey, names: &[&str], not_before: i64, not_after: i64) -> String {
         let point = key.public_key().to_sec1_bytes().to_vec();

@@ -24,6 +24,8 @@ mod plan;
 mod record;
 #[cfg(windows)]
 mod system;
+#[cfg(test)]
+mod tests;
 mod trust;
 mod undo;
 
