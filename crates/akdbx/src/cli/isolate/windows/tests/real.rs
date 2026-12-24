@@ -20,6 +20,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 use windows::Win32::System::Services::SERVICE_RUNNING;
+use windows::Win32::UI::Shell::DeleteProfileW;
+use windows::core::HSTRING;
 
 const HOST: ThisComputer = ThisComputer;
 
@@ -197,7 +199,7 @@ fn unlock(program: &Path, relay: &FakeRelay, origin: &str) {
         let mut answer = Vec::new();
         // The end of the connection can come without the last TLS message.
         let _ = phone.read_to_end(&mut answer);
-        assert!(answer.starts_with(b"HTTP/1.1 200"), "{}", String::from_utf8_lossy(&answer));
+        assert!(answer.starts_with(b"HTTP/1.0 200"), "{}", String::from_utf8_lossy(&answer));
     }
     assert_eq!(status()["locked"], false);
 }
@@ -261,6 +263,14 @@ fn a_run_and_undo_with_a_real_account_and_service() {
     let _clean = Finally(|| {
         if record.exists() {
             let _ = std::panic::catch_unwind(|| isolate(&["--undo"]));
+        }
+        // The folder of a profile has links back to itself: only the system removes it in a short time.
+        if let Some(found) = HOST.lookup(&account) {
+            // SAFETY: the text has its null at the end, and the two optional texts are absent.
+            let done = unsafe { DeleteProfileW(&HSTRING::from(found.sid), None, None) };
+            if let Err(error) = done {
+                eprintln!("the profile of {account}: {error}");
+            }
         }
         tool("net", &["user", &account, "/delete"]);
         for path in [&install, &profile.with_file_name(&account), &folder] {
