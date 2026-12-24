@@ -414,7 +414,12 @@ fn pkcs8(data: &[u8]) -> Read<Loaded> {
         // ML-DSA and ML-KEM, only as a seed.
         [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x11..=0x13] => seed(32),
         [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x04, 0x02 | 0x03] => seed(64),
-        _ => Err(Unreadable::Unsupported),
+        _ => {
+            // Even for an unknown algorithm, the parameters are one value or nothing.
+            let mut rest = Der(parameters);
+            wrong(rest.tag().map_or(Some(()), |tag| rest.value(tag).and_then(|_| rest.end())))?;
+            Err(Unreadable::Unsupported)
+        }
     }
 }
 
@@ -480,7 +485,7 @@ fn pkcs12_key(password: &str, salt: &[u8], rounds: u64, purpose: u8, size: usize
         let digest = (1..rounds).fold(first, |digest, _| Sha1::digest(digest));
         output.extend_from_slice(&digest);
         // Each block of the input grows by the digest, repeated to a block, plus one.
-        for block in input.chunks_exact_mut(BLOCK) {
+        for block in input.as_chunks_mut::<BLOCK>().0 {
             let mut carry = 1;
             for (place, byte) in block.iter_mut().enumerate().rev() {
                 let sum = u16::from(*byte) + u16::from(digest[place % digest.len()]) + carry;

@@ -1,6 +1,7 @@
 use super::*;
 use crate::testing::Bench;
 use akdbx_kdbx::NewEntry;
+use base64::Engine as _;
 
 pub const PASSPHRASE: &str = "synthetic-passphrase";
 pub const ED25519: &[u8] = include_bytes!("test_keys/ed25519_encrypted");
@@ -279,6 +280,29 @@ fn a_damaged_key_file_is_refused() {
     let large = vec![b'x'; MAX_KEY_BYTES + 1];
     let error = SshKeyError::Refused("private key attachment is missing or too large");
     assert_eq!(load_private_key(&large, None).err(), Some(error));
+}
+
+#[test]
+fn an_unknown_algorithm_is_named_only_for_a_well_formed_key() {
+    // PKCS #8 with the algorithm 1.2 and these parameters.
+    let error = |parameters: &[u8]| {
+        let size = parameters.len() as u8;
+        let head = [0x30, size + 11, 2, 1, 0, 0x30, size + 3, 6, 1, 0x2a];
+        let data = base64::engine::general_purpose::STANDARD.encode([&head, parameters, &[4, 1, 0]].concat());
+        let file = format!("-----BEGIN PRIVATE KEY-----\n{data}\n-----END PRIVATE KEY-----\n");
+        load_private_key(file.as_bytes(), None).err()
+    };
+    for (parameters, unsupported) in
+        [(&[][..], true), (&[5, 0], true), (&[5], false), (&[0x86, 0x48, 0], false), (&[5, 0, 5, 0], false)]
+    {
+        let reason = match unsupported {
+            true => {
+                "private key uses an unsupported algorithm or encryption (encrypted OpenSSH keys need the bcrypt package)"
+            }
+            false => "private key could not be opened with the entry password",
+        };
+        assert_eq!(error(parameters), Some(SshKeyError::Refused(reason)), "{parameters:?}");
+    }
 }
 
 #[test]

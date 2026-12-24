@@ -509,6 +509,11 @@ def reset(port, chance, scratch, number):
             # The order of the names of a folder is not the same in two copies.
             results.append(({'lines': sorted(lines), 'report': report}, {name: tree(scratch / name) for name in ('profile', 'extra') if (scratch / name).exists()}))
         (expected, before), (found, after) = results
+        if expected['report'] == {'error': 'embedded null byte'}:
+            # The package stops at a database whose CURRENT names a file with a null byte; the crate reports it.
+            assert any('"LevelDBError"' in line for line in found['lines']), found
+            SEEN['profile with a null byte in a file name'] += 1
+            continue
         name = 'scan' if mode.get('scan') else 'dry run' if mode else 'reset'
         ending = 'refused' if 'error' in expected['report'] else 'clean' if expected['report']['clean'] else 'not clean'
         for line in set(expected['lines']) ^ set(found['lines']):

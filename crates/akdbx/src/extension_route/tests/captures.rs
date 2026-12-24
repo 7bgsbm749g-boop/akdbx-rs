@@ -292,6 +292,26 @@ fn the_controls_of_the_api_page_come_sealed_for_this_question() {
     }
 }
 
+#[test]
+fn only_a_newer_extension_checks_the_address_on_the_api_page() {
+    for (version, address, asked) in [
+        ("0.32.3", None, false),
+        ("0.32.4", None, true),
+        ("0.32.4", Some("192.0.2.7"), false),
+        ("0.32.5", Some("192.0.2.7"), true),
+    ] {
+        let lab = Lab::empty();
+        let browser = lab.attach_as(As { version: Some(version), ..As::default() }, &tabs());
+        let mut request = json!({"page_id": browser.page(4), "frame_id": "TOP", "top_url": SECRET_SITE});
+        if let Some(address) = address {
+            request["client_ip"] = json!(address);
+        }
+        // The reply has no sealed value, so there is never an answer.
+        assert!(lab.hub().namecheap_controls(request.as_object().unwrap()).is_err());
+        assert_eq!(browser.called("namecheap-page"), usize::from(asked), "{version} {address:?}");
+    }
+}
+
 /// Save the value of a read pin in the entry of this title.
 fn capture_in(lab: &Lab, pin: &Value, title: &str, field: &str) -> Value {
     let found = lab.bench.ask(json!({"action": "search", "query": title}))["entries"][0].clone();

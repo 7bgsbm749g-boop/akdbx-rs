@@ -148,6 +148,14 @@ def run_other(words, data):
     return result.returncode, result.stdout.decode(), result.stderr.decode()
 
 
+def copy_settings(source, target):
+    """Give a home folder the settings of another one: both programs start with the same files."""
+    for name in ('.config', '.local'):
+        shutil.rmtree(target / name, ignore_errors=True)
+        if (source / name).exists():
+            shutil.copytree(source / name, target / name, symlinks=True)
+
+
 def comparable(requests):
     """The requests without the values that differ in each run."""
     result = []
@@ -200,6 +208,8 @@ def main():
         link.symlink_to(secret)
         places = {'WEBHOOK': str(webhook), 'SECRET': str(secret), 'LINK': str(link)}
         broker = Broker(folder)
+        before = folder / 'before'
+        before.mkdir()
         cases = [case for case in CASES if options.only is None or re.search(options.only, case[0][0])]
         for index in range(options.count):
             words, answer, *data = cases[index] if index < len(cases) else chance.choice(cases)
@@ -232,9 +242,11 @@ def main():
             broker.capabilities, broker.answer = capabilities, answer
             # The account comes first: an administrator's file on this computer can name another one.
             line = ['--broker-uid', str(os.getuid()), '--socket', str(path), '--unlock-origin', ORIGIN, *words]
+            copy_settings(folder, before)
             broker.start()
             expected = run_reference(line, data)
             wanted = comparable(broker.requests)
+            copy_settings(before, folder)
             broker.start()
             found = run_other(line, data)
             got = comparable(broker.requests)
@@ -244,6 +256,8 @@ def main():
             if expected[0] == 'crash':
                 crashes += 1  # Only a status that is no success can stand for an unhandled error.
                 same = found[0] != 0 and 'panicked' not in found[2]
+                # A search only counts the entries for a hint, and prints an answer of another shape as it is.
+                same |= words[:1] == ['search'] and not isinstance((answer or {}).get('entries'), list)
             else:
                 # The random operation of a merge differs in each run.
                 same = [re.sub('[0-9a-f]{32}', 'ID', str(part)) for part in expected] == \
