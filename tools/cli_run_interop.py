@@ -148,6 +148,15 @@ def run_other(words, data):
     return result.returncode, result.stdout.decode(), result.stderr.decode()
 
 
+def place_relay(home, exists):
+    """Give the relay an empty private folder below this temporary home, or none."""
+    relay = home / '.local/state/akdbx/relay'
+    shutil.rmtree(relay, ignore_errors=True)
+    if exists:
+        for part in (*reversed(relay.parents[:3]), relay):
+            part.mkdir(mode=0o700, exist_ok=True)
+
+
 def comparable(requests):
     """The requests without the values that differ in each run."""
     result = []
@@ -233,9 +242,13 @@ def main():
             # The account comes first: an administrator's file on this computer can name another one.
             line = ['--broker-uid', str(os.getuid()), '--socket', str(path), '--unlock-origin', ORIGIN, *words]
             broker.start()
+            # `relay disable --forget` removes this folder, so both programs must start with it, or both without it.
+            has_relay = chance.random() < .7
+            place_relay(folder, has_relay)
             expected = run_reference(line, data)
             wanted = comparable(broker.requests)
             broker.start()
+            place_relay(folder, has_relay)
             found = run_other(line, data)
             got = comparable(broker.requests)
             seen[expected[0]] = seen.get(expected[0], 0) + 1
