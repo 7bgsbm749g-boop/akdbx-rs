@@ -2,6 +2,7 @@
 
 use crate::control_tls::Configs;
 use rustls::crypto::CryptoProvider;
+use rustls::crypto::ring::kx_group;
 use rustls::server::Acceptor;
 use std::cell::RefCell;
 use std::io;
@@ -18,10 +19,13 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// The most that one read takes from the system.
 const READ: usize = 64 * 1024;
 
-/// The cryptography of every TLS connection.
+/// The cryptography of every TLS connection. X25519 comes first: it is the fastest, and
+/// nearly every peer sends its share for it, so that no second round trip is needed.
 #[allow(deprecated)] // The replacement needs another cryptography library.
 pub fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    let mut provider = rustls::crypto::ring::default_provider();
+    provider.kx_groups = vec![kx_group::X25519, kx_group::SECP256R1, kx_group::SECP384R1];
+    Arc::new(provider)
 }
 
 /// A connection of a broker to the control host name.
@@ -94,7 +98,8 @@ pub async fn accept(tcp: TcpStream, hello: Vec<u8>, configs: &Configs) -> Option
     let stream = Buffered { tcp, data: hello, used: 0 };
     let handshake = async {
         let start = LazyConfigAcceptor::new(Acceptor::default(), stream).await?;
-        let config = configs.choose(start.client_hello().alpn());
+        let hello = start.client_hello();
+        let config = configs.choose(hello.alpn(), hello.named_groups());
         start.into_stream(config).await
     };
     tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake).await.ok()?.ok()

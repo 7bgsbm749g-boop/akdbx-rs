@@ -122,3 +122,32 @@ async fn the_certificate_of_the_operator_must_name_the_control_host() {
         "cannot use the control certificate: the control certificate does not name relay.akdbx.link"
     );
 }
+
+#[tokio::test]
+async fn a_handshake_takes_one_round_trip_with_every_first_choice() {
+    use rustls::crypto::ring::kx_group::{SECP256R1, SECP384R1, X25519};
+    use rustls::{HandshakeKind, NamedGroup};
+    let bench = Bench::start(&[]).await;
+    for (groups, expected) in [
+        (vec![X25519, SECP256R1, SECP384R1], NamedGroup::X25519),
+        (vec![SECP256R1, SECP384R1, X25519], NamedGroup::secp256r1),
+        (vec![SECP384R1, X25519, SECP256R1], NamedGroup::secp384r1),
+        (vec![SECP384R1], NamedGroup::secp384r1),
+    ] {
+        #[allow(deprecated)] // The replacement needs another cryptography library.
+        let mut provider = rustls::crypto::ring::default_provider();
+        provider.kx_groups = groups;
+        let config = CONTROL.client_with(provider);
+        let name = ServerName::try_from(HOST).unwrap();
+        for kind in [HandshakeKind::Full, HandshakeKind::Resumed] {
+            let connector = TlsConnector::from(config.clone());
+            let mut stream = connector.connect(name.clone(), bench.tcp().await).await.unwrap();
+            let state = stream.get_ref().1;
+            assert_eq!(state.handshake_kind(), Some(kind), "{expected:?}");
+            assert_eq!(state.negotiated_key_exchange_group().map(|group| group.name()), Some(expected));
+            // The answer brings the session tickets.
+            stream.write_all(b"GET /api/v1/health HTTP/1.1\r\n\r\n").await.unwrap();
+            read_head(&mut stream).await;
+        }
+    }
+}

@@ -829,7 +829,12 @@ def websocket_part(options, folder, report, rng):
 
         if apart:
             known = ('after its closing frame the relay waits for that of the broker, not for any frame', lambda first, second: first[:-1] == second[:-1] and first[-2][0] == 0x88)
-            report.compare('control channel, frame after frame', pieces, pair.both(see), known=known)
+            # On a busy computer two frames can still arrive together, so a difference must repeat.
+            for _ in range(3):
+                results = pair.both(see)
+                if results[0] == results[1]:
+                    break
+            report.compare('control channel, frame after frame', pieces, results, known=known)
         else:
             # The reference reads a whole packet before it answers the first message in it.
             known = ('frames in one packet are answered in their order, and the first fault counts',

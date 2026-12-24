@@ -9,6 +9,7 @@ use rcgen::{
     Issuer, KeyPair, KeyUsagePurpose, PKCS_ECDSA_P256_SHA256,
 };
 use rsa::{BigUint, Pkcs1v15Sign, RsaPublicKey};
+use rustls::crypto::CryptoProvider;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, CertificateSigningRequestDer};
 use rustls::{ClientConfig, RootCertStore};
@@ -75,12 +76,16 @@ impl Authority {
 
     /// A TLS client that trusts only this authority.
     pub fn client(&self) -> Arc<ClientConfig> {
+        #[allow(deprecated)] // The replacement needs another cryptography library.
+        self.client_with(rustls::crypto::ring::default_provider())
+    }
+
+    pub fn client_with(&self, provider: CryptoProvider) -> Arc<ClientConfig> {
         let mut roots = RootCertStore::empty();
         roots.add(CertificateDer::from_pem_slice(self.certificate.as_bytes()).unwrap()).unwrap();
-        #[allow(deprecated)] // The replacement needs another cryptography library.
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let builder =
-            ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions().unwrap();
+        let builder = ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .unwrap();
         Arc::new(builder.with_root_certificates(roots).with_no_client_auth())
     }
 }

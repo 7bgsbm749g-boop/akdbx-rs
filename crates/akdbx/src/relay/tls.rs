@@ -5,6 +5,7 @@
 use super::folder::os_error_name;
 use parking_lot::Mutex;
 use rustls::crypto::CryptoProvider;
+use rustls::crypto::ring::kx_group;
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, Connection, RootCertStore};
 use std::io::{self, Read, Write};
@@ -64,10 +65,13 @@ pub fn system_client_config() -> ClientConfig {
     client_config(roots)
 }
 
-/// The cryptography of every TLS connection of the broker.
+/// The cryptography of every TLS connection of the broker. X25519 comes first: it is the fastest, and
+/// nearly every peer sends its share for it, so that no second round trip is needed.
 #[allow(deprecated)] // The replacement needs another cryptography library.
 pub(crate) fn crypto_provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    let mut provider = rustls::crypto::ring::default_provider();
+    provider.kx_groups = vec![kx_group::X25519, kx_group::SECP256R1, kx_group::SECP384R1];
+    Arc::new(provider)
 }
 
 pub fn client_config(roots: RootCertStore) -> ClientConfig {

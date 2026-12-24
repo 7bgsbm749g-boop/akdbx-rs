@@ -11,9 +11,10 @@ use crate::log::{info, warning};
 use p256::pkcs8::{DecodePrivateKey, EncodePrivateKey, LineEnding};
 use parking_lot::Mutex;
 use rcgen::{CertificateParams, DistinguishedName, KeyPair};
-use rustls::ServerConfig;
+use rustls::crypto::CryptoProvider;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::{NamedGroup, ServerConfig};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -40,17 +41,32 @@ const FILE_CHECK: f64 = 3600.0;
 
 /// The TLS settings with one certificate.
 pub struct Configs {
+    /// For most clients. It has no P-384, because the TLS library prefers that slow curve to the one that a client
+    /// has sent its share for, and then the handshake takes another round trip.
+    usual: Protocols,
+    /// For clients whose first choice is P-384.
+    p384: Protocols,
+}
+
+struct Protocols {
     http: Arc<ServerConfig>,
     /// For clients that offer only other protocols: they get a connection without a protocol name.
     unnamed: Arc<ServerConfig>,
 }
 
 impl Configs {
-    /// The settings for a client with these ALPN names.
-    pub fn choose<'a>(&self, alpn: Option<impl Iterator<Item = &'a [u8]>>) -> Arc<ServerConfig> {
+    /// The settings for a client with these ALPN names and key exchange groups.
+    pub fn choose<'a>(
+        &self,
+        alpn: Option<impl Iterator<Item = &'a [u8]>>,
+        groups: Option<&[NamedGroup]>,
+    ) -> Arc<ServerConfig> {
+        let known = [NamedGroup::X25519, NamedGroup::secp256r1, NamedGroup::secp384r1];
+        let first = groups.and_then(|groups| groups.iter().find(|group| known.contains(group)));
+        let protocols = if first == Some(&NamedGroup::secp384r1) { &self.p384 } else { &self.usual };
         match alpn.map(|mut names| names.any(|name| name == ALPN)) {
-            Some(false) => self.unnamed.clone(),
-            _ => self.http.clone(),
+            Some(false) => protocols.unnamed.clone(),
+            _ => protocols.http.clone(),
         }
     }
 }
@@ -91,15 +107,25 @@ fn configs(
     chain: Vec<CertificateDer<'static>>,
     key: PrivateKeyDer<'static>,
 ) -> Result<Configs, rustls::Error> {
-    let mut unnamed = ServerConfig::builder_with_provider(crate::tls::provider())
+    let p384 = ServerConfig::builder_with_provider(crate::tls::provider())
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(chain.clone(), key.clone_key())?;
+    let mut provider = CryptoProvider::clone(&crate::tls::provider());
+    provider.kx_groups.retain(|group| group.name() != NamedGroup::secp384r1);
+    let usual = ServerConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()?
         .with_no_client_auth()
         .with_single_cert(chain, key)?;
     // Brokers open a connection for each stream, so they resume sessions.
-    unnamed.ticketer = rustls::crypto::ring::Ticketer::new()?;
-    let mut http = unnamed.clone();
-    http.alpn_protocols = vec![ALPN.to_vec()];
-    Ok(Configs { http: Arc::new(http), unnamed: Arc::new(unnamed) })
+    let ticketer = rustls::crypto::ring::Ticketer::new()?;
+    let protocols = |mut unnamed: ServerConfig| {
+        unnamed.ticketer = ticketer.clone();
+        let mut http = unnamed.clone();
+        http.alpn_protocols = vec![ALPN.to_vec()];
+        Protocols { http: Arc::new(http), unnamed: Arc::new(unnamed) }
+    };
+    Ok(Configs { usual: protocols(usual), p384: protocols(p384) })
 }
 
 impl ControlTls {
