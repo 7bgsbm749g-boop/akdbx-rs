@@ -17,6 +17,7 @@ use parking_lot::Mutex;
 use std::io::{self, Read, Write};
 use std::os::windows::io::{OwnedHandle, OwnedSocket};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{
     ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_CONNECTED,
@@ -119,11 +120,20 @@ pub struct PipeConnection {
     /// Keeps the number of the process at the other end in use. `None` for another account.
     peer: Option<Process>,
     timeout: Mutex<Option<Duration>>,
+    /// Ends each read and write once it is set.
+    stop: Option<Arc<Event>>,
 }
 
 impl PipeConnection {
     fn new(pipe: OwnedHandle, peer: Option<Process>) -> PipeConnection {
-        PipeConnection { pipe, peer, timeout: Mutex::new(Some(DEFAULT_TIMEOUT)) }
+        PipeConnection { pipe, peer, timeout: Mutex::new(Some(DEFAULT_TIMEOUT)), stop: None }
+    }
+
+    /// The same end of the pipe with a time limit of its own. Its reads and writes fail once `stop` is set. The other
+    /// end sees the end of the pipe when both are closed.
+    pub fn split(&self, stop: Arc<Event>) -> io::Result<PipeConnection> {
+        let pipe = self.pipe.try_clone()?;
+        Ok(PipeConnection { stop: Some(stop), ..PipeConnection::new(pipe, None) })
     }
 
     /// The process at the other end, when it has this account.
@@ -153,7 +163,7 @@ impl PipeConnection {
     fn finish(&self, running: Running<'_>) -> io::Result<usize> {
         let timeout = *self.timeout.lock();
         running
-            .finish(timeout, None)?
+            .finish(timeout, self.stop.as_deref())?
             .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "Windows pipe operation timed out"))
     }
 
@@ -393,7 +403,6 @@ mod tests {
     use crate::testing::is_wine;
     use std::net::{TcpListener, TcpStream};
     use std::os::windows::io::{AsRawHandle, AsRawSocket};
-    use std::sync::Arc;
     use std::thread;
 
     fn new_name() -> String {

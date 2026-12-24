@@ -2,8 +2,10 @@
 
 use super::Broker;
 use super::workers::{CONNECTION_TIMEOUT, Workers, connection_error};
+use crate::desktop_lock::{WATCH_ACTION, WATCH_REFUSAL};
 use crate::devtools_handoff::{self, PassedDevTools};
-use crate::json::Object;
+use crate::extension_route::PipeHost;
+use crate::json::{self, Object};
 use crate::protocol::{ProtocolError, receive_message, send_message};
 use crate::runtime::{serves_another_user, service_started};
 use crate::windows::handle::Event;
@@ -14,6 +16,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
+
+fn has_action(request: &Object, action: &str) -> bool {
+    request.get("action").is_some_and(|found| found == action)
+}
 
 /// Read one request, with the browser connection that the desktop user of a broker in its own account lent for it.
 fn receive(connection: &mut PipeConnection, default_route: &str) -> Option<(Object, Option<PassedDevTools>)> {
@@ -31,6 +37,17 @@ fn answer(mut connection: PipeConnection, broker: &Arc<Broker>) {
     connection.set_timeout(Some(CONNECTION_TIMEOUT));
     let response = match receive(&mut connection, broker.default_route()) {
         None => connection_error(),
+        // The host of a browser extension keeps its connection, and the route sends its own answers.
+        Some((request, None)) if has_action(&request, "extension-attach") => {
+            let host = PipeHost::new(&connection);
+            // The host sees the end of the pipe when the route closes its ends.
+            drop(connection);
+            if let Ok(host) = host {
+                broker.extension.attach(broker, Box::new(host), &request);
+            }
+            return;
+        }
+        Some((request, None)) if has_action(&request, WATCH_ACTION) => json::refused(WATCH_REFUSAL),
         Some((request, devtools)) => {
             // After its one request, anything to read or an end of the pipe stops a delivery.
             let ready = || connection.is_waiting();
@@ -57,6 +74,8 @@ pub fn serve(path: &Path, broker: &Arc<Broker>, stop: Option<&Event>) -> io::Res
         let broker = broker.clone();
         workers.start(move || answer(connection, &broker));
     });
+    // A connection of a browser extension has no end of its own.
+    broker.extension.close();
     broker.native.close();
     broker.close_notifications();
     workers.wait();

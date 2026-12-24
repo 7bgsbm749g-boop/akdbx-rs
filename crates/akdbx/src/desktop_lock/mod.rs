@@ -16,6 +16,10 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+/// The request with which the desktop session of a macOS broker in its own account reports its locks.
+pub const WATCH_ACTION: &str = "lock-watch";
+pub const WATCH_REFUSAL: &str =
+    "lock watch refused: only a macOS broker in its own account takes a lock watch";
 const RETRY: Duration = Duration::from_secs(5);
 /// The time for each thread to end when the broker stops.
 const JOIN: Duration = Duration::from_secs(4);

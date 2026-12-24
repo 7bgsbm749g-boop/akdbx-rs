@@ -36,7 +36,6 @@ mod restart;
 #[cfg(all(test, target_os = "linux"))]
 mod scripted;
 mod secret;
-#[cfg(unix)]
 mod serve;
 pub mod setup;
 mod shell;
@@ -103,7 +102,6 @@ fn run(mut args: Matches) -> Step<i32> {
     let origin = locate::unlock_origin(&args);
     let socket_explicit = args.is_set("socket");
     let socket = locate::socket(&mut args)?;
-    #[cfg(unix)]
     if command == "serve" {
         return serve::run(&args, &origin, &socket);
     }

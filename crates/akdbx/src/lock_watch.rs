@@ -7,6 +7,7 @@
 //! source `macos`: `listening` while a watch is attached, else `unavailable`.
 
 use crate::desktop_lock::{Lockable, Stop};
+pub use crate::desktop_lock::{WATCH_ACTION as ACTION, WATCH_REFUSAL as REFUSAL};
 use crate::json::{self, Object, Value, json};
 use crate::protocol::{receive_message, send_message};
 use crate::runtime::{own_uid, serves_another_user};
@@ -17,7 +18,6 @@ use std::path::Path;
 use std::process::{ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
-pub const ACTION: &str = "lock-watch";
 pub const PROTOCOL: i64 = 1;
 pub const SOURCE: &str = "macos";
 const EVENT: u8 = b'L';
@@ -28,7 +28,6 @@ pub const RETRY: Duration = Duration::from_secs(5);
 const READY: u8 = b'R';
 const READY_TIME: Duration = Duration::from_secs(30);
 const TICK: Duration = Duration::from_millis(500);
-pub const REFUSAL: &str = "lock watch refused: only a macOS broker in its own account takes a lock watch";
 pub const BUSY: &str = "lock watch refused: the broker already has two lock watches";
 const OLD_BROKER: &str = "the broker lacks lock watch protocol 1; require broker 0.87.0 or newer";
 

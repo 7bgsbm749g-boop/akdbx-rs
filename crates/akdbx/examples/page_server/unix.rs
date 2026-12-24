@@ -75,7 +75,7 @@ pub fn main() {
             local_port: setup["port"].as_i64(),
             capture_socket: Some(&capture),
         };
-        let started = start_local_unlock_server(&broker, database.into(), keyfile, page, parts, |_| Ok(()));
+        let started = start_local_unlock_server(&broker, database.into(), keyfile, page, parts);
         let (mut server, address) = started.expect("a server");
         (stop, url) = (Box::new(move || server.shutdown()), address);
     } else {

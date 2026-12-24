@@ -188,8 +188,31 @@ impl TlsContext {
 }
 
 /// One connection to the page, after its TLS handshake.
+/// One socket for the connection and for those that end it.
+///
+/// They share it and make no copy: on Windows the copy of a socket opens this process by its number, which the access
+/// list of a protected broker refuses.
+#[derive(Clone)]
+struct Socket(Arc<TcpStream>);
+
+impl Read for Socket {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        (&*self.0).read(buffer)
+    }
+}
+
+impl Write for Socket {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        (&*self.0).write(data)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        (&*self.0).flush()
+    }
+}
+
 struct TlsConnection {
-    stream: StreamOwned<ServerConnection, TcpStream>,
+    stream: StreamOwned<ServerConnection, Socket>,
     context: Arc<TlsContext>,
     deadline: Arc<Deadline>,
 }
@@ -350,22 +373,25 @@ fn accept_connections(listener: &TcpListener, shared: &Arc<Shared>, handler: &Ar
 /// The handshake runs here and not in the accepting thread, so a slow peer holds up only its own slot.
 fn serve(tcp: TcpStream, context: Arc<TlsContext>, handler: &dyn ConnectionHandler) -> io::Result<()> {
     /// Ends the connection, also after a panic.
-    struct End(TcpStream);
+    struct End(Socket);
     impl Drop for End {
         fn drop(&mut self) {
-            let _ = self.0.shutdown(Shutdown::Write);
+            let _ = self.0.0.shutdown(Shutdown::Write);
         }
     }
 
-    let _end = End(tcp.try_clone()?);
-    let socket = tcp.try_clone()?;
-    let watched = Deadline::watch(move || {
-        let _ = socket.shutdown(Shutdown::Both);
-    })?;
-    tcp.set_read_timeout(Some(REQUEST_IO_TIMEOUT))?;
-    tcp.set_write_timeout(Some(REQUEST_IO_TIMEOUT))?;
+    let socket = Socket(Arc::new(tcp));
+    let _end = End(socket.clone());
+    let watched = {
+        let socket = socket.clone();
+        Deadline::watch(move || {
+            let _ = socket.0.shutdown(Shutdown::Both);
+        })?
+    };
+    socket.0.set_read_timeout(Some(REQUEST_IO_TIMEOUT))?;
+    socket.0.set_write_timeout(Some(REQUEST_IO_TIMEOUT))?;
     let tls = ServerConnection::new(context.config.clone()).map_err(io::Error::other)?;
-    let mut stream = StreamOwned::new(tls, tcp);
+    let mut stream = StreamOwned::new(tls, socket);
     while stream.conn.is_handshaking() {
         stream.conn.complete_io(&mut stream.sock)?;
     }
