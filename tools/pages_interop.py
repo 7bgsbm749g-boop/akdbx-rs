@@ -302,6 +302,8 @@ class Pair:
             policies.append(re.findall('(?m)^Content-Security-Policy: .*', head))
             texts.append(re.sub('(?m)^Content-Security-Policy: .*', 'Content-Security-Policy: <policy>', head) + '\r\n\r\n' + body)
         assert policies[0] == policies[1], f'{about}\n{policies}'
+        # A shown control character before a token is no part of the token.
+        texts = [re.sub(r'(\\x[0-9a-f]{2})', r'\1 ', text) for text in texts]
         return self.agree(*texts, about)
 
 

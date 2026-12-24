@@ -94,16 +94,22 @@ fn context_allows(context: Context, label: &[char], place: usize) -> bool {
     }
 }
 
-/// The rule for labels with a right-to-left character (RFC 5893).
-fn directions_allowed(label: &[char]) -> bool {
-    let classes: Vec<BidiClass> =
-        label.iter().map(|c| CodePointMapData::<BidiClass>::new().get(*c)).collect();
+fn direction(c: char) -> BidiClass {
+    CodePointMapData::<BidiClass>::new().get(c)
+}
+
+fn has_right_to_left(label: &str) -> bool {
+    use BidiClass as Class;
+    let is = |class| [Class::RightToLeft, Class::ArabicLetter, Class::ArabicNumber].contains(&class);
+    label.chars().any(|c| is(direction(c)))
+}
+
+/// The rule for each label of a name with a right-to-left character (RFC 5893).
+fn directions_allowed(label: &str) -> bool {
+    let classes: Vec<BidiClass> = label.chars().map(direction).collect();
     let is = |class: &BidiClass, set: &[BidiClass]| set.contains(class);
     let rtl = [BidiClass::RightToLeft, BidiClass::ArabicLetter];
     let (arabic, european) = (BidiClass::ArabicNumber, BidiClass::EuropeanNumber);
-    if !classes.iter().any(|class| is(class, &rtl) || *class == arabic) {
-        return true;
-    }
     let neutral = [
         european,
         BidiClass::EuropeanSeparator,
@@ -145,7 +151,6 @@ fn is_registrable_label(adapter: &Adapter, label: &str) -> bool {
         && !hyphens
         && !chars.first().is_some_and(mark)
         && chars.iter().enumerate().all(in_place)
-        && directions_allowed(&chars)
 }
 
 /// One mapped label in its ASCII form.
@@ -180,7 +185,15 @@ fn ascii_name(name: &str) -> Option<String> {
         return None;
     }
     let labels: Option<Vec<String>> = mapped.split('.').map(|label| ascii_label(&adapter, label)).collect();
-    labels.map(|labels| labels.join(".")).filter(|name| name.len() <= LONGEST_NAME)
+    let name = labels?.join(".");
+    let shown = |label: &str| match label.strip_prefix("xn--") {
+        Some(code) => punycode::decode_to_string(code),
+        None => Some(label.to_owned()),
+    };
+    let shown: Vec<String> = name.split('.').map(shown).collect::<Option<_>>()?;
+    let directions = !shown.iter().any(|label| has_right_to_left(label))
+        || shown.iter().all(|label| directions_allowed(label));
+    (directions && name.len() <= LONGEST_NAME).then_some(name)
 }
 
 fn without_scheme(text: &str) -> &str {

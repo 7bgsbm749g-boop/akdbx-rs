@@ -287,6 +287,15 @@ const DESCRIBED: [(Option<Curve>, &str, &str); 7] = [
     (None, "c22762bb850e79ab2e8d0883fe9c6776dc15347a0d5ff6f47507aabc3914b515", ""),
 ];
 
+/// The count of unused bits, and then the bits: the unused ones at the end are zero.
+fn is_bits(value: &[u8]) -> bool {
+    match value {
+        [] => false,
+        [unused] => *unused == 0,
+        [unused, .., last] => *unused < 8 && last & ((1 << unused) - 1) == 0,
+    }
+}
+
 fn described_curve(mut parameters: Der<'_>) -> Option<Option<Group>> {
     const PRIME_FIELD: [u8; 7] = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x01, 0x01];
     const BINARY_FIELD: [u8; 7] = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x01, 0x02];
@@ -303,6 +312,7 @@ fn described_curve(mut parameters: Der<'_>) -> Option<Option<Group>> {
     let mut curve = parameters.sequence()?;
     let (a, b) = (curve.value(OCTETS)?, curve.value(OCTETS)?);
     let seed = curve.optional(BITS)?;
+    seed.is_none_or(is_bits).then_some(())?;
     curve.end()?;
     let (generator, order) = (parameters.value(OCTETS)?, parameters.number()?);
     let cofactor = parameters.optional(INTEGER)?;
@@ -496,4 +506,25 @@ fn pkcs12_key(password: &str, salt: &[u8], rounds: u64, purpose: u8, size: usize
     }
     output.truncate(size);
     output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unused_bits_are_few_and_zero() {
+        for (value, valid) in [
+            (&[][..], false),
+            (&[0], true),
+            (&[1], false),
+            (&[0, 0xff], true),
+            (&[4, 0xf0], true),
+            (&[4, 0xf8], false),
+            (&[8, 0], false),
+            (&[0xff, 0], false),
+        ] {
+            assert_eq!(is_bits(value), valid, "{value:?}");
+        }
+    }
 }

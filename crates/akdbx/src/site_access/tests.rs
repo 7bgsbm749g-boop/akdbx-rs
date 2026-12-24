@@ -227,6 +227,8 @@ fn a_site_name_carries_no_text_and_no_account() {
         ("BÜCHER.de", "xn--bcher-kva.de"),
         ("xn--bcher-kva.de", "xn--bcher-kva.de"),
         ("github.com", "github.com"),
+        // Hebrew letters: the other labels follow the rule for right-to-left names, too.
+        ("\u{5d0}\u{5d1}.example.com", "example.com"),
     ] {
         assert_eq!(public_site(typed).as_deref(), Ok(site));
     }
@@ -234,6 +236,10 @@ fn a_site_name_carries_no_text_and_no_account() {
         ["", "com", "localhost", "a_b.com", "xn--a.com", "-a.com", "a\u{200d}b.com", "a..com", "ab--c.com"]
     {
         assert!(normalize_site(typed).is_err(), "{typed}");
+    }
+    for typed in ["\u{5d0}.1", "\u{5d0}\u{5f3}\u{3002}1", "xn--4db.1", "1.\u{5d0}.com"] {
+        let error = normalize_site(typed).unwrap_err().to_string();
+        assert_eq!(error, "site must be a domain such as example.com", "{typed}");
     }
 }
 
