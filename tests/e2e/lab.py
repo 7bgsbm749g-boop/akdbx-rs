@@ -7,6 +7,7 @@ display, a user's browser profile or a user's broker. The vault and all values i
 """
 import json
 import os
+import secrets
 import shutil
 import ssl
 import subprocess
@@ -90,12 +91,23 @@ def free_port():
 def private_folder():
     """A new folder for this user only, below folders that no other user can change."""
     parent = os.environ.get('LOCALAPPDATA') if WINDOWS else str(Path.home()) if MACOS else None
-    folder = Path(tempfile.mkdtemp(prefix='akdbx-e2e-', dir=parent)).resolve()
-    if WINDOWS:
-        user = f'{os.environ["USERDOMAIN"]}\\{os.environ["USERNAME"]}'
-        subprocess.run(['icacls', str(folder), '/inheritance:r', '/grant:r', f'{user}:(OI)(CI)F',
-                        '*S-1-5-18:(OI)(CI)F'], check=True, stdout=subprocess.DEVNULL)
+    if not WINDOWS:
+        return Path(tempfile.mkdtemp(prefix='akdbx-e2e-', dir=parent)).resolve()
+    folder = Path(parent).resolve() / f'akdbx-e2e-{secrets.token_hex(8)}'
+    make_folder(folder)
+    user = f'{os.environ["USERDOMAIN"]}\\{os.environ["USERNAME"]}'
+    subprocess.run(['icacls', str(folder), '/inheritance:r', '/grant:r', f'{user}:(OI)(CI)F',
+                    '*S-1-5-18:(OI)(CI)F'], check=True, stdout=subprocess.DEVNULL)
     return folder
+
+
+def make_folder(path):
+    """A new folder that is as private as its parent.
+
+    On Windows, Python gives a folder with the mode 0700 an entry for "owner rights", which the program refuses.
+    Without a mode the folder inherits the access list of its parent.
+    """
+    path.mkdir(**({} if WINDOWS else {'mode': 0o700}))
 
 
 class Site:
@@ -139,7 +151,7 @@ class Browser:
         self.profile = profile
         if extension is not None:
             # The browser starts an unpacked extension again only in developer mode.
-            (profile / 'Default').mkdir(mode=0o700)
+            make_folder(profile / 'Default')
             (profile / 'Default' / 'Preferences').write_text(
                 json.dumps({'extensions': {'ui': {'developer_mode': True}}}), 'utf-8')
         self.log = open(profile.parent / 'browser.log', 'wb')
@@ -225,7 +237,7 @@ class Lab:
         self.broker = self.site = self.browser = None
         try:
             self.home = self.folder / 'home'
-            self.home.mkdir(mode=0o700)
+            make_folder(self.home)
             self.vault = self.folder / 'vault.kdbx'
             shutil.copyfile(HERE / 'vault.kdbx', self.vault)
             self.vault.chmod(0o600)
@@ -238,7 +250,7 @@ class Lab:
             self.environment = self.make_environment()
             self.site = Site(self.certificate, self.key)
             profile = self.folder / 'profile'
-            profile.mkdir(mode=0o700)
+            make_folder(profile)
             self.serve_arguments = [*serve]
             built = None
             if extension:
@@ -246,7 +258,9 @@ class Lab:
                 self.run('extension', 'build', '--output', built)
                 self.run('extension', 'install', '--browser', 'chrome', '--manifest-dir', profile / 'NativeMessagingHosts')
             else:
-                self.serve_arguments += ['--password-browser-profile', profile, '--card-browser-profile', profile]
+                # The default route of macOS is the extension.
+                self.serve_arguments += ['--password-browser-profile', profile, '--card-browser-profile', profile,
+                                         '--default-fill-route', 'cdp']
             self.start()
             self.browser = Browser(profile, self.site.port, self.environment, extension=built)
             self.page = self.browser.page
@@ -260,7 +274,7 @@ class Lab:
                 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE', 'PROGRAMFILES', 'PROGRAMDATA')
         found = {name: value for name, value in os.environ.items() if name.upper() in keep}
         run = self.folder / 'run'
-        run.mkdir(mode=0o700)
+        make_folder(run)
         found.update(HOME=str(self.home), USERPROFILE=str(self.home), XDG_RUNTIME_DIR=str(run), TMPDIR=str(self.folder),
                      TEMP=str(self.folder), TMP=str(self.folder), DBUS_SESSION_BUS_ADDRESS='unix:path=/nonexistent')
         for name in ('config', 'state', 'data', 'cache'):

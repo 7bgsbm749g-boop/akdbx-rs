@@ -5,7 +5,7 @@ import struct
 import subprocess
 import unittest
 
-from lab import SITE, WINDOWS, Labs, program, wait
+from lab import MACOS, SITE, WINDOWS, Labs, program, wait
 
 EXTENSION = 'chrome-extension://' + 'a' * 32 + '/'
 
@@ -48,8 +48,9 @@ class Import(Labs):
 
     @unittest.skipIf(WINDOWS, 'the native host of Windows is registered for the whole user')
     def test_the_program_that_the_browser_starts(self):
+        socket = self.lab.folder / 'run' / ('u' if MACOS else 'akdbx-unlock.sock')
         done = subprocess.run([program('akdbx-browser-import'), 'install-host', '--browser', 'chrome', '--origin',
-                               self.lab.origin, '--socket', str(self.lab.folder / 'run' / 'akdbx-unlock.sock'),
+                               self.lab.origin, '--socket', str(socket),
                                '--extension-id', 'a' * 32, '--manifest-dir', str(self.lab.folder / 'hosts')],
                               env=self.lab.environment, capture_output=True, encoding='utf-8')
         if done.returncode == 2 and self.lab.computer_has_a_broker():
