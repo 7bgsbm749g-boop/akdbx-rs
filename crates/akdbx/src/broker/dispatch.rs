@@ -691,7 +691,7 @@ fn native_answer(answer: Result<Value, FieldError>) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use crate::json::json;
+    use super::*;
     use crate::testing::{Bench, share_with_writers};
 
     #[test]
@@ -719,6 +719,15 @@ mod tests {
         bench.broker.lock();
         let status = bench.ask(json!({"action": "ping"}));
         assert_eq!((&status["merge_available"], &status["writes_available"]), (&json!(false), &json!(false)));
+    }
+
+    #[test]
+    fn a_failed_request_leaves_no_note_for_the_next_one() {
+        let failed = catch_unwind(|| {
+            let _outer = OuterNote(NOTE.replace(Some(Note::default())));
+            panic!("an expected failure");
+        });
+        assert!(failed.is_err() && NOTE.take().is_none());
     }
 
     #[test]

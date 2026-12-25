@@ -4,7 +4,7 @@
 
 use parking_lot::{Condvar, Mutex};
 use std::io;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 const IDLE_THREADS: usize = 3;
 /// After this time without work a thread ends, so a broker that nobody uses has none of them.
 const IDLE_TIME: Duration = Duration::from_secs(30);
-/// The part of its stack that a thread clears after each work. A request uses less.
+/// The part of the stack that is cleared after each work. A request uses less.
 const STACK: usize = 128 * 1024;
 
 type Work = Box<dyn FnOnce() + Send>;
@@ -34,8 +34,18 @@ pub fn start(work: impl FnOnce() + Send + 'static) -> io::Result<()> {
     THREADS.start(Box::new(work), IDLE_TIME)
 }
 
-/// Not inline, so that the stack of the work is below the one of the caller.
-#[inline(never)]
+/// Do a work that can leave copies of a secret on the stack, and clear them. A panic of the work goes on.
+pub fn cleared<T>(work: impl FnOnce() -> T) -> T {
+    // Not inline, so that the stack of the work is below the one of this function.
+    #[inline(never)]
+    fn below<T>(work: impl FnOnce() -> T) -> T {
+        work()
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| below(work)));
+    zeroize::zeroize_stack::<STACK>();
+    result.unwrap_or_else(|panic| resume_unwind(panic))
+}
+
 fn run_one(work: Work) {
     #[cfg(target_os = "macos")]
     let _pool = objects::Pool::new();
@@ -58,9 +68,8 @@ impl Threads {
     fn run(&self, mut work: Work, idle_time: Duration) {
         let waiter = Arc::new(Waiter::default());
         loop {
-            run_one(work);
-            // Copies of a secret stay in the stack below. A thread that waits would keep them.
-            zeroize::zeroize_stack::<STACK>();
+            // A thread that waits would keep what the work left on its stack.
+            cleared(|| run_one(work));
             {
                 let mut waiting = self.0.lock();
                 if waiting.len() >= IDLE_THREADS {
@@ -138,6 +147,46 @@ mod tests {
         while threads.0.lock().len() != count {
             assert!(Instant::now() < limit);
             std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    const MARK: u64 = 0x5a17_e6b2_90cd_f43b;
+
+    /// Leaves a mark in many places on the stack.
+    #[inline(never)]
+    fn leave_marks(fails: bool) {
+        let marks = std::hint::black_box([MARK; 1000]);
+        assert!(!fails && marks[0] == MARK, "an expected failure");
+    }
+
+    /// The marks on the stack below the caller.
+    #[inline(never)]
+    fn marks_below() -> usize {
+        let here = 0u64;
+        let here = std::hint::black_box(&raw const here);
+        // SAFETY: a thread has a larger stack than this part, and the functions before used it.
+        let is_mark = |place: &usize| unsafe { here.wrapping_sub(*place).read_volatile() } == MARK;
+        (1..64 * 1024 / 8).filter(is_mark).count()
+    }
+
+    #[test]
+    fn a_work_leaves_nothing_on_the_stack() {
+        leave_marks(false);
+        assert!(marks_below() > 500);
+        cleared(|| leave_marks(false));
+        assert_eq!(marks_below(), 0);
+        assert!(catch_unwind(|| cleared(|| leave_marks(true))).is_err());
+        assert_eq!(marks_below(), 0);
+
+        let threads = threads();
+        let (sender, found) = channel();
+        for fails in [false, true] {
+            threads.start(Box::new(move || leave_marks(fails)), IDLE_TIME).unwrap();
+            wait_for_idle(threads, 1);
+            let sender = sender.clone();
+            threads.start(Box::new(move || sender.send(marks_below()).unwrap()), IDLE_TIME).unwrap();
+            assert_eq!(found.recv().unwrap(), 0);
+            wait_for_idle(threads, 1);
         }
     }
 
