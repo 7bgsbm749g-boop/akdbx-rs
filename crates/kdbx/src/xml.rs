@@ -14,7 +14,7 @@ use names::{Name, Names};
 use std::collections::TryReserveError;
 use std::fmt;
 use std::mem::MaybeUninit;
-use std::ops::{Deref, Range};
+use std::ops::{Deref, DerefMut, Range};
 use zeroize::{Zeroize, zeroize_bytes};
 
 pub const XML_SPACE: &str = "xml:space";
@@ -171,8 +171,8 @@ impl Text {
         }
     }
 
-    /// The text never gets shorter, so the room behind it is clean. It can be large, and the system supplies its memory
-    /// only at the first use.
+    /// The parser cuts only blanks from the text, so the room behind it is clean. It can be large, and the system
+    /// supplies its memory only at the first use.
     fn clear_range(&mut self, range: Range<usize>) {
         // SAFETY: zeros are valid text, and each range begins and ends between two characters.
         zeroize_bytes(unsafe { self.0[range].as_bytes_mut() });
@@ -729,6 +729,12 @@ impl Output {
         zeroize_bytes(&mut self.0);
     }
 
+    /// Keep only the first bytes, and clear the others.
+    pub(crate) fn truncate(&mut self, length: usize) {
+        zeroize_bytes(self.0.get_mut(length..).unwrap_or_default());
+        self.0.truncate(length);
+    }
+
     /// The memory for the next bytes.
     pub fn room(&mut self) -> &mut [MaybeUninit<u8>] {
         self.0.spare_capacity_mut()
@@ -756,10 +762,9 @@ impl Deref for Output {
     }
 }
 
-impl From<Vec<u8>> for Output {
-    /// The room behind the bytes must be clean.
-    fn from(bytes: Vec<u8>) -> Self {
-        Output(bytes)
+impl DerefMut for Output {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        &mut self.0
     }
 }
 

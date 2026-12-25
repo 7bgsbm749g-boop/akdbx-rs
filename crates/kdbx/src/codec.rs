@@ -102,24 +102,25 @@ impl Cipher {
         })
     }
 
-    fn decrypt(self, key: &[u8], iv: &[u8], data: &[u8]) -> Result<Output, Error> {
+    /// Decrypt in place, so that also after a failure nothing decrypted stays in memory.
+    fn decrypt(self, key: &[u8], iv: &[u8], mut data: Output) -> Result<Output, Error> {
         let bad = |_| Error::Malformed;
-        // Behind the bytes there is only padding.
-        Ok(Output::from(match self {
+        let length = match self {
             Cipher::Aes256 => cbc::Decryptor::<aes::Aes256>::new_from_slices(key, iv)
                 .map_err(bad)?
-                .decrypt_padded_vec::<Pkcs7>(data)
-                .map_err(|_| Error::Malformed)?,
+                .decrypt_padded::<Pkcs7>(&mut data)
+                .map(<[u8]>::len),
             Cipher::Twofish => cbc::Decryptor::<twofish::Twofish>::new_from_slices(key, iv)
                 .map_err(bad)?
-                .decrypt_padded_vec::<Pkcs7>(data)
-                .map_err(|_| Error::Malformed)?,
+                .decrypt_padded::<Pkcs7>(&mut data)
+                .map(<[u8]>::len),
             Cipher::ChaCha20 => {
-                let mut output = data.to_vec();
-                chacha20::ChaCha20::new_from_slices(key, iv).map_err(bad)?.apply_keystream(&mut output);
-                output
+                chacha20::ChaCha20::new_from_slices(key, iv).map_err(bad)?.apply_keystream(&mut data);
+                Ok(data.len())
             }
-        }))
+        };
+        data.truncate(length.map_err(|_| Error::Malformed)?);
+        Ok(data)
     }
 }
 
@@ -653,11 +654,13 @@ impl<'a> Image<'a> {
     /// Check that a key belongs to this KDBX 3 file. Return the decrypted data, which begins with 32 checked bytes.
     fn payload(&self, transformed: &[u8]) -> Result<Output, Error> {
         let master = master_key(&self.header, transformed)?;
+        let mut data = Output::default();
+        data.push(self.body);
         // With a wrong key the padding is wrong too: both mean wrong credentials.
         let payload = self
             .header
             .cipher()?
-            .decrypt(&master, self.header.get(field::IV)?, self.body)
+            .decrypt(&master, self.header.get(field::IV)?, data)
             .map_err(|_| Error::Credentials)?;
         let start = payload.get(..32).ok_or(Error::Credentials)?;
         if !same(start, self.header.get(field::START_BYTES)?) {
@@ -732,7 +735,8 @@ impl Image<'_> {
         let header = &self.header;
         let (keys, mut reader) = self.blocks(transformed)?;
         let master = master_key(header, transformed)?;
-        let mut data = Vec::with_capacity(self.body.len());
+        let mut data = Output::default();
+        data.try_reserve_exact(self.body.len()).map_err(|_| Error::System)?;
         for index in 0u64.. {
             let sum = reader.take(32)?;
             let block = reader.sized()?;
@@ -742,9 +746,9 @@ impl Image<'_> {
             if block.is_empty() {
                 break;
             }
-            data.extend_from_slice(block);
+            data.push(block);
         }
-        let mut payload = header.cipher()?.decrypt(&master, header.get(field::IV)?, &data)?;
+        let mut payload = header.cipher()?.decrypt(&master, header.get(field::IV)?, data)?;
         if header.compressed()? {
             payload = gunzip(&payload)?;
         }
