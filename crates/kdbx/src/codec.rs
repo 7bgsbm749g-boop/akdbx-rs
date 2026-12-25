@@ -593,13 +593,18 @@ pub(crate) fn random(size: usize) -> Result<Vec<u8>, Error> {
 }
 
 pub fn gunzip(data: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
+    // The last four bytes are the length. With the room for it, no part of the text stays behind in a smaller block.
+    // Only a hint: no data is smaller than a thousandth of its text.
+    let length = data.last_chunk().map_or(0, |bytes| u32::from_le_bytes(*bytes) as usize);
     let mut output = Zeroizing::new(Vec::new());
+    let _ = output.try_reserve_exact(length.min(data.len().saturating_mul(1032)) + 1);
     MultiGzDecoder::new(data).read_to_end(&mut output).map_err(|_| Error::Malformed)?;
     Ok(output)
 }
 
 pub fn gzip(data: &[u8]) -> Vec<u8> {
-    let mut encoder = GzEncoder::new(Vec::new(), Compression::new(6));
+    // For the identifiers and passwords of a vault, a higher level takes more time and saves nothing.
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::new(5));
     encoder.write_all(data).and_then(|()| encoder.finish()).expect("writing to memory")
 }
 

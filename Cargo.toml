@@ -48,7 +48,7 @@ ctr = "0.10"
 des = "0.9"
 chacha20 = { version = "0.10", features = ["cipher"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-flate2 = "1.1"
+flate2 = { version = "1.1", default-features = false, features = ["runtime_detection", "zlib-rs"] }
 getrandom = "0.4"
 hmac = "0.13"
 httparse = "1.10"
