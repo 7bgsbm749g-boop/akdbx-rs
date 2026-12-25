@@ -352,6 +352,13 @@ def token(url):
     return urlsplit(url).query.partition('=')[2]
 
 
+def stop_all(brokers):
+    """Stop each broker, also when another one does not stop."""
+    with contextlib.ExitStack() as last:
+        for broker in brokers:
+            last.callback(broker.stop)
+
+
 def measure_broker(options, results, folder):
     """Requests to an open broker. A save writes the vault file and proves the written file."""
     make_vault(folder / 'vault.kdbx', options.entries, ('argon2d', 10, 64, 2))
@@ -454,8 +461,7 @@ def measure_broker(options, results, folder):
                     results.add('lock' + label, side, timed(brokers[side].good, action='lock')[0])
                 results.add('unlock' + label, side, brokers[side].unlock())
     finally:
-        for broker in brokers.values():
-            broker.stop()
+        stop_all(brokers.values())
 
 
 def measure_agent(options, results, brokers, label):
@@ -520,8 +526,7 @@ def measure_unlock(options, results, folder):
                     results.add(f'unlock: {name}', side, brokers[side].unlock())
                     brokers[side].good(action='lock')
         finally:
-            for broker in brokers.values():
-                broker.stop()
+            stop_all(brokers.values())
 
 
 # ----- start, memory and idle load -----
@@ -561,8 +566,7 @@ def measure_resources(options, results, folder):
         for side, broker in brokers.items():
             results.value('processor time of an idle broker in 20 s', side, (broker.load() - before[side]) * 1000, 'ms')
     finally:
-        for broker in brokers.values():
-            broker.stop()
+        stop_all(brokers.values())
     for side in SIDES:
         results.value('size of the installed files', side, installed_size(getattr(options, side)), 'MB')
         if Path('/usr/bin/time').exists():
