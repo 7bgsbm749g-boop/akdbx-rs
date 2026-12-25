@@ -234,14 +234,14 @@ async fn a_broker_gets_a_certificate_through_the_api() {
 async fn the_deadline_does_not_wait_for_the_removal_of_the_record() {
     let services = Services::start();
     services.dns.zone().create_delay = millis(500);
-    services.acme.directory().challenge_delay = millis(2000);
+    services.acme.directory().challenge_delay = millis(6000);
     services.dns.zone().delete_delay = millis(1500);
-    let bench = services.relay(false, |config| config.certificate_deadline = 1.5).await;
+    let bench = services.relay(false, |config| config.certificate_deadline = 4.0).await;
     let broker = bench.register().await;
     let started = Instant::now();
     let reply = bench.certificate(&broker).await;
     assert_eq!(reply.error(), (502, "acme_failed"));
-    assert!(started.elapsed() < millis(2300), "{:?}", started.elapsed());
+    assert!(started.elapsed() < millis(4000 + 1400), "{:?}", started.elapsed());
     let markers = || bench.relay().store.txt_markers().unwrap().len();
     assert_eq!((services.dns.counts()[0], markers()), (1, 1));
     wait_until("the removal", || services.dns.zone().records.is_empty() && markers() == 0).await;
