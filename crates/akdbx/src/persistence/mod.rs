@@ -16,6 +16,13 @@ mod windows;
 #[cfg(windows)]
 pub use windows::{FileIdentity, Snapshot, StoreState, VaultStore};
 
+/// What could start now with the vault on disk.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Ready {
+    pub merge: bool,
+    pub save: bool,
+}
+
 #[derive(Debug)]
 pub enum SaveError {
     /// A refusal with a fixed message that a caller may show.

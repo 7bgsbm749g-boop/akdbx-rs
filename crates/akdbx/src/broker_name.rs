@@ -221,7 +221,7 @@ impl CodenameStore {
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn system_name() -> String {
-    std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default()
+    rustix::system::uname().nodename().to_str().unwrap_or_default().to_owned()
 }
 
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]

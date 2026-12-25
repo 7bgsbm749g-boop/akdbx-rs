@@ -1,6 +1,6 @@
 //! The vault file on Windows: folders held open, access lists, one lock and a receipt for every replacement.
 
-use super::{OpenError, SaveError, open_encrypted, serialize_verified};
+use super::{OpenError, Ready, SaveError, open_encrypted, serialize_verified};
 use crate::json::{self, Object, json};
 use crate::runtime::client_sid;
 use crate::unlock_keys::{UnlockKeys, open_with_keys};
@@ -373,6 +373,13 @@ impl VaultStore {
             return Ok(self.merge_names_fit(&external, false));
         }
         Ok(true)
+    }
+
+    /// Whether a merge and a save could start, for the status of the broker. `saving` asks for the checks of
+    /// [`VaultStore::check_write_inputs`] too.
+    pub fn ready(&self, saving: bool) -> Ready {
+        let merge = self.merge_writable() && !self.recovery_required();
+        Ready { merge, save: saving && self.check_write_inputs().unwrap_or(false) }
     }
 
     /// Check the key file and look for unfinished saves and merges before a write is prepared.

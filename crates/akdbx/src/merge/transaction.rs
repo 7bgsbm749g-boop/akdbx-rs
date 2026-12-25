@@ -2,7 +2,7 @@
 
 use super::folder::{self, Folder, broker_files, read_receipt, vault_files};
 use super::{
-    BUSY, Plan, capabilities, check_ambiguity, counts, merge_images, open_image, operation_id, refuse,
+    BUSY, Plan, check_ambiguity, counts, merge_images, open_image, operation_id, refuse,
     synchronize_deletions, verify_history,
 };
 use crate::json::{self, Object, Value, json};
@@ -71,10 +71,6 @@ impl MergeManager {
             None => BUSY.to_owned(),
         };
         Object::from_iter([("ok".to_owned(), json!(false)), ("error".to_owned(), json!(error))])
-    }
-
-    pub fn capabilities(&self) -> Object {
-        capabilities(self.available())
     }
 
     fn available(&self) -> bool {

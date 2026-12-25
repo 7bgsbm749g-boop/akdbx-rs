@@ -2,7 +2,7 @@
 
 #![allow(clippy::unnecessary_cast)] // The field types differ between Linux and macOS.
 
-use super::{OpenError, SaveError, open_encrypted, serialize_verified};
+use super::{OpenError, Ready, SaveError, open_encrypted, serialize_verified};
 use crate::json::{self, Object, json};
 use crate::runtime::{self, FOLDER_FLAGS, client_uid, own_uid, serves_another_user};
 use crate::unlock_keys::{UnlockKeys, open_with_keys};
@@ -266,17 +266,16 @@ impl VaultStore {
         self.beside(&format!(".akdbx-{kind}-{token}"))
     }
 
-    fn fits(folder: BorrowedFd<'_>, name: &OsString) -> Result<bool> {
+    fn fit(folder: BorrowedFd<'_>, names: &[OsString]) -> Result<bool> {
         // Every supported file system limits a name to at most this many bytes.
-        Ok(name.as_bytes().len() as u64 <= rustix::fs::fstatvfs(folder)?.f_namemax)
+        let limit = rustix::fs::fstatvfs(folder)?.f_namemax;
+        Ok(names.iter().all(|name| name.as_bytes().len() as u64 <= limit))
     }
 
     /// The names of an ordinary save fit in the folder.
     pub fn check_write_names(&self, folder: BorrowedFd<'_>) -> Result<()> {
         let token = "0".repeat(2 * WRITE_TOKEN_BYTES);
-        if Self::fits(folder, &self.write_name("backup", &token))?
-            && Self::fits(folder, &self.write_name("write", &token))?
-        {
+        if Self::fit(folder, &[self.write_name("backup", &token), self.write_name("write", &token)])? {
             return Ok(());
         }
         refuse("vault filename is too long for required write artifacts")
@@ -288,7 +287,7 @@ impl VaultStore {
         if replacement {
             name.push(".replace");
         }
-        if Self::fits(folder, &name)? {
+        if Self::fit(folder, &[name])? {
             Ok(())
         } else {
             refuse("vault filename is too long for required merge artifacts")
@@ -483,19 +482,15 @@ impl VaultStore {
     }
 
     fn is_writable(&self, merging: bool) -> Result<bool> {
-        let Some(expected) = self.state().expected else { return Ok(false) };
-        let folder = self.directory(true)?;
-        let folder = folder.as_fd();
+        self.is_writable_in(self.directory(true)?.as_fd(), merging)
+    }
+
+    fn is_writable_in(&self, folder: BorrowedFd<'_>, merging: bool) -> Result<bool> {
         self.check_write_names(folder)?;
         if merging {
             self.check_merge_names(folder, true)?;
         }
-        let target = openat(folder, self.file_name(), READ_FLAGS, Mode::empty())?;
-        let info = Self::file_info(target.as_fd(), true)?;
-        if !merging && identity(&info) != expected.file || !Self::can_write(folder) {
-            return Ok(false);
-        }
-        if !self.keyfile_unchanged()? && !merging {
+        if !self.is_unchanged(folder, merging)? || !Self::can_write(folder) {
             return Ok(false);
         }
         self.open_write_lock(folder, false)?;
@@ -507,26 +502,51 @@ impl VaultStore {
         Ok(true)
     }
 
+    /// Whether the vault and the key file are safe files, and, but for a merge, the ones that were read.
+    fn is_unchanged(&self, folder: BorrowedFd<'_>, merging: bool) -> Result<bool> {
+        let Some(expected) = self.state().expected else { return Ok(false) };
+        let target = openat(folder, self.file_name(), READ_FLAGS, Mode::empty())?;
+        let info = Self::file_info(target.as_fd(), true)?;
+        Ok(self.keyfile_unchanged()? && identity(&info) == expected.file || merging)
+    }
+
+    /// Whether a merge and a save could start, for the status of the broker. `saving` asks for the checks of
+    /// [`VaultStore::check_write_inputs`] too.
+    pub fn ready(&self, saving: bool) -> Ready {
+        let folder = self.directory(true).ok();
+        let merge = |folder: &OwnedFd| self.is_writable_in(folder.as_fd(), true).unwrap_or(false);
+        let merge = folder.as_ref().is_some_and(merge) && !self.recovery_required();
+        Ready { merge, save: saving && self.check_inputs(folder).unwrap_or(false) }
+    }
+
     /// Check the key file and unfinished merges before a write is prepared.
     ///
     /// A merge that another broker began leaves this vault's metadata unchanged. This looks for it under the
     /// shared lock, so a new password is never accepted by a site and then refused at the save.
     pub fn check_write_inputs(&self) -> Result<bool> {
+        self.check_inputs(self.directory(true).ok())
+    }
+
+    fn check_inputs(&self, folder: Option<OwnedFd>) -> Result<bool> {
         if !self.keyfile_unchanged()? {
             self.check_keyfile()?;
         }
-        if self.recovery_required() || !self.writable() {
+        let Some(folder) = folder.filter(|_| !self.recovery_required()) else { return Ok(false) };
+        let folder = folder.as_fd();
+        // Nothing is made in an unsafe folder.
+        if !self.is_writable_in(folder, false).unwrap_or(false) {
             return Ok(false);
         }
-        let folder = self.directory(true)?;
-        let lock = self.open_write_lock(folder.as_fd(), true)?.expect("created");
+        let lock = self.open_write_lock(folder, true)?.expect("created");
         // A running save or merge holds the lock: not ready now, but no failed recovery.
         let Ok(lock) = WriteLock::take(lock)? else { return Ok(false) };
-        if self.check_merge_recovery(folder.as_fd()).is_err() {
+        if self.check_merge_recovery(folder).is_err() {
             self.require_recovery();
         }
         drop(lock);
-        Ok(!self.recovery_required() && self.writable())
+        // A save of another program can have ended before the lock.
+        let unchanged = || self.check_folder_path(folder).and_then(|()| self.is_unchanged(folder, false));
+        Ok(!self.recovery_required() && unchanged().unwrap_or(false))
     }
 
     /// An interrupted merge blocks saves, also after a restart of the broker.

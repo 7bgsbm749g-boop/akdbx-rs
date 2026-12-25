@@ -202,7 +202,7 @@ fn a_restart_needs_a_trusted_receipt() {
             case.reopen();
             let blocked = change != "checked";
             assert_eq!(case.open.store().recovery_required(), blocked, "{change}");
-            assert_eq!(case.open.manager.capabilities()["merge_available"], !blocked);
+            assert_eq!(case.open.store().ready(false).merge, !blocked);
             let status = case.open.status(checked["operation_id"].as_str().unwrap());
             assert_eq!(ok(&status), !blocked, "{change} {status:?}");
             assert_eq!((fs::read(&case.target).unwrap(), fs::read(&receipt).unwrap()), before);

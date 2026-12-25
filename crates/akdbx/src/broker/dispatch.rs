@@ -13,6 +13,7 @@ use crate::field_targets::FieldTargets;
 use crate::fill_approvals;
 use crate::fill_log::{self, Note};
 use crate::json::{Object, Value, json, refused};
+use crate::merge;
 use crate::native_fields::{ACCESSIBILITY_ERROR, FieldError};
 use crate::notifications::pairing::is_device;
 use crate::notifications::{self, StateError};
@@ -576,13 +577,19 @@ impl Broker {
         let live = |profile: &Path| endpoint(profile, &[]);
         add(Value::Object(browser_slots::status(self.passwords.slots.as_ref(), live)));
         add(Value::Object(self.sms.capabilities()));
-        add(Value::Object(self.merges.capabilities()));
+        let saving = self.writes.public_base().is_some() && !self.recovery_required();
+        let ready = self
+            .vault()
+            .and_then(|open| open.store.clone())
+            .map(|store| store.ready(saving))
+            .unwrap_or_default();
+        add(Value::Object(merge::capabilities(ready.merge)));
         add(ssh_keys::capabilities());
         add(self.ssh.agent_capabilities());
         add(writes::generated_capabilities());
         add(json!({
             "blank_entry_protocol": writes::BLANK_ENTRY_PROTOCOL,
-            "writes_available": self.writes.available(self, true),
+            "writes_available": ready.save,
             "recovery_required": self.recovery_required(),
             "unlock_link_protocol": UNLOCK_LINK_PROTOCOL,
             "unlock_link_max_failures": UNLOCK_LINK_MAX_FAILURES,

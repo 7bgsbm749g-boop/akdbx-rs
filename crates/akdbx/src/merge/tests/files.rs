@@ -338,7 +338,7 @@ fn a_request_with_a_wrong_option_starts_nothing() {
     assert_eq!(made.count(), 0);
     case.open.store().require_recovery();
     assert_eq!(error(&case.merge(json!({}))), "merge unavailable; require safe writable vault");
-    assert_eq!(case.open.manager.capabilities()["merge_available"], false);
+    assert!(!case.open.store().ready(false).merge);
     assert_eq!(error(&Open::locked().status(&operation())), "merge database unavailable");
 }
 
