@@ -281,18 +281,25 @@ class Broker:
             [self.program, '--socket', self.socket, '--broker-uid', str(os.getuid()), '--unlock-origin', self.origin, 'serve',
              self.vault, '--tls-cert', self.certificate, '--tls-key', self.key, *self.words],
             env=self.variables, stdin=subprocess.DEVNULL, stdout=self.log, stderr=self.log)
-        while True:
-            try:
-                self.ask(action='ping')
-                self.started = time.perf_counter() - start
-                return self.started
-            except (OSError, struct.error):
-                if self.process.poll() is not None or time.perf_counter() - start > 60:
-                    self.process.kill()
-                    raise SystemExit('the broker does not start: ' + (self.folder / 'broker.log').read_text()) from None
-                time.sleep(0.001)
+        try:
+            while True:
+                try:
+                    self.ask(action='ping')
+                    self.started = time.perf_counter() - start
+                    return self.started
+                except (OSError, struct.error):
+                    if self.process.poll() is not None or time.perf_counter() - start > 60:
+                        raise SystemExit('the broker does not start: ' + (self.folder / 'broker.log').read_text()) from None
+                    time.sleep(0.001)
+        except BaseException:
+            self.process.kill()
+            self.process.wait()
+            self.log.close()
+            raise
 
     def stop(self):
+        if self.log.closed:  # It has ended.
+            return 0.0
         # A wait with a time limit looks only now and then, so another thread keeps the limit.
         limit = threading.Timer(30, self.process.kill)
         limit.start()
