@@ -258,11 +258,15 @@ class Pair:
         for text, values in zip(left, [*tokens, None]):
             pieces.append(text)
             if values is not None:
-                pieces.append(values[0] if values[0] == values[1] else self.label(values, about))
+                is_salt = text.endswith(('data-hardware-challenge="', 'name="challenge" value="'))
+                pieces.append(values[0] if values[0] == values[1] else self.label(values, about, is_salt))
         return ''.join(pieces)
 
-    def label(self, values, about):
+    def label(self, values, about, is_salt=False):
         known = [labels.get(value) for labels, value in zip(self.labels, values)]
+        if is_salt and known[0] != known[1]:
+            # The challenge for a hardware key is the salt of the vault. The Python release changes it at each save.
+            known = [None, None]
         assert known[0] == known[1], f'{about}\na random value came back at another place: {known}'
         if known[0] is None:
             known[0] = len(self.values)

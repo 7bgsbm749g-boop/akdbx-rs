@@ -419,7 +419,8 @@ impl Session {
         // The secrets leave the object first: it does not erase what it drops.
         let password = optional(&mut object, "password").map(|text| text.map(Zeroizing::new));
         let material = optional(&mut object, "material").map(|text| text.map(Zeroizing::new));
-        let derived = optional(&mut object, "derived").map(|text| text.map(Zeroizing::new));
+        // The vault opens without this one, so another type is as good as none.
+        let derived = optional(&mut object, "derived").flatten().map(Zeroizing::new);
         if object.get("v").and_then(Value::as_i64) != Some(VERSION) {
             return None;
         }
@@ -443,7 +444,7 @@ impl Session {
             keyfile_digest: optional(&mut object, "keyfile_digest")?,
             password: password?,
             material: material?,
-            derived: derived?,
+            derived,
         })
     }
 
@@ -526,7 +527,7 @@ fn restore(
         let text = text.as_ref().filter(|text| !text.is_empty());
         text.map(|text| STANDARD.decode(text.as_bytes()).map(Zeroizing::new).map_err(|_| INVALID)).transpose()
     };
-    let (material, derived) = (bytes(&session.material)?, bytes(&session.derived)?);
+    let (material, derived) = (bytes(&session.material)?, bytes(&session.derived).unwrap_or_default());
     let keys = (material.is_some() || derived.is_some()).then(|| UnlockKeys {
         material,
         derived,

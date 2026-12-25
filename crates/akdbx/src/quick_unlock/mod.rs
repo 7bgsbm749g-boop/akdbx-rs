@@ -43,9 +43,11 @@ use base64::alphabet::URL_SAFE;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use hkdf::Hkdf;
 use indexmap::IndexMap;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, MutexGuard};
 use sha2::{Digest, Sha256};
+use std::any::Any;
 use std::sync::Arc;
+use std::time::Duration;
 use std::{fmt, io};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -63,6 +65,8 @@ pub const MAX_CREDENTIAL_ID: usize = 1023;
 const CHALLENGE_BYTES: usize = 32;
 const NONCE_BYTES: usize = 12;
 const MAX_PENDING: usize = 64;
+/// How long a change waits for another broker that changes the same file. A change takes a few milliseconds.
+const HOLD_WAIT: Duration = Duration::from_secs(1);
 /// How long a page's setup token or challenge lives, in seconds.
 pub const PAGE_LIFETIME: f64 = 600.0;
 /// COSE algorithms the page asks for: ES256, EdDSA, RS256.
@@ -170,6 +174,9 @@ pub fn unb64u(text: &str, limit: usize) -> Option<Vec<u8>> {
     None
 }
 
+/// A lock that ends with this value.
+pub type Held = Box<dyn Any>;
+
 /// Where the setups and the choice about their offer are kept.
 pub trait SetupStore: Send + Sync {
     /// Whether there is a private folder for setups.
@@ -177,6 +184,9 @@ pub trait SetupStore: Send + Sync {
     /// Every saved record, damaged ones too. The error is a file that cannot be read or trusted.
     fn load(&self) -> io::Result<Vec<Value>>;
     fn save(&self, records: &[Value]) -> io::Result<()>;
+    /// Keep the changes of other brokers that share the file away until the answer is dropped. The error is also a
+    /// broker that keeps this one away for longer than `wait`.
+    fn hold(&self, wait: Duration) -> io::Result<Held>;
     fn load_offer_hidden(&self) -> io::Result<bool>;
     fn save_offer_hidden(&self, hidden: bool) -> io::Result<()>;
 }
@@ -192,6 +202,10 @@ impl SetupStore for UnlockNotifications {
 
     fn save(&self, records: &[Value]) -> io::Result<()> {
         self.save_quick_unlock(records)
+    }
+
+    fn hold(&self, wait: Duration) -> io::Result<Held> {
+        Ok(Box::new(self.hold_quick_unlock(wait)?))
     }
 
     fn load_offer_hidden(&self) -> io::Result<bool> {
@@ -268,6 +282,8 @@ pub struct QuickUnlock {
     clock: Clock,
     setups: Mutex<IndexMap<String, Setup>>,
     challenges: Mutex<IndexMap<String, Challenge>>,
+    /// Held from the read to the write of a change.
+    changes: Mutex<()>,
 }
 
 /// A text field of a record that `valid` accepted.
@@ -306,8 +322,9 @@ fn sealed_text(keys: &SavedKeys) -> Zeroizing<String> {
     let (material, derived) = (encoded(&keys.material), encoded(&keys.derived));
     let password = keys.password.as_ref().map(|password| password.as_str());
     let length = |text: &Option<Zeroizing<String>>| text.as_ref().map_or(0, |text| text.len());
-    // A byte takes at most six in an escape, so the buffer never grows and leaves no copy.
-    let size = 64 + 6 * password.map_or(0, str::len) + length(&material) + length(&derived);
+    // A byte takes at most six in an escape, so the buffer never grows. The names and marks take less than 64 bytes, and
+    // the writer of an escape asks for up to 64 more than it uses.
+    let size = 128 + 6 * password.map_or(0, str::len) + length(&material) + length(&derived);
     let mut output = Zeroizing::new(String::with_capacity(size));
     let mut field = |name: &str, value: Option<&str>| {
         output.push_str(name);
@@ -337,7 +354,8 @@ fn saved_keys(plain: &[u8]) -> Option<SavedKeys> {
         Some(text) => Some(Some(Zeroizing::new(unb64u(&text, 1 << 21)?))),
         None => Some(None),
     };
-    let (material, derived) = (bytes("material")?, bytes("derived")?);
+    // The vault opens without the result of the key derivation, so a damaged one is as good as none.
+    let (material, derived) = (bytes("material")?, bytes("derived").unwrap_or_default());
     Some(SavedKeys { password, material, derived })
 }
 
@@ -371,7 +389,8 @@ fn unreadable(_: io::Error) -> io::Error {
 impl QuickUnlock {
     /// `vault` is the `vault_id` of the open vault file, and `clock` the wall clock.
     pub fn new(store: Arc<dyn SetupStore>, vault: String, clock: Clock) -> Self {
-        QuickUnlock { store, vault, clock, setups: Mutex::default(), challenges: Mutex::default() }
+        let (setups, challenges) = (Mutex::default(), Mutex::default());
+        QuickUnlock { store, vault, clock, setups, challenges, changes: Mutex::default() }
     }
 
     pub fn vault(&self) -> &str {
@@ -399,6 +418,12 @@ impl QuickUnlock {
         let mut records = self.store.load().unwrap_or_default();
         records.retain(valid);
         records
+    }
+
+    /// Keep all other changes away while this one reads and writes the file. A change that the user asked for goes on
+    /// without the lock of the file when the system does not give it.
+    fn hold(&self) -> (MutexGuard<'_, ()>, io::Result<Held>) {
+        (self.changes.lock(), self.store.hold(HOLD_WAIT))
     }
 
     /// Every saved record, before a change. A write would drop a damaged setup, so it is an error here.
@@ -515,6 +540,7 @@ impl QuickUnlock {
             return Err(EnrollError::Invalid);
         }
         let name = b64u(credential);
+        let _held = self.hold();
         let mut records = self.all_for_change().map_err(EnrollError::Io)?;
         records.retain(|record| !(self.is_mine(record, rp_id) && text(record, "credential") == name));
         if records.iter().filter(|record| self.is_mine(record, rp_id)).count() >= MAX_RECORDS {
@@ -560,7 +586,8 @@ impl QuickUnlock {
     }
 
     /// Save the keys of the vault that this setup just opened, for the same credential and secret. The result of the key
-    /// derivation is another one after a program saved the file with a new seed, and an old setup has none.
+    /// derivation is another one after a program saved the file with a new seed, and an old setup has none. Nobody asked
+    /// for this change, so it does not wait for another one: the next unlock can do it.
     pub fn renew(
         &self,
         rp_id: &str,
@@ -569,6 +596,9 @@ impl QuickUnlock {
         keys: &SavedKeys,
     ) -> Result<(), EnrollError> {
         let name = b64u(credential);
+        let _change =
+            self.changes.try_lock().ok_or_else(|| EnrollError::Io(io::ErrorKind::WouldBlock.into()))?;
+        let _held = self.store.hold(Duration::ZERO).map_err(EnrollError::Io)?;
         let mut records = self.all_for_change().map_err(EnrollError::Io)?;
         let mut mine = records.iter_mut().filter(|record| self.is_mine(record, rp_id));
         let record = mine.find(|record| text(record, "credential") == name).ok_or(EnrollError::Invalid)?;
@@ -646,6 +676,7 @@ impl QuickUnlock {
 
     /// Remove this address's setups for this vault, or one credential's. The answer is how many were removed.
     pub fn forget(&self, rp_id: &str, credential: Option<&[u8]>) -> io::Result<usize> {
+        let _held = self.hold();
         let mut records = self.all_for_change()?;
         let before = records.len();
         let name = credential.map(b64u);
@@ -662,6 +693,7 @@ impl QuickUnlock {
     /// Remove every setup of this broker, for all vaults and addresses and damaged ones too. The answer is how
     /// many were removed.
     pub fn forget_all(&self) -> io::Result<usize> {
+        let _held = self.hold();
         let records = self.store.load().map_err(unreadable)?;
         if !records.is_empty() {
             self.store.save(&[])?;

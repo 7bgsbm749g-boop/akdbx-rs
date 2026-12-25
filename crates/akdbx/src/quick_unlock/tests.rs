@@ -56,6 +56,8 @@ impl Key {
 struct MemoryStore {
     records: Mutex<Vec<Value>>,
     broken: Mutex<bool>,
+    /// Another broker changes the file.
+    busy: Mutex<bool>,
 }
 
 impl SetupStore for MemoryStore {
@@ -71,6 +73,10 @@ impl SetupStore for MemoryStore {
     fn save(&self, records: &[Value]) -> io::Result<()> {
         *self.records.lock() = records.to_vec();
         Ok(())
+    }
+
+    fn hold(&self, _wait: Duration) -> io::Result<Held> {
+        if *self.busy.lock() { Err(io::ErrorKind::WouldBlock.into()) } else { Ok(Box::new(())) }
     }
 
     fn load_offer_hidden(&self) -> io::Result<bool> {
@@ -367,4 +373,51 @@ fn a_setup_keeps_the_derived_key_and_gets_a_new_one() {
     quick.forget(RP, Some(CREDENTIAL)).unwrap();
     assert!(matches!(quick.renew(RP, CREDENTIAL, &SECRET, &new), Err(EnrollError::Invalid)));
     assert_eq!(quick.count(RP), 1);
+}
+
+#[test]
+fn a_new_derived_key_does_not_meet_another_change() {
+    let store = Arc::<MemoryStore>::default();
+    let quick = quick(&store, "vault-a");
+    enroll(&quick, RP, CREDENTIAL, MASTER).unwrap();
+    let new = SavedKeys { derived: Some(vec![9; 64].into()), ..keys(Some(MASTER), None) };
+    let before = store.records.lock().clone();
+    let change = quick.hold();
+    assert!(matches!(quick.renew(RP, CREDENTIAL, &SECRET, &new), Err(EnrollError::Io(_))));
+    drop(change);
+    *store.busy.lock() = true;
+    assert!(matches!(quick.renew(RP, CREDENTIAL, &SECRET, &new), Err(EnrollError::Io(_))));
+    assert_eq!(*store.records.lock(), before);
+    // What the user asks for goes on.
+    enroll(&quick, RP, b"another", MASTER).unwrap();
+    assert_eq!(quick.forget(RP, Some(b"another")).unwrap(), 1);
+    *store.busy.lock() = false;
+    quick.renew(RP, CREDENTIAL, &SECRET, &new).unwrap();
+    assert!(quick.open(RP, CREDENTIAL, &SECRET).unwrap().derived == new.derived);
+}
+
+#[test]
+fn a_damaged_derived_key_leaves_the_other_keys() {
+    for derived in ["1", "\"*\"", "[]", "\"\"", "null"] {
+        let text = format!(r#"{{"password": "p", "material": "AAAA", "derived": {derived}}}"#);
+        let found = saved_keys(text.as_bytes()).unwrap();
+        assert!(found.password.unwrap().as_str() == "p" && found.material.unwrap().len() == 3);
+        assert!(found.derived.is_none(), "{derived}");
+    }
+    assert!(saved_keys(br#"{"password": "p", "material": "*"}"#).is_none());
+}
+
+#[test]
+fn the_buffer_of_the_sealed_text_never_grows() {
+    for password in
+        [None, Some(String::new()), Some("p".into()), Some("\u{1}".repeat(99)), Some("é😀".repeat(99))]
+    {
+        for size in [0, 1, 64, 5000] {
+            let data = (size > 0).then(|| Zeroizing::new(vec![9; size]));
+            let length = 2 * (size * 4).div_ceil(3) + 6 * password.as_ref().map_or(0, String::len);
+            let password = password.clone().map(Zeroizing::new);
+            let sealed = sealed_text(&SavedKeys { password, material: data.clone(), derived: data });
+            assert_eq!(sealed.capacity(), 128 + length, "{size}");
+        }
+    }
 }

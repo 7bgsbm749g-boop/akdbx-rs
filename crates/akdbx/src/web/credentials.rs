@@ -285,7 +285,8 @@ impl QuickAnswer {
     }
 
     /// Open the vault file. A setup that no longer opens it is removed, and one that opened it only after a key
-    /// derivation gets the new result.
+    /// derivation gets the new result. The setup of a vault that had no key file gets nothing when the broker adds its
+    /// own key file: a setup never holds more than the user saved in it, and the key file can change again.
     pub(crate) fn open(
         &self,
         link: &UnlockLink,
@@ -302,8 +303,11 @@ impl QuickAnswer {
             }
             result => {
                 let opened = result?;
-                let saved = keys.as_ref().and_then(|keys| keys.derived.as_ref());
-                if opened.vault.derived_key().as_ref() != saved {
+                let (material, derived) = keys
+                    .as_ref()
+                    .map_or((None, None), |keys| (keys.material.as_ref(), keys.derived.as_ref()));
+                let has_all_keys = material.map(|key| key.as_slice()) == opened.vault.keyfile();
+                if has_all_keys && opened.vault.derived_key().as_ref() != derived {
                     let rp_id = link.rp_id().unwrap_or_default();
                     // The vault is open. Without this the next unlock only takes longer.
                     let _ =

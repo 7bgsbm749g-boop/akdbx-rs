@@ -12,7 +12,7 @@ and temporary.
 
 Parts: commands (each command with a broker that answers at once), local (commands without a broker), broker (requests
 to a real broker, `--entries N`), unlock (vaults with several key derivations, with the master password and with a
-simulated security key), browser and extension (fills in a real
+simulated security key; no other program saves the vault between two touches), browser and extension (fills in a real
 Chromium browser), resources (start, memory, idle load).
 """
 import argparse

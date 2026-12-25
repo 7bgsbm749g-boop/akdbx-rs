@@ -760,7 +760,9 @@ change, so other KeePass apps still open it with its own keys.
    on the same host name such as another `localhost` port, opens nothing.
    When another program saved the vault with a new seed, or an older version of
    akdbx made the setup, the broker does the key derivation once and saves the
-   new result in the setup.
+   new result in the setup. It does the derivation at each touch when the setup
+   is from before the broker got its own key file (`--keyfile`): such a setup
+   never gets the key file or a result that depends on it. Set the key up again.
 
 **Pair and approve with the same key (0.101.0).** On the same broker address,
 check the pairing code and any permissions, tick the confirmation box, then
@@ -874,7 +876,8 @@ broker on the default pipe keeps them in
 `%LOCALAPPDATA%\akdbx\quick-unlock-default.json` (0.69.0), because the default
 pipe's name changes with the logon session; it still reads the setups of the
 old files of every logon session, and its next save moves them into the one
-file. When they are too large for one file (a setup holds the vault's key
+file. A change holds the lock file `NAME.lock` beside it, because the brokers
+of two sessions can change the setups at the same time. When they are too large for one file (a setup holds the vault's key
 file), each old file keeps its own setups. A broker with no private state folder offers no setup.
 
 ## Failed attempts block the link

@@ -300,11 +300,19 @@ fn a_damaged_session_is_refused() {
         ("password", json!(1)),
         ("approved", json!(["x"])),
         ("material", json!("not base64")),
-        ("derived", json!("not base64")),
     ] {
         assert_eq!(Next::with(name, value).refusal(), INVALID, "{name}");
     }
     assert!(Session::parse(b"[]").is_none() && Session::parse(b"\xff").is_none());
+}
+
+#[test]
+fn a_damaged_derived_key_only_costs_a_derivation() {
+    for value in [json!("not base64"), json!(1), json!("AAAA"), Value::Null] {
+        let next = Next::with("derived", value);
+        next.restore(|| (), &unlocked).unwrap();
+        assert!(!next.broker.locked());
+    }
 }
 
 #[test]

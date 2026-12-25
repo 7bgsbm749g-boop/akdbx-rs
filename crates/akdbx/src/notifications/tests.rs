@@ -582,6 +582,25 @@ fn a_text_wakes_its_source_and_any_source_without_its_code() {
 }
 
 #[test]
+fn one_broker_at_a_time_changes_the_setups() {
+    let (_folder, root) = private_folder();
+    let broker = || {
+        UnlockNotifications::new(recording(Some(root.join("state.json"))).0, StatePaths::default()).unwrap()
+    };
+    let (first, second) = (broker(), broker());
+    let short = Duration::from_millis(20);
+    let held = first.hold_quick_unlock(short).unwrap();
+    let refused = second.hold_quick_unlock(short).err().unwrap();
+    assert_eq!(refused.kind(), std::io::ErrorKind::WouldBlock);
+    std::thread::scope(|scope| {
+        scope.spawn(|| second.hold_quick_unlock(Duration::from_secs(20)).unwrap());
+        std::thread::sleep(short);
+        drop(held);
+    });
+    first.hold_quick_unlock(Duration::ZERO).unwrap();
+}
+
+#[test]
 fn the_state_files_lie_beside_the_block() {
     let (_folder, root) = private_folder();
     let names = |state: Option<PathBuf>, blocked: Option<PathBuf>| {

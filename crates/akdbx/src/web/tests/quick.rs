@@ -114,6 +114,34 @@ fn a_setup_follows_the_seed_of_the_vault_file() {
 }
 
 #[test]
+fn a_setup_never_gets_the_key_file_of_the_broker() {
+    let [first, second] = [1, 2].map(|byte| [byte; 32]);
+    let lab =
+        Lab::with(Setup { is_open: false, keyfile: Some(&first), own_keyfile: true, ..Setup::default() });
+    let key = first_key();
+    // The setup is from before the vault had a key file.
+    let quick = &lab.broker.link().unwrap().quick;
+    let public = key.key.verifying_key().to_public_key_der().unwrap();
+    let setup = NewSetup {
+        credential: key.id,
+        prf: &key.prf,
+        salt: &[7; 32],
+        public_key: public.as_bytes(),
+        alg: -7,
+    };
+    let keys = SavedKeys { password: Some(MASTER.to_owned().into()), ..SavedKeys::default() };
+    assert!(quick.enroll(RP, &setup, &keys).is_ok());
+    for keyfile in [first, second] {
+        std::fs::write(lab.folder.join("own.key"), keyfile).unwrap();
+        vault_file(&lab.path, Some(MASTER), Some(&keyfile), |_| {});
+        touch(&lab, &lab.get(&lab.link()), &key, &key.prf, BASE).check(200, &["Vault unlocked"]);
+        lab.broker.lock();
+        let saved = quick.open(RP, key.id, &key.prf).unwrap();
+        assert!(saved.material.is_none() && saved.derived.is_none());
+    }
+}
+
+#[test]
 fn a_setup_for_an_old_password_is_removed_and_uses_no_attempt() {
     let (lab, key) = (locked(), first_key());
     assert_eq!(set_up(&lab, &unlock(&lab), &key).status, 200);
