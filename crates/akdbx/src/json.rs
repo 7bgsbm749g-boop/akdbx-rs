@@ -5,6 +5,7 @@
 
 pub use serde_json::{Map, Value, json};
 use std::fmt::Write;
+use zeroize::Zeroize;
 
 pub type Object = Map<String, Value>;
 
@@ -26,6 +27,7 @@ pub fn compact(value: &Value) -> String {
 
 /// Add the wire form of a value to a text.
 pub fn compact_into(value: &Value, output: &mut String) {
+    reserve(output, SMALL);
     write(value, Form { item: ",", key: ":", ascii: true, sorted: false, indent: None }, 0, output);
 }
 
@@ -60,15 +62,30 @@ pub fn indented_sorted(value: &Value, indent: usize) -> String {
 }
 
 fn text(value: &Value, form: Form) -> String {
-    let mut output = String::new();
+    let mut output = String::with_capacity(4 * SMALL);
     write(value, form, 0, &mut output);
     output
 }
 
+/// Room for a word, a sign or an escape, and for the separator after it.
+const SMALL: usize = 32;
+
+/// Make room. A text that grows by itself would leave its old bytes, which can have a secret, in free memory.
+fn reserve(output: &mut String, more: usize) {
+    if output.capacity() - output.len() < more {
+        let mut larger = String::with_capacity(2 * (output.len() + more));
+        larger.push_str(output);
+        std::mem::replace(output, larger).zeroize();
+    }
+}
+
+/// The start of a line, with room for a small part on it.
 fn line(form: Form, depth: usize, output: &mut String) {
-    if let Some(indent) = form.indent {
+    let indent = form.indent.map_or(0, |indent| indent * depth);
+    reserve(output, indent + SMALL);
+    if form.indent.is_some() {
         output.push('\n');
-        output.extend(std::iter::repeat_n(' ', indent * depth));
+        output.extend(std::iter::repeat_n(' ', indent));
     }
 }
 
@@ -76,7 +93,11 @@ fn write(value: &Value, form: Form, depth: usize, output: &mut String) {
     match value {
         Value::Null => output.push_str("null"),
         Value::Bool(flag) => output.push_str(if *flag { "true" } else { "false" }),
-        Value::Number(number) => output.push_str(&self::number(number)),
+        Value::Number(number) => {
+            let number = self::number(number);
+            reserve(output, number.len() + SMALL);
+            output.push_str(&number);
+        }
         Value::String(value) => string(value, form.ascii, output),
         Value::Array(items) if items.is_empty() => output.push_str("[]"),
         Value::Object(items) if items.is_empty() => output.push_str("{}"),
@@ -130,6 +151,7 @@ fn number(number: &serde_json::Number) -> String {
 
 /// Add a JSON string to `output`.
 pub fn string(value: &str, ascii: bool, output: &mut String) {
+    reserve(output, value.len() + SMALL);
     output.push('"');
     let is_plain = |byte: &u8| match byte {
         b'"' | b'\\' | 0..0x20 => false,
@@ -141,6 +163,7 @@ pub fn string(value: &str, ascii: bool, output: &mut String) {
     loop {
         // The first byte that is not plain starts a character.
         let plain = rest.as_bytes().iter().take_while(|byte| is_plain(byte)).count();
+        reserve(output, plain + SMALL);
         output.push_str(&rest[..plain]);
         let mut special = rest[plain..].chars();
         let Some(c) = special.next() else { break };
@@ -177,17 +200,8 @@ impl SecretObject {
         SecretObject(zeroize::Zeroizing::new("{".to_owned()))
     }
 
-    /// A buffer that grows by itself would leave its old bytes in free memory.
-    fn reserve(&mut self, more: usize) {
-        if self.0.capacity() - self.0.len() < more {
-            let mut larger = zeroize::Zeroizing::new(String::with_capacity(2 * (self.0.len() + more)));
-            larger.push_str(&self.0);
-            self.0 = larger;
-        }
-    }
-
-    fn name(&mut self, key: &str, size: usize) {
-        self.reserve(6 * key.len() + 4 + size);
+    fn name(&mut self, key: &str) {
+        reserve(&mut self.0, SMALL);
         if self.0.len() > 1 {
             self.0.push(',');
         }
@@ -195,19 +209,22 @@ impl SecretObject {
         self.0.push(':');
     }
 
-    /// Add a text. A byte of it takes at most six in an escape.
+    fn ready_text(mut self, key: &str, text: &str) -> Self {
+        self.name(key);
+        reserve(&mut self.0, text.len());
+        self.0.push_str(text);
+        self
+    }
+
     pub fn text(mut self, key: &str, value: &str) -> Self {
-        self.name(key, 6 * value.len() + 2);
+        self.name(key);
         string(value, true, &mut self.0);
         self
     }
 
     /// Add a value that is no secret.
-    pub fn value(mut self, key: &str, value: &Value) -> Self {
-        let value = compact(value);
-        self.name(key, value.len());
-        self.0.push_str(&value);
-        self
+    pub fn value(self, key: &str, value: &Value) -> Self {
+        self.ready_text(key, &compact(value))
     }
 
     /// An object that is no secret itself, such as the answer that a page gets.
@@ -216,15 +233,12 @@ impl SecretObject {
         fields.fold(SecretObject::new(), |object, (key, value)| object.value(key, value))
     }
 
-    pub fn object(mut self, key: &str, value: SecretObject) -> Self {
-        let value = value.finish();
-        self.name(key, value.len());
-        self.0.push_str(&value);
-        self
+    pub fn object(self, key: &str, value: SecretObject) -> Self {
+        self.ready_text(key, &value.finish())
     }
 
     pub fn finish(mut self) -> zeroize::Zeroizing<String> {
-        self.reserve(1);
+        reserve(&mut self.0, 1);
         self.0.push('}');
         self.0
     }
