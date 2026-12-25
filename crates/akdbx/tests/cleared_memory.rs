@@ -1,7 +1,6 @@
 //! No block of memory still has a secret when it is given back.
 
 use akdbx::json::{self, SecretObject, json};
-use akdbx::local_https::TlsContext;
 use akdbx::protocol::{MAX_MESSAGE, frame};
 use parking_lot::{Mutex, RwLock};
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -72,6 +71,7 @@ fn a_secret_of_a_message_does_not_stay_in_memory() {
 #[test]
 #[cfg(unix)]
 fn the_key_of_the_page_does_not_stay_in_memory() {
+    use akdbx::local_https::TlsContext;
     use std::os::unix::fs::PermissionsExt;
     let mode = |mode| std::fs::Permissions::from_mode(mode);
     let folder = tempfile::Builder::new().permissions(mode(0o700)).tempdir().unwrap();

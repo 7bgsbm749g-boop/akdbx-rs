@@ -692,8 +692,7 @@ fn native_answer(answer: Result<Value, FieldError>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{Bench, private_folder, share_with_writers};
-    use std::path::Path;
+    use crate::testing::{Bench, share_with_writers};
 
     #[test]
     fn a_status_tells_whether_a_merge_and_a_save_can_start() {
@@ -734,7 +733,9 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn a_short_change_of_a_folder_does_not_block_later_saves() {
+        use crate::testing::private_folder;
         use std::os::unix::fs::PermissionsExt;
+        use std::path::Path;
         use std::time::{Duration, Instant};
         let mode =
             |path: &Path, mode| std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
