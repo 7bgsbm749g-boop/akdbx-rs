@@ -199,10 +199,6 @@ fn fallback() -> Value {
 }
 
 impl PasskeyWindow {
-    pub fn capabilities(&self) -> Value {
-        capabilities()
-    }
-
     /// End every waiting call at a lock. Nothing is signed or saved.
     pub fn clear(&self) {
         let pending = std::mem::take(&mut *self.pending.lock());

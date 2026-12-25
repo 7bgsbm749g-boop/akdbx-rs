@@ -129,6 +129,13 @@ pub enum LockError {
     Folder(FolderError),
 }
 
+/// The state of a file and of its folder. The state of a file that does not exist counts too.
+///
+/// Only the system sets the time of the last change of a file. So while a file keeps its state, its content, its owner
+/// and its permissions are the same.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Mark([Option<[u64; 5]>; 2]);
+
 impl PrivateFolder {
     pub fn exists(&self) -> io::Result<bool> {
         match self.directory.symlink_metadata() {
@@ -164,15 +171,37 @@ mod unix {
     use std::fs::{DirBuilder, File};
     use std::io::{Read, Write};
     use std::os::fd::{AsFd, OwnedFd};
-    use std::os::unix::fs::DirBuilderExt;
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     const PRIVATE_FILE: &str = "must be a regular file that you own with mode 0600";
     /// What [`runtime::acquire_lifecycle_lock`] says when another process holds the lock.
     const LOCK_HELD: &str = "socket is already managed by another process";
 
+    /// Two changes in this time can get the same time stamp. A wide margin.
+    const RECENT: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 2000 });
+
+    /// The outer `None`: the state cannot be read, or another change could leave it as it is.
+    fn state(path: &Path) -> Option<Option<[u64; 5]>> {
+        let info = match path.symlink_metadata() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(None),
+            info => info.ok()?,
+        };
+        let changed = Duration::new(info.ctime().try_into().ok()?, info.ctime_nsec().try_into().ok()?);
+        let age = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.checked_sub(changed)?;
+        let facts = [info.dev(), info.ino(), info.size(), changed.as_secs(), changed.subsec_nanos().into()];
+        (age > RECENT).then_some(Some(facts))
+    }
+
     impl PrivateFolder {
         pub fn new(directory: &Path) -> Self {
             PrivateFolder { directory: runtime::absolute(directory).unwrap_or_else(|_| directory.to_owned()) }
+        }
+
+        /// `None` when a change could still leave the state as it is, and without a folder.
+        pub fn mark(&self, name: &str) -> Option<Mark> {
+            let folder = state(&self.directory)?;
+            folder.is_some().then_some(Mark([folder, state(&self.path(name))?]))
         }
 
         fn open(&self, create: bool) -> Result<OwnedFd, FolderError> {
@@ -291,6 +320,11 @@ mod windows {
             PrivateFolder {
                 directory: std::path::absolute(directory).unwrap_or_else(|_| directory.to_owned()),
             }
+        }
+
+        /// The time of the last change of a file can be set here, so there is no such state.
+        pub fn mark(&self, _name: &str) -> Option<Mark> {
+            None
         }
 
         /// Check the folder. With `create`, make it and the one above it when they are missing.

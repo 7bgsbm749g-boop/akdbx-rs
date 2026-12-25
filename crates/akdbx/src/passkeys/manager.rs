@@ -108,10 +108,6 @@ pub fn on_origin(vault: &Vault, entry: Entry, origin: &Origin) -> bool {
 }
 
 impl PasskeyManager {
-    pub fn capabilities(&self) -> Value {
-        capabilities()
-    }
-
     /// Use up a search handle, and check that its entry is still the one that the agent saw.
     fn selected(&self, broker: &Broker, request: &Object, write: bool) -> Outcome<(EntryRef, Uuid, Fields)> {
         let found = broker.resolve(request.get("handle"));

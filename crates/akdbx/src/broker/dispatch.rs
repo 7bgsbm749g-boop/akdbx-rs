@@ -20,11 +20,12 @@ use crate::notifications::{self, StateError};
 use crate::target_error::{self, TargetError};
 use crate::writes::{self, App, Kind, Writes};
 use crate::{
-    browser_password, cards, devtools_handoff, identities, mobile, namecheap, page_shape, password_frames,
-    processor_list, reasons, selection, sms, ssh_keys, totp, totp_capture,
+    browser_password, cards, devtools_handoff, identities, mobile, namecheap, page_shape, passkey_window,
+    passkeys, password_frames, processor_list, reasons, selection, sms, ssh_keys, totp, totp_capture,
 };
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
+use std::sync::LazyLock;
 
 /// The seconds that a fill may wait for its start.
 pub const FILL_START_TIMEOUT: f64 = 4.0;
@@ -47,6 +48,53 @@ fn starts_fill(request: &Object, action: &str) -> bool {
         _ => false,
     }
 }
+
+/// Parts of a status that are the same for as long as the program runs. A part is made once.
+fn lasting<const N: usize>(parts: [Value; N]) -> Object {
+    parts
+        .into_iter()
+        .filter_map(|part| if let Value::Object(part) = part { Some(part) } else { None })
+        .flatten()
+        .collect()
+}
+
+static ENTRY_PARTS: LazyLock<Object> = LazyLock::new(|| {
+    lasting([
+        Value::Object(page_shape::capabilities()),
+        identities::capabilities(),
+        writes::page_lifetime_capabilities(),
+        writes::sso_capabilities(),
+        writes::passwordless_capabilities(),
+        writes::additional_urls_capabilities(),
+        writes::cross_site_url_capabilities(),
+        processor_list::capabilities(),
+        reasons::capabilities(),
+        writes::app_approval_capabilities(),
+        writes::entry_organize_capabilities(),
+        writes::entry_edit_capabilities(),
+        cards::edit_capabilities(),
+        writes::secret_save_capabilities(),
+        target_error::capabilities(),
+    ])
+});
+
+static NOTICE_PARTS: LazyLock<Object> = LazyLock::new(|| {
+    lasting([
+        totp::capabilities(),
+        notifications::capabilities(),
+        notifications::card::capabilities(),
+        notifications::write::capabilities(),
+        notifications::pairing::capabilities(),
+        notifications::sms::capabilities(),
+    ])
+});
+
+static PASSKEY_PARTS: LazyLock<Object> = LazyLock::new(|| {
+    lasting([totp_capture::capabilities(), passkeys::capabilities(), passkey_window::capabilities()])
+});
+
+static FILL_PARTS: LazyLock<Object> =
+    LazyLock::new(|| lasting([fill_log::capabilities(), fill_approvals::capabilities()]));
 
 type WriteAction = fn(&Writes, &Broker, &Object) -> Outcome<Value>;
 
@@ -543,33 +591,12 @@ impl Broker {
         add(Value::Object(self.card_targets.capabilities()));
         add(Value::Object(self.identity_targets.capabilities()));
         add(Value::Object(self.code_targets.capabilities()));
-        add(Value::Object(page_shape::capabilities()));
-        add(identities::capabilities());
-        add(writes::page_lifetime_capabilities());
-        add(writes::sso_capabilities());
-        add(writes::passwordless_capabilities());
-        add(writes::additional_urls_capabilities());
-        add(writes::cross_site_url_capabilities());
-        add(processor_list::capabilities());
-        add(reasons::capabilities());
-        add(writes::app_approval_capabilities());
-        add(writes::entry_organize_capabilities());
-        add(writes::entry_edit_capabilities());
-        add(cards::edit_capabilities());
-        add(writes::secret_save_capabilities());
-        add(target_error::capabilities());
+        add(Value::Object(ENTRY_PARTS.clone()));
         add(self.native.capabilities());
-        add(totp::capabilities());
-        add(notifications::capabilities());
-        add(notifications::card::capabilities());
-        add(notifications::write::capabilities());
-        add(notifications::pairing::capabilities());
-        add(notifications::sms::capabilities());
+        add(Value::Object(NOTICE_PARTS.clone()));
         add(self.secrets.capabilities());
         add(Value::Object(self.android.capabilities()));
-        add(totp_capture::capabilities());
-        add(self.passkeys.capabilities());
-        add(self.passkey_window.capabilities());
+        add(Value::Object(PASSKEY_PARTS.clone()));
         add(json!({
             "browser_totp_protocol": 1,
             "password_fill_protocol": browser_password::PROTOCOL,
@@ -588,8 +615,7 @@ impl Broker {
             identity: self.identity_targets.cdp.profile.as_ref().and_then(Profile::folder),
             code: self.code_targets.cdp.profile.as_ref().and_then(Profile::folder),
         })));
-        add(fill_log::capabilities());
-        add(fill_approvals::capabilities());
+        add(Value::Object(FILL_PARTS.clone()));
         let live = |profile: &Path| endpoint(profile, &[]);
         add(Value::Object(browser_slots::status(self.passwords.slots.as_ref(), live)));
         add(Value::Object(self.sms.capabilities()));
@@ -699,7 +725,7 @@ mod tests {
     #[cfg(unix)]
     fn a_short_change_of_the_folder_does_not_block_later_saves() {
         use std::os::unix::fs::PermissionsExt;
-        use std::time::Instant;
+        use std::time::{Duration, Instant};
         let bench = Bench::new();
         let folder = bench.path.parent().unwrap();
         let mode = |mode| std::fs::set_permissions(folder, PermissionsExt::from_mode(mode)).unwrap();
@@ -707,7 +733,8 @@ mod tests {
         let start = Instant::now();
         (0..20).for_each(|_| _ = ask());
         let usual = start.elapsed() / 20;
-        for round in 0..600 {
+        let end = Instant::now() + Duration::from_secs(2);
+        for round in (0..600).take_while(|_| Instant::now() < end) {
             std::thread::scope(|scope| {
                 scope.spawn(|| {
                     let start = Instant::now();

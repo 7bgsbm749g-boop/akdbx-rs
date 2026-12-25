@@ -487,16 +487,19 @@ impl VaultStore {
     }
 
     fn is_writable(&self, merging: bool) -> Result<bool> {
-        self.is_writable_in(self.directory(true)?.as_fd(), merging)
+        Ok(self.look(self.directory(true)?.as_fd(), merging)?.is_some())
     }
 
-    fn is_writable_in(&self, folder: BorrowedFd<'_>, merging: bool) -> Result<bool> {
+    /// `None` when no save, or no merge, can start in this folder. Else whether the files are the ones that were
+    /// read, which a merge does not need.
+    fn look(&self, folder: BorrowedFd<'_>, merging: bool) -> Result<Option<bool>> {
         self.check_write_names(folder)?;
         if merging {
             self.check_merge_names(folder, true)?;
         }
-        if !self.is_unchanged(folder, merging)? || !Self::can_write(folder) {
-            return Ok(false);
+        let Some(unchanged) = self.is_unchanged(folder)? else { return Ok(None) };
+        if !(unchanged || merging) || !Self::can_write(folder) {
+            return Ok(None);
         }
         self.open_write_lock(folder, false)?;
         if let Some(external) = self.snapshot_directory(folder, None)?
@@ -504,24 +507,26 @@ impl VaultStore {
         {
             self.check_merge_names(external.as_fd(), false)?;
         }
-        Ok(true)
+        Ok(Some(unchanged))
     }
 
-    /// Whether the vault and the key file are safe files, and, but for a merge, the ones that were read.
-    fn is_unchanged(&self, folder: BorrowedFd<'_>, merging: bool) -> Result<bool> {
-        let Some(expected) = self.state().expected else { return Ok(false) };
+    /// Whether the vault and the key file are safe files and the ones that were read. `None` before the first read.
+    fn is_unchanged(&self, folder: BorrowedFd<'_>) -> Result<Option<bool>> {
+        let Some(expected) = self.state().expected else { return Ok(None) };
         let target = openat(folder, self.file_name(), READ_FLAGS, Mode::empty())?;
         let info = Self::file_info(target.as_fd(), true)?;
-        Ok(self.keyfile_unchanged()? && identity(&info) == expected.file || merging)
+        Ok(Some(self.keyfile_unchanged()? && identity(&info) == expected.file))
     }
 
     /// Whether a merge and a save could start, for the status of the broker. `saving` asks for the checks of
     /// [`VaultStore::check_write_inputs`] too.
     pub fn ready(&self, saving: bool) -> Ready {
         let folder = self.directory(true).ok();
-        let merge = |folder: &OwnedFd| self.is_writable_in(folder.as_fd(), true).unwrap_or(false);
-        let merge = folder.as_ref().is_some_and(merge) && !self.recovery_required();
-        Ready { merge, save: saving && self.check_inputs(folder).unwrap_or(false) }
+        let found = folder.as_ref().and_then(|folder| self.look(folder.as_fd(), true).ok().flatten());
+        let merge = found.is_some() && !self.recovery_required();
+        // What lets a merge start lets a save start too, when the files are the ones that were read.
+        let looked = found == Some(true);
+        Ready { merge, save: saving && self.check_inputs(folder, looked).unwrap_or(false) }
     }
 
     /// Check the key file and unfinished merges before a write is prepared.
@@ -529,17 +534,18 @@ impl VaultStore {
     /// A merge that another broker began leaves this vault's metadata unchanged. This looks for it under the
     /// shared lock, so a new password is never accepted by a site and then refused at the save.
     pub fn check_write_inputs(&self) -> Result<bool> {
-        self.check_inputs(self.directory(true).ok())
+        self.check_inputs(self.directory(true).ok(), false)
     }
 
-    fn check_inputs(&self, folder: Option<OwnedFd>) -> Result<bool> {
+    /// `looked`: a save was just found possible in this folder.
+    fn check_inputs(&self, folder: Option<OwnedFd>, looked: bool) -> Result<bool> {
         if !self.keyfile_unchanged()? {
             self.check_keyfile()?;
         }
         let Some(folder) = folder.filter(|_| !self.recovery_required()) else { return Ok(false) };
         let folder = folder.as_fd();
         // Nothing is made in an unsafe folder.
-        if !self.is_writable_in(folder, false).unwrap_or(false) {
+        if !looked && self.look(folder, false).ok().flatten().is_none() {
             return Ok(false);
         }
         let lock = self.open_write_lock(folder, true)?.expect("created");
@@ -560,7 +566,7 @@ impl VaultStore {
         let unchanged = || {
             self.check_folder_path(folder)?;
             Self::check_folder(folder, true)?;
-            Ok::<_, SaveError>(Self::can_write(folder) && self.is_unchanged(folder, false)?)
+            Ok::<_, SaveError>(Self::can_write(folder) && self.is_unchanged(folder)? == Some(true))
         };
         Ok(!self.recovery_required() && unchanged().unwrap_or(false))
     }
