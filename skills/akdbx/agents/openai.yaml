@@ -1,0 +1,6 @@
+interface:
+  display_name: "akdbx"
+  short_description: "Autofill, save logins, capture shown-once secrets and merge vaults"
+  default_prompt: "Use $akdbx for authorized logins, password updates or encrypted vault merges through private unlock and secret-withholding broker commands."
+policy:
+  allow_implicit_invocation: true

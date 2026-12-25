@@ -1,5 +1,11 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+# ![AKDBX [RUST EDITION] — AUTOMATE EVERYTHING](docs/akdbx.svg)
 
-# akdbx-rs
+A local KeePass (`.kdbx`) autofill broker for AI agents: the agent chooses the login and the field, and never sees
+the secret.
 
-Created in [T3 Code](https://t3.codes).
+```sh
+npm install -g akdbx
+akdbx setup
+```
+
+[AKDBX documentation](https://docs.akdbx.org/) · [Relay server](docs/relay/README.md) · [Build from source](docs/development.md)

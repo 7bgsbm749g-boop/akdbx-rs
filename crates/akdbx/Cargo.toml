@@ -1,0 +1,99 @@
+[package]
+name = "akdbx"
+description = "A secret-withholding KeePass autofill broker for local agents"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+akdbx-kdbx.workspace = true
+aes.workspace = true
+aes-gcm.workspace = true
+bcrypt-pbkdf.workspace = true
+cbc.workspace = true
+ctr.workspace = true
+des.workspace = true
+ed25519-dalek.workspace = true
+hkdf.workspace = true
+icu_casemap.workspace = true
+icu_normalizer.workspace = true
+icu_properties.workspace = true
+idna.workspace = true
+idna_adapter.workspace = true
+ml-dsa.workspace = true
+md-5.workspace = true
+p256.workspace = true
+p384.workspace = true
+p521.workspace = true
+pkcs8.workspace = true
+rcgen.workspace = true
+regex.workspace = true
+rsa.workspace = true
+rusqlite.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
+rustls-pki-types.workspace = true
+sha1.workspace = true
+tungstenite.workspace = true
+x509-parser.workspace = true
+base64.workspace = true
+chrono.workspace = true
+flate2.workspace = true
+getrandom.workspace = true
+hmac.workspace = true
+indexmap.workspace = true
+parking_lot.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+rustix.workspace = true
+signal-hook.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_NetManagement",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Security_Authentication_Identity",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Performance",
+    "Win32_System_Pipes",
+    "Win32_System_Power",
+    "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Services",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_TaskScheduler",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_System_Ole",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation.workspace = true
+core-foundation-sys.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

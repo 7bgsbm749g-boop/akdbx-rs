@@ -1,0 +1,98 @@
+site_name: AKDBX Docs
+site_url: https://docs.akdbx.org/
+site_description: Set up the AKDBX KeePass broker and use autofill, passkeys and encrypted vaults with your agents.
+site_dir: build/site
+repo_url: https://github.com/7bgsbm749g-boop/akdbx-rs
+repo_name: GitHub
+edit_uri: edit/main/docs/
+exclude_docs: |
+  portal-design/
+theme:
+  name: material
+  font: false
+  icon:
+    repo: fontawesome/brands/github
+  logo: assets/mark.svg
+  favicon: assets/mark.svg
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/weather-night
+        name: Use dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/weather-sunny
+        name: Use light mode
+  features:
+    - content.code.copy
+    - content.action.edit
+    - navigation.sections
+    - navigation.footer
+    - navigation.top
+    - search.highlight
+    - search.suggest
+    - toc.follow
+extra_css:
+  - assets/guide.css
+markdown_extensions:
+  - attr_list
+  - sane_lists
+  - pymdownx.superfences
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
+  - toc:
+      permalink: true
+validation:
+  links:
+    anchors: warn
+nav:
+  - Overview: index.md
+  - Get started:
+    - Quick start: quick-start.md
+    - How it works: how-it-works.md
+    - Platforms: platforms.md
+    - Security model: security.md
+    - Fill budget and approvals: fill-approvals.md
+    - Agent contract: agent-contract.md
+  - Vault access:
+    - Unlock your vault: unlock.md
+    - Private HTTPS pages: private-pages.md
+    - Notifications: notifications.md
+    - Merge vaults: merge.md
+  - Desktop and browser:
+    - Fill routes: fill-routes.md
+    - Browser extension: extension.md
+    - Chromium debugging: cdp.md
+    - Firefox: firefox.md
+    - macOS: macos.md
+    - Windows: windows.md
+  - Android:
+    - AKDBX for Android: android-provider.md
+    - Devices and emulators: android-devices.md
+  - Accounts and keys:
+    - Passwords: passwords.md
+    - Passwordless accounts: passwordless.md
+    - Authenticator codes: authenticator.md
+    - SMS codes: sms.md
+    - Passkeys and security keys: passkeys.md
+    - SSH and Git signing: ssh.md
+    - One-time secrets: secrets.md
+    - Secret destinations: secret-sinks.md
+  - Personal data:
+    - Identities and addresses: identities.md
+    - Payment cards: cards.md
+    - Card processors: card-processors.md
+  - Reference:
+    - Platform support: support-matrix.md
+    - Field rules: field-rules.md
+    - Site access: site-access-overview.md
+    - Site-access database: site-access.md
+    - Relay server: relay/README.md
+    - Relay protocol: relay/PROTOCOL.md
+    - Relay and the Public Suffix List: relay/PUBLIC-SUFFIX-LIST.md
+    - Development: development.md
+    - Releases: releasing.md
+    - Terms and license: terms.md

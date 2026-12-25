@@ -1,0 +1,5 @@
+# Trusted submitters of the built-in card processor list (docs/card-processors.md).
+# OpenSSH allowed_signers format: one line per trusted user's submission signing key,
+#   NAME namespaces="akdbx-card-processor" ssh-ed25519 AAAA...
+# A new trusted user is a reviewed pull request that adds a line here.
+owner namespaces="akdbx-card-processor" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAID/IDxwWmrNNpKv1s9kMfLwQn7PmbFOW3yeCnKccbrqf

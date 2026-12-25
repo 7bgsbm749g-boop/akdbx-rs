@@ -1,0 +1,47 @@
+"""Rebuild the akdbx Firefox add-on {version} from this archive: python rebuild.py OUT"""
+import hashlib
+import io
+import json
+import pathlib
+import sys
+import zipfile
+
+VERSION, SHA256 = {version!r}, {sha256!r}
+source = pathlib.Path(__file__).resolve().parent
+files = {{path.name: path.read_bytes() for path in (source / 'fill_extension').iterdir()}}
+for name in ('config.js', 'jsQR/jsQR.js', 'jsQR/jsQR.LICENSE'):
+    files[pathlib.PurePosixPath(name).name] = (source / name).read_bytes()
+
+for part in sorted((source / 'parts').iterdir()):
+    mark = b'__' + part.stem.encode() + b'__'
+    if files['content.js'].count(mark) != 1:
+        raise SystemExit('content.js does not have this mark once: ' + mark.decode())
+    files['content.js'] = files['content.js'].replace(mark, part.read_bytes())
+
+manifest = json.loads(files['manifest.json'])
+manifest['version'] = VERSION
+del manifest['minimum_chrome_version']
+manifest['browser_specific_settings'] = {{'gecko': {{
+    'id': 'akdbx@akdbx.org', 'strict_min_version': '153.0', 'data_collection_permissions': {{'required': ['none']}}}}}}
+manifest['background'] = {{'scripts': [
+    'api.js', 'config.js', 'trust.js', 'webauthn.js', 'webauthn-page.js', 'background.js']}}
+manifest['permissions'] = [name for name in manifest['permissions'] if name != 'contextMenus'] + ['menus']
+files['manifest.json'] = json.dumps(manifest, indent=2).encode()
+
+archive = io.BytesIO()
+with zipfile.ZipFile(archive, 'w', zipfile.ZIP_STORED) as output:
+    for name in sorted(files):
+        entry = zipfile.ZipInfo(name, (2020, 1, 1, 0, 0, 0))
+        entry.create_system, entry.external_attr = 3, 0o644 << 16
+        output.writestr(entry, files[name])
+data = archive.getvalue()
+
+out = pathlib.Path(sys.argv[1])
+out.mkdir(parents=True)
+for name, content in files.items():
+    (out / name).write_bytes(content)
+out.with_name(out.name + '.xpi').write_bytes(data)
+digest = hashlib.sha256(data).hexdigest()
+print(json.dumps({{'files': len(files), 'sha256': digest}}))
+if digest != SHA256:
+    raise SystemExit('the archive differs from the uploaded one: ' + SHA256)

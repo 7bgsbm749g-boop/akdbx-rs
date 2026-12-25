@@ -1,0 +1,319 @@
+name: Tests
+
+on:
+  # The Release workflow reuses this exact suite as a gate.
+  workflow_call:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels that pull request's older run, so
+# superseded runs stop holding GitHub's shared runner slots (20 jobs, 5 macOS).
+# Reruns and other events get a group of their own, so every rerun, branch push
+# and Release gate (workflow_call) runs to the end.
+concurrency:
+  group: tests-${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    # macOS runners are scarce: every macOS job waits for this answer and is skipped without a macOS change.
+    name: Look for macOS changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      macos: ${{ steps.macos.outputs.macos }}
+      wheels: ${{ steps.platforms.outputs.wheels }}
+      computers: ${{ steps.platforms.outputs.computers }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: macos
+        env:
+          BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
+        run: python3 tools/ci_macos.py
+      - id: platforms
+        name: Platforms with a wheel for the tests
+        env:
+          MACOS: ${{ steps.macos.outputs.macos }}
+        run: |
+          computers='[{"name": "linux", "os": "ubuntu-24.04", "platform": "manylinux_2_17_x86_64"},
+                      {"name": "windows", "os": "windows-latest", "platform": "win_amd64"},
+                      {"name": "macos", "os": "macos-15", "platform": "macosx_11_0_arm64"}]'
+          chosen=$(jq --compact-output --arg macos "$MACOS" 'map(select(.name != "macos" or $macos == "true"))' <<< "$computers")
+          echo "computers=$chosen" >> "$GITHUB_OUTPUT"
+          echo "wheels=$(jq --compact-output 'map(.platform)' <<< "$chosen")" >> "$GITHUB_OUTPUT"
+
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: The workflows are correct
+        run: |
+          python -m pip install actionlint-py==1.7.12.25
+          actionlint
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+      - run: cargo fmt --all --check
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: lint-${{ hashFiles('Cargo.lock') }}
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Tools of the release
+        run: python -m unittest discover -s tests -p 'test_*.py'
+
+  # The Rust and Node.js tests of one platform. The support matrix names these jobs.
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test tests/*.js
+      # The GTK test application runs with the system's Python, which finds PyGObject.
+      - name: Applications for the page and native field tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb openbox at-spi2-core dbus dbus-x11 python3-gi gir1.2-gtk-3.0
+          google-chrome --version
+          command -v Xvfb openssl ssh-keygen git
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: linux-${{ hashFiles('Cargo.lock') }}
+      - run: cargo test --locked --workspace --no-fail-fast
+        env:
+          # A missing application fails the native field tests here.
+          AKDBX_TEST_NATIVE_LINUX: '1'
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test tests/*.js
+        shell: bash
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+        shell: bash
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: windows-${{ hashFiles('Cargo.lock') }}
+      # Private files need a folder that other accounts cannot change.
+      - name: Private folder for the tests
+        shell: pwsh
+        run: |
+          $folder = Join-Path $env:LOCALAPPDATA 'akdbx-tests'
+          New-Item -ItemType Directory -Path $folder | Out-Null
+          "TEMP=$folder" >> $env:GITHUB_ENV
+          "TMP=$folder" >> $env:GITHUB_ENV
+      - run: cargo test --locked --workspace --no-fail-fast
+
+  macos:
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test tests/*.js
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: macos-${{ hashFiles('Cargo.lock') }}
+      - run: cargo test --locked --workspace --no-fail-fast
+        env:
+          # The AppKit tests need the runner's Accessibility grant, and fail without it.
+          AKDBX_TEST_APPKIT: '1'
+
+  programs:
+    needs: changes
+    uses: ./.github/workflows/programs.yml
+    with:
+      platforms: ${{ needs.changes.outputs.wheels }}
+      artifact: test-wheel
+      quick: true
+
+  # `akdbx isolate` makes a real account, a service and a trust file on this runner, which is thrown away after the job.
+  windows-isolated:
+    needs: programs
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+        shell: bash
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: windows-isolated-${{ hashFiles('Cargo.lock') }}
+      - uses: actions/cache/restore@v4
+        with:
+          path: wheel
+          # The newest attempt of this run that built the wheel.
+          key: test-wheel-win_amd64-${{ github.run_id }}-
+          restore-keys: test-wheel-win_amd64-${{ github.run_id }}-
+      - name: A broker in its own account
+        shell: pwsh
+        env:
+          AKDBX_TEST_WINDOWS_ISOLATED: '1'
+        run: |
+          $env:AKDBX_TEST_WHEEL = (Get-ChildItem wheel/*.whl).FullName
+          cargo test --locked -p akdbx --lib isolate::windows::tests::real -- --ignored --test-threads 1 --nocapture
+
+  # The programs of the wheel with a real browser.
+  browser:
+    name: ${{ matrix.name }}-browser
+    needs: [changes, programs]
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changes.outputs.computers) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/cache/restore@v4
+        with:
+          path: wheel
+          # The newest attempt of this run that built the wheel.
+          key: test-wheel-${{ matrix.platform }}-${{ github.run_id }}-
+          restore-keys: test-wheel-${{ matrix.platform }}-${{ github.run_id }}-
+      - name: The programs of the wheel
+        run: |
+          python -m venv installed
+          if [ -d installed/bin ]; then program=installed/bin/akdbx; else program=installed/Scripts/akdbx.exe; fi
+          "$(dirname "$program")/python" -m pip install --quiet --no-index wheel/*.whl
+          echo "AKDBX_PROGRAM=$program" >> "$GITHUB_ENV"
+      # Google Chrome loads no extension from its command line. The extension tests do not run on Windows.
+      - name: Pinned Chrome for Testing (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          curl --fail --location --max-time 300 --max-filesize 268435456 --output "$RUNNER_TEMP/chrome.zip" \
+            https://storage.googleapis.com/chrome-for-testing-public/153.0.8010.12/linux64/chrome-linux64.zip
+          echo "8aac35011c18f6e2d10696154af89a5728ac2ddd6dc6fad24ffdf243c3fcfd5a  $RUNNER_TEMP/chrome.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/chrome.zip" -d "$RUNNER_TEMP/cft"
+          echo "AKDBX_TEST_BROWSER=$RUNNER_TEMP/cft/chrome-linux64/chrome" >> "$GITHUB_ENV"
+          # The browser keeps its sandbox: Ubuntu allows user namespaces only to programs that it knows.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Pinned Chrome for Testing (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          curl --fail --location --max-time 300 --max-filesize 268435456 --output "$RUNNER_TEMP/chrome.zip" \
+            https://storage.googleapis.com/chrome-for-testing-public/153.0.8010.12/mac-arm64/chrome-mac-arm64.zip
+          echo "930e2a2c15addbaca1fe9b07bfa520667bced556d7988707186819cb4279ef3b  $RUNNER_TEMP/chrome.zip" | shasum -a 256 --check
+          ditto -x -k "$RUNNER_TEMP/chrome.zip" "$RUNNER_TEMP/cft"
+          echo "AKDBX_TEST_BROWSER=$RUNNER_TEMP/cft/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" >> "$GITHUB_ENV"
+      - run: python -m unittest discover -v -s tests/e2e
+
+  package:
+    name: ${{ matrix.name }}-package
+    needs: [changes, programs]
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changes.outputs.computers) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/cache/restore@v4
+        with:
+          path: wheel
+          # The newest attempt of this run that built the wheel.
+          key: test-wheel-${{ matrix.platform }}-${{ github.run_id }}-
+          restore-keys: test-wheel-${{ matrix.platform }}-${{ github.run_id }}-
+      - name: Build the npm package around the wheel, install both into clean folders and run them
+        shell: bash
+        run: |
+          python tools/build_npm_package.py wheel build/npm --partial
+          mkdir npm-dist
+          npm pack ./build/npm --pack-destination npm-dist
+          version=$(python -c 'import sys; sys.path.insert(0, "tools"); from build_wheel import workspace_version; print(workspace_version())')
+          tools/check_install.sh "$version" wheel/*.whl npm-dist/*.tgz
+
+  android:
+    name: Android provider and helper
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+      - run: |
+          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" > /dev/null
+      # The Android helper in the program must be the build of its Java source.
+      - name: Helper build is reproducible
+        run: |
+          AKDBX_HELPER_OUTPUT="$RUNNER_TEMP/helper.dex" ANDROID_SDK="$ANDROID_SDK_ROOT" android/helper/build.sh
+          cmp "$RUNNER_TEMP/helper.dex" crates/akdbx/assets/android_assets/akdbx-android-helper.dex
+      - name: Web view fixture
+        run: ANDROID_SDK="$ANDROID_SDK_ROOT" android/webview-fixture/build.sh "$RUNNER_TEMP/fixture.apk" "$RUNNER_TEMP/fixture.keystore"
+      - name: Compile the provider and lab, check caller policy and run lint
+        working-directory: android/provider
+        run: >-
+          gradle --no-daemon --init-script ../../.github/android-ci.gradle
+          testDebugUnitTest lintDebug assembleDebug assembleDebugAndroidTest assembleRelease

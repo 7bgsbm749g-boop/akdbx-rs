@@ -1,0 +1,18 @@
+<resources>
+    <color name="ink">#101210</color>
+    <color name="volt">#D1FF43</color>
+    <color name="paper">#FAFAF6</color>
+    <color name="accent">@color/ink</color>
+    <color name="on_accent">@color/volt</color>
+    <color name="text_primary">@color/ink</color>
+    <color name="text_secondary">#48524B</color>
+    <color name="button_surface">#E4E8E0</color>
+    <style name="Theme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:windowBackground">@color/paper</item>
+        <item name="android:forceDarkAllowed">false</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:fontFamily">sans</item>
+    </style>
+</resources>

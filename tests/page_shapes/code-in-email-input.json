@@ -1,0 +1,135 @@
+{
+ "note": "Synthetic: a verification-code box that is an email input, an element type that cannot take a code.",
+ "reasons": [
+  "field-kind"
+ ],
+ "request": {
+  "field": "one-time-code",
+  "kind": "code",
+  "selector": "#otp"
+ },
+ "shape": {
+  "ancestors": [
+   {
+    "attributes": {},
+    "rect": [
+     8,
+     8,
+     984,
+     31
+    ],
+    "shadow": null,
+    "style": {
+     "clip-path": "none",
+     "content-visibility": "visible",
+     "display": "block",
+     "filter": "none",
+     "height": "31px",
+     "mask-image": "none",
+     "opacity": "1",
+     "overflow": "visible",
+     "pointer-events": "auto",
+     "position": "static",
+     "transform": "none",
+     "visibility": "visible",
+     "width": "984px",
+     "z-index": "auto"
+    },
+    "tag": "form"
+   },
+   {
+    "attributes": {},
+    "rect": [
+     8,
+     8,
+     984,
+     31
+    ],
+    "shadow": null,
+    "style": {
+     "clip-path": "none",
+     "content-visibility": "visible",
+     "display": "block",
+     "filter": "none",
+     "height": "31px",
+     "mask-image": "none",
+     "opacity": "1",
+     "overflow": "visible",
+     "pointer-events": "auto",
+     "position": "static",
+     "transform": "none",
+     "visibility": "visible",
+     "width": "984px",
+     "z-index": "auto"
+    },
+    "tag": "body"
+   },
+   {
+    "attributes": {},
+    "rect": [
+     0,
+     0,
+     1000,
+     47
+    ],
+    "shadow": null,
+    "style": {
+     "clip-path": "none",
+     "content-visibility": "visible",
+     "display": "block",
+     "filter": "none",
+     "height": "47px",
+     "mask-image": "none",
+     "opacity": "1",
+     "overflow": "visible",
+     "pointer-events": "auto",
+     "position": "static",
+     "transform": "none",
+     "visibility": "visible",
+     "width": "1000px",
+     "z-index": "auto"
+    },
+    "tag": "html"
+   }
+  ],
+  "focused": true,
+  "form": [],
+  "hit": "target",
+  "matches": 1,
+  "target": {
+   "attributes": {
+    "id": "otp",
+    "type": "email"
+   },
+   "rect": [
+    13,
+    8,
+    238,
+    31
+   ],
+   "shadow": null,
+   "style": {
+    "clip-path": "none",
+    "content-visibility": "visible",
+    "display": "block",
+    "filter": "none",
+    "height": "25px",
+    "mask-image": "none",
+    "opacity": "1",
+    "overflow": "clip",
+    "pointer-events": "auto",
+    "position": "static",
+    "transform": "none",
+    "visibility": "visible",
+    "width": "230px",
+    "z-index": "auto"
+   },
+   "tag": "input"
+  },
+  "top": true,
+  "viewport": [
+   1000,
+   857
+  ]
+ }
+}

@@ -1,0 +1,1 @@
+function(digits) { return this.check() && this.acceptsTotp(digits); }

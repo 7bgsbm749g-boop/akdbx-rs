@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>akdbx</title><link rel="stylesheet" href="popup.css"></head>
+<body class="popup">
+<h1><img class="wordmark" src="wordmark.png" width="108" height="51" alt="AKDBX"></h1>
+<p id="status" role="status">Checking the akdbx broker…</p>
+<p id="trust" hidden></p>
+<div id="reset" hidden>
+  <button id="reset-start" type="button">Reset broker trust…</button>
+  <div id="reset-confirm" hidden>
+    <p>A reset forgets the broker key and keeps the broker address. The extension then accepts a new key only
+      from the broker's HTTPS page at that address. Reset only if you set up this broker again yourself.</p>
+    <button id="reset-yes" type="button">Reset and pair again</button>
+  </div>
+</div>
+<div id="confirm" hidden>
+  <p>First use with this broker. akdbx opens pairing and unlock pages only on a broker address that you
+    confirm. The akdbx native host on this computer names this address:</p>
+  <p id="confirm-origin" class="origin"></p>
+  <p>Confirm it only if it is your broker's address: “akdbx status” on the computer with the broker shows it
+    as extension_trust.origin, and “akdbx setup” prints it. If you do not know this address, do not confirm it
+    and do not enter your master password.</p>
+  <button id="confirm-yes" type="button">Trust this address</button>
+</div>
+<div id="forget" hidden>
+  <button id="forget-start" type="button">Forget this broker…</button>
+  <div id="forget-confirm" hidden>
+    <p>Forgetting deletes the saved broker address and key. akdbx then asks you to confirm the address that the
+      broker names now. Forget only if you moved or set up this broker again yourself.</p>
+    <button id="forget-yes" type="button">Forget and confirm again</button>
+  </div>
+</div>
+<div id="pairing" hidden>
+  <p>Pair this browser with akdbx. Check that the pairing page shows this code:</p>
+  <p id="origin" class="detail"></p>
+  <p id="code" class="code"></p>
+  <button id="pair" type="button">Open the pairing page</button>
+</div>
+<button id="unlock" type="button" hidden>Open the unlock page</button>
+<p id="unlock-origin" class="detail" hidden></p>
+<ul id="entries"></ul>
+<p id="version" class="footer"></p>
+<script src="api.js"></script>
+<script src="trust.js"></script>
+<script src="popup.js"></script>
+</body>
+</html>
