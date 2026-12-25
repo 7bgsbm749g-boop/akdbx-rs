@@ -296,7 +296,7 @@ mod server {
             let mut events =
                 [PollFd::new(&endpoint.listener, PollFlags::IN), PollFd::new(woken, PollFlags::IN)];
             // The timeout only guards against a wake that got lost.
-            let _ = poll(&mut events, Some(&Timespec { tv_sec: 5, tv_nsec: 0 }));
+            let _ = poll(&mut events, Some(&Timespec { tv_sec: 60, tv_nsec: 0 }));
             if !events[0].revents().is_empty() && !stopped.load(Ordering::SeqCst) {
                 accept(&endpoint, broker, stopped, &used);
             }

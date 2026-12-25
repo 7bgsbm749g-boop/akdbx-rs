@@ -360,6 +360,11 @@ impl Writes {
         }
     }
 
+    /// Something is here that [`Writes::prune`] ends later.
+    pub fn is_holding(&self) -> bool {
+        !self.store.lock().operations.is_empty()
+    }
+
     pub fn get(&self, broker: &Broker, handle: Option<&Value>) -> Option<Write> {
         self.prune(broker);
         self.store.lock().operations.get(handle?.as_str()?).cloned()

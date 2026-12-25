@@ -17,6 +17,7 @@ pub mod serve;
 mod session;
 pub mod settings;
 mod sms;
+mod sweep;
 mod workers;
 
 use crate::android_route::AndroidTargets;
@@ -175,6 +176,7 @@ pub struct Broker {
     pub lock_events: LockEvents,
     /// The session of an earlier broker is opened in the background: a locked status is not final.
     restoring: AtomicBool,
+    sweeper: sweep::Sweeper,
 }
 
 /// Open a vault file with the password, the configured key file and the keys of the page.

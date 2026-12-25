@@ -304,13 +304,13 @@ impl LoopbackHttpsServer {
     /// Serve connections on background threads.
     pub fn start(&mut self, handler: Arc<dyn ConnectionHandler>) -> io::Result<()> {
         let Some(listener) = self.listener.take() else { return Ok(()) };
-        let (shared, idle) = (self.shared.clone(), handler.clone());
+        let (shared, tended) = (self.shared.clone(), handler.clone());
         self.accepting = Some(
             thread::Builder::new()
                 .name("akdbx-web-unlock".to_owned())
                 .spawn(move || accept_connections(&listener, &shared, &handler))?,
         );
-        self.shared.gate.run_idle(idle)
+        self.shared.gate.tend(tended)
     }
 
     /// Serve a renewed certificate without a restart.
@@ -544,7 +544,7 @@ mod tests {
     #[derive(Default)]
     struct Echo {
         waiting: AtomicUsize,
-        idle: AtomicUsize,
+        tended: AtomicUsize,
     }
 
     impl ConnectionHandler for Echo {
@@ -557,8 +557,11 @@ mod tests {
             self.waiting.fetch_sub(1, Ordering::SeqCst);
         }
 
-        fn idle(&self) {
-            self.idle.fetch_add(1, Ordering::SeqCst);
+        fn tend(&self, stopped: &dyn Fn() -> bool) {
+            while !stopped() {
+                thread::park();
+            }
+            self.tended.fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -575,8 +578,6 @@ mod tests {
                 let _ = connection.read_exact(&mut [0]);
             }
         }
-
-        fn idle(&self) {}
     }
 
     #[test]
@@ -651,12 +652,13 @@ mod tests {
         let origin = LocalOrigin { origin: "https://localhost".into(), port };
         let context = || TlsContext::load(&files.certificate, &files.key).unwrap();
         assert!(LoopbackHttpsServer::bind(origin.clone(), context()).is_err());
-        wait_until("idle call", || echo.idle.load(Ordering::SeqCst) > 0);
         let closed = Arc::new(AtomicBool::new(false));
         let hook = closed.clone();
         server.on_shutdown(move || hook.store(true, Ordering::SeqCst));
+        assert_eq!(echo.tended.load(Ordering::SeqCst), 0);
         server.shutdown();
         assert!(closed.load(Ordering::SeqCst));
+        wait_until("end of the other work", || echo.tended.load(Ordering::SeqCst) == 1);
         // A process that another test starts can hold a copy of the listener until it runs.
         wait_until("closed port", || TcpStream::connect(("127.0.0.1", port)).is_err());
         let mut server = LoopbackHttpsServer::bind(origin, context()).unwrap();

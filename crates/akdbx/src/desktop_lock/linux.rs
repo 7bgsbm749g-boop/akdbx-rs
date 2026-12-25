@@ -1,6 +1,6 @@
 //! The lock events of logind and of the Hyprland compositor.
 
-use super::{Listener, Source, WatchState};
+use super::{EVENT_WAIT, Listener, Source, WatchState};
 use crate::unix_wait::{readable, wait_child};
 use regex::Regex;
 use std::io::{self, ErrorKind, Read, Write};
@@ -11,7 +11,6 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 const SLEEP: &str = "/org/freedesktop/login1: org.freedesktop.login1.Manager.PrepareForSleep ";
-const TICK: Duration = Duration::from_millis(500);
 const MAX_EVENT: usize = 65536;
 const QUERY_TIME: Duration = Duration::from_secs(3);
 
@@ -192,7 +191,7 @@ impl Tools {
         let mut awake = None;
         let mut pending = Vec::new();
         while !listener.stop.is_set() {
-            if !readable(&[&output], TICK)?[0] {
+            if !listener.stop.wait_readable(&[&output], EVENT_WAIT)?[0] {
                 continue;
             }
             let mut chunk = [0; 8192];
@@ -261,7 +260,7 @@ fn hyprland(path: &Path, listener: &Listener<'_>) -> io::Result<()> {
     let mut data = Vec::new();
     let mut bound = false;
     while !listener.stop.is_set() {
-        if !readable(&[&stream], TICK)?[0] {
+        if !listener.stop.wait_readable(&[&stream], EVENT_WAIT)?[0] {
             continue;
         }
         let mut part = [0; 8192];

@@ -218,6 +218,7 @@ impl Broker {
             ssh: SshKeys::default(),
             lock_events: LockEvents::default(),
             restoring: AtomicBool::new(false),
+            sweeper: Default::default(),
             merges: MergeManager::new(Arc::new(owner.clone())),
             secrets: SecretCaptures::new(settings.sinks),
             relay: OnceLock::new(),

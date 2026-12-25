@@ -7,8 +7,7 @@ use crate::windows::service::EVENTS;
 use std::io::{self, BufReader, Read, Write};
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{RecvTimeoutError, channel};
-use std::time::Duration;
+use std::sync::mpsc::channel;
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
 pub(super) fn sources() -> Vec<Source> {
@@ -41,25 +40,31 @@ fn listen(listener: &Listener<'_>) -> io::Result<()> {
     let (Some(mut answers), Some(events)) = (helper.0.stdin.take(), helper.0.stdout.take()) else {
         return Err(io::ErrorKind::BrokenPipe.into());
     };
+    // `None` is the end of the helper, and the stop.
     let (sender, receiver) = channel();
+    let stopped = sender.clone();
+    listener.stop.wake_with(move || {
+        let _ = stopped.send(None);
+    });
     // This thread ends with the helper, which closes the other end of the pipe.
     std::thread::Builder::new().name("akdbx-lock-helper".to_owned()).spawn(move || {
         for event in BufReader::new(events).bytes().map_while(Result::ok) {
-            if sender.send(event).is_err() {
+            if sender.send(Some(event)).is_err() {
                 return;
             }
         }
+        let _ = sender.send(None);
     })?;
     while !listener.stop.is_set() {
-        match receiver.recv_timeout(Duration::from_millis(500)) {
-            Ok(b'R') => (listener.ready)(WatchState::Listening),
-            Ok(b'L') => {
+        match receiver.recv() {
+            Ok(Some(b'R')) => (listener.ready)(WatchState::Listening),
+            Ok(Some(b'L')) => {
                 (listener.lock)();
                 // The helper holds a suspend until this arrives.
                 let _ = answers.write_all(b"A");
             }
-            Ok(_) | Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => return Ok(()),
         }
     }
     Ok(())

@@ -124,14 +124,14 @@ impl UnixPageServer {
     pub(super) fn start(&mut self, name: &str, handler: Arc<dyn ConnectionHandler>) -> io::Result<()> {
         let Some(listener) = self.listener.take() else { return Ok(()) };
         let (stop, stopped) = UnixStream::pair()?;
-        let (gate, idle, admit_root) = (self.gate.clone(), handler.clone(), self.admit_root);
+        let (gate, tended, admit_root) = (self.gate.clone(), handler.clone(), self.admit_root);
         self.accepting = Some(
             thread::Builder::new()
                 .name(name.to_owned())
                 .spawn(move || accept_connections(&listener, &stopped, &gate, &handler, admit_root))?,
         );
         self.stop = Some(stop);
-        self.gate.run_idle(idle)
+        self.gate.tend(tended)
     }
 
     /// Accept no more connections and remove the socket. The open ones finish on their own threads.

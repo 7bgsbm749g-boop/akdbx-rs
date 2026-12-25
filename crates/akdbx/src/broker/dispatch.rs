@@ -125,6 +125,12 @@ fn pinned(answer: Result<Value, PinError>) -> Value {
 
 impl Broker {
     pub fn dispatch(&self, request: &Object, ready: Ready) -> Value {
+        let answer = self.answer(request, ready);
+        self.wake_sweeper();
+        answer
+    }
+
+    fn answer(&self, request: &Object, ready: Ready) -> Value {
         let action = text(request, "action").unwrap_or("");
         if request.contains_key(devtools_handoff::FIELD)
             || request.contains_key(devtools_handoff::HANDLE_FIELD)

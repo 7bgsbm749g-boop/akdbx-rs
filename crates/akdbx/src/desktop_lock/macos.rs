@@ -1,13 +1,9 @@
 //! The screen locks, sleeps and wakes of the login session, from a helper process.
 
-use super::{Listener, WatchState};
+use super::{EVENT_WAIT, Listener, WatchState};
 use crate::macos_lock_helper::{EVENT, READY};
-use crate::unix_wait::readable;
 use std::io::{self, Read};
 use std::process::{Command, Stdio};
-use std::time::Duration;
-
-const TICK: Duration = Duration::from_millis(500);
 
 #[cfg(target_os = "macos")]
 pub fn source() -> super::Source {
@@ -26,7 +22,7 @@ fn listen(listener: &Listener<'_>, mut helper: Command) -> io::Result<()> {
         let mut output = output.ok_or(io::ErrorKind::BrokenPipe)?;
         let mut events = [0; 4096];
         while !listener.stop.is_set() {
-            if !readable(&[&output], TICK)?[0] {
+            if !listener.stop.wait_readable(&[&output], EVENT_WAIT)?[0] {
                 continue;
             }
             let size = output.read(&mut events)?;
@@ -53,7 +49,7 @@ mod tests {
     use super::super::Stop;
     use super::*;
     use std::cell::RefCell;
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     fn hear(script: &str, stop: &Stop) -> Vec<&'static str> {
         let heard = RefCell::new(Vec::new());
