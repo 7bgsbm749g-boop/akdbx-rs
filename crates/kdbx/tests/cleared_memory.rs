@@ -133,6 +133,11 @@ fn text_of_a_vault_does_not_stay_in_memory() {
         let result = watch("unpack", || gunzip(packed).unwrap());
         assert!(*result == *data);
         watch("unpack damaged data", || assert!(gunzip(&packed[..packed.len() - 9]).is_err()));
+        for place in (20..packed.len() - 8).step_by(packed.len() / 60) {
+            let mut damaged = packed.to_vec();
+            damaged[place] ^= 0x55;
+            watch("unpack data with damage inside", || drop(gunzip(&damaged)));
+        }
         let two = [&packed[..], packed].concat();
         let result = watch("unpack two members", || gunzip(&two).unwrap());
         assert!(result.len() == 2 * data.len());

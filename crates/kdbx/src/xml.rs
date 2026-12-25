@@ -717,7 +717,7 @@ impl Output {
         Ok(())
     }
 
-    /// Clear the bytes. The room behind them was never used.
+    /// Clear the bytes. The room behind them is clean.
     fn clear(&mut self) {
         self.0.as_mut_slice().zeroize();
     }
@@ -727,12 +727,14 @@ impl Output {
         self.0.spare_capacity_mut()
     }
 
-    /// Add the first bytes of the room.
+    /// Add the first bytes of the room, and clear `extra` bytes behind them.
     ///
-    /// SAFETY: they have a value.
-    pub unsafe fn advance(&mut self, count: usize) {
-        debug_assert!(count <= self.0.capacity() - self.0.len());
-        // SAFETY: the caller wrote them.
+    /// SAFETY: the first ones have a value.
+    pub unsafe fn advance(&mut self, count: usize, extra: usize) {
+        let room = self.0.spare_capacity_mut();
+        let end = room.len().min(count.saturating_add(extra));
+        room[count..end].zeroize();
+        // SAFETY: the caller wrote them, and they are inside the room.
         unsafe { self.0.set_len(self.0.len() + count) };
     }
 

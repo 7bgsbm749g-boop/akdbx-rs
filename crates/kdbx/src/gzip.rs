@@ -23,6 +23,8 @@ const MEMORY_LEVEL: c_int = 8;
 const LEVEL: c_int = 5;
 /// The least room for the next part of the output.
 const ROOM: usize = 64 << 10;
+/// zlib copies whole vectors, so it can write a part of one behind the end of its output.
+const BEHIND: usize = 256;
 
 /// Memory for zlib comes in units with the alignment of `malloc`. The first one holds the number of all of them.
 type Unit = u128;
@@ -64,7 +66,7 @@ unsafe extern "C" fn release(_: *mut c_void, block: *mut c_void) {
 
 /// A running compression or decompression of one text.
 struct Stream<'a> {
-    /// zlib keeps the address of this.
+    /// In a place of its own: other versions of zlib keep the address.
     raw: Box<z_stream>,
     /// What zlib did not get yet: it counts the bytes of one call in 32 bits.
     rest: &'a [u8],
@@ -110,7 +112,7 @@ impl<'a> Stream<'a> {
         // SAFETY: the stream was started. Its input lives as long as this value, and the output as long as this call.
         let result = unsafe { step(&mut *self.raw, flush) };
         // SAFETY: zlib wrote this much.
-        unsafe { output.advance(length - self.raw.avail_out as usize) };
+        unsafe { output.advance(length - self.raw.avail_out as usize, BEHIND) };
         result
     }
 }
@@ -121,11 +123,10 @@ pub fn gunzip(data: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
         unsafe { inflateInit2_(stream, WINDOW_BITS, zlibVersion(), size_of::<z_stream>() as c_int) }
     };
     let mut stream = Stream::new(data, start, inflateEnd).ok_or(Error::System)?;
-    // The last four bytes are the length. A false one does no harm: no data can have more text than this limit, and
-    // memory that is not used costs nothing.
+    // The last four bytes are the length. A false one must not reserve much more than the data needs.
     let length = data.last_chunk().map_or(0, |bytes| u32::from_le_bytes(*bytes) as usize);
     let mut output = Output::default();
-    output.try_reserve_exact(length.min(data.len().saturating_mul(1032)) + 1).map_err(|_| Error::System)?;
+    output.try_reserve_exact(length.min(data.len().saturating_mul(64)) + 1).map_err(|_| Error::System)?;
     loop {
         match stream.step(&mut output, inflate) {
             Z_STREAM_END if stream.is_empty() => return Ok(output.finish()),
