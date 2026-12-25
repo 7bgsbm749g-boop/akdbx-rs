@@ -115,10 +115,14 @@ impl Authority {
         Arc::new(config)
     }
 
-    pub fn client_config(&self) -> Arc<ClientConfig> {
+    pub fn roots(&self) -> RootCertStore {
         let mut roots = RootCertStore::empty();
         roots.add(self.certificate.der().clone()).unwrap();
-        Arc::new(client_config(roots))
+        roots
+    }
+
+    pub fn client_config(&self) -> Arc<ClientConfig> {
+        Arc::new(client_config(self.roots()))
     }
 }
 
