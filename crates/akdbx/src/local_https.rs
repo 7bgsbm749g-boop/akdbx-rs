@@ -7,11 +7,15 @@ use crate::relay::{is_bare_origin, is_dns_name};
 use crate::site_url::{UrlParts, is_ip};
 pub use crate::web::{Connection, ConnectionHandler, MAX_CONNECTIONS, REQUEST_IO_TIMEOUT};
 use crate::web::{Deadline, Gate, end_connection};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use parking_lot::Mutex;
 use rustls::crypto::CryptoProvider;
 use rustls::crypto::ring::sign::any_supported_type;
 use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::pki_types::{
+    CertificateDer, PrivateKeyDer, PrivatePkcs1KeyDer, PrivatePkcs8KeyDer, PrivateSec1KeyDer,
+};
 use rustls::server::{AcceptedAlert, Acceptor};
 use rustls::sign::{CertifiedKey, SingleCertAndKey};
 use rustls::{InconsistentKeys, NamedGroup, ServerConfig, ServerConnection, StreamOwned};
@@ -23,7 +27,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 use x509_parser::prelude::{FromDer, X509Certificate};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 const LOWEST_PORT: i64 = 1024;
 
@@ -158,6 +162,33 @@ fn checked_file(_path: &Path, _private: bool) -> io::Result<Zeroizing<Vec<u8>>> 
     ))
 }
 
+/// How the bytes of a private key are written.
+type KeyKind = fn(&[u8]) -> PrivateKeyDer<'_>;
+
+/// The first private key of a PEM file. No buffer grows here, because the old memory would keep a part of the key.
+fn first_private_key(pem: &[u8]) -> Option<(KeyKind, Zeroizing<Vec<u8>>)> {
+    let mut lines = pem.split(|byte| matches!(byte, b'\n' | b'\r')).map(<[u8]>::trim_ascii_end);
+    let kind: KeyKind = lines.find_map(|line| match line {
+        b"-----BEGIN PRIVATE KEY-----" => Some((|der| PrivatePkcs8KeyDer::from(der).into()) as KeyKind),
+        b"-----BEGIN RSA PRIVATE KEY-----" => Some(|der| PrivatePkcs1KeyDer::from(der).into()),
+        b"-----BEGIN EC PRIVATE KEY-----" => Some(|der| PrivateSec1KeyDer::from(der).into()),
+        _ => None,
+    })?;
+    let mut text = Zeroizing::new(Vec::with_capacity(pem.len()));
+    let end = lines.find(|line| {
+        let end = line.starts_with(b"-----END ");
+        if !end {
+            text.extend(line.iter().filter(|byte| !byte.is_ascii_whitespace()));
+        }
+        end
+    });
+    end?;
+    let mut key = Zeroizing::new(vec![0; text.len()]);
+    let length = STANDARD.decode_slice(&text, &mut key).ok()?;
+    key.truncate(length);
+    Some((kind, key))
+}
+
 /// A certificate and its key, ready to serve.
 pub struct TlsContext {
     /// For most clients. It has no P-384, because the TLS library prefers that slow curve to the one that a client
@@ -179,16 +210,14 @@ impl TlsContext {
         let chain: Vec<_> = CertificateDer::pem_slice_iter(&chain)
             .collect::<Result<_, _>>()
             .map_err(|_| bad("the TLS certificate cannot be read"))?;
-        let mut key = PrivateKeyDer::from_pem_slice(&key).map_err(|_| bad("the TLS key cannot be read"))?;
+        let (kind, key) = first_private_key(&key).ok_or_else(|| bad("the TLS key cannot be read"))?;
         let public_key = chain
             .first()
             .and_then(|leaf| X509Certificate::from_der(leaf).ok())
             .map(|(_, leaf)| leaf.public_key().raw.to_vec())
             .ok_or_else(|| bad("the TLS certificate cannot be read"))?;
-        // One signing key for both settings. The bytes that it was read from are cleared.
-        let signing = any_supported_type(&key).map_err(invalid);
-        key.zeroize();
-        let certified = CertifiedKey::new(chain, signing?);
+        // One signing key for both settings.
+        let certified = CertifiedKey::new(chain, any_supported_type(&kind(&key)).map_err(invalid)?);
         match certified.keys_match() {
             Ok(()) | Err(rustls::Error::InconsistentKeys(InconsistentKeys::Unknown)) => {}
             Err(error) => return Err(invalid(error)),
