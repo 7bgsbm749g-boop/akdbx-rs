@@ -97,13 +97,11 @@ impl Broker {
                 break;
             }
         }
-        let entries: Vec<Value> = matches
-            .into_iter()
-            .map(|(mut found, entry)| {
-                found["handle"] = json!(self.new_handle(EntryRef { open: open.clone(), entry }));
-                found
-            })
-            .collect();
+        let (mut entries, found): (Vec<Value>, Vec<Entry>) = matches.into_iter().unzip();
+        let handles = found.into_iter().map(|entry| EntryRef { open: open.clone(), entry }).collect();
+        for (entry, handle) in entries.iter_mut().zip(self.new_handles(handles)) {
+            entry["handle"] = handle.into();
+        }
         json!({"ok": true, "entries": entries})
     }
 }

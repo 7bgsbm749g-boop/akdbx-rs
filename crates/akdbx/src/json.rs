@@ -19,7 +19,14 @@ struct Form {
 
 /// `separators=(',', ':')`: the wire form.
 pub fn compact(value: &Value) -> String {
-    text(value, Form { item: ",", key: ":", ascii: true, sorted: false, indent: None })
+    let mut output = String::new();
+    compact_into(value, &mut output);
+    output
+}
+
+/// Add the wire form of a value to a text.
+pub fn compact_into(value: &Value, output: &mut String) {
+    write(value, Form { item: ",", key: ":", ascii: true, sorted: false, indent: None }, 0, output);
 }
 
 /// The wire form with sorted keys.
@@ -86,12 +93,8 @@ fn write(value: &Value, form: Form, depth: usize, output: &mut String) {
             output.push(']');
         }
         Value::Object(items) => {
-            let mut items: Vec<_> = items.iter().collect();
-            if form.sorted {
-                items.sort_by_key(|item| item.0);
-            }
             output.push('{');
-            for (index, (key, item)) in items.into_iter().enumerate() {
+            let mut write_item = |index: usize, key: &str, item: &Value| {
                 if index > 0 {
                     output.push_str(form.item);
                 }
@@ -99,6 +102,13 @@ fn write(value: &Value, form: Form, depth: usize, output: &mut String) {
                 string(key, form.ascii, output);
                 output.push_str(form.key);
                 write(item, form, depth + 1, output);
+            };
+            if form.sorted {
+                let mut items: Vec<_> = items.iter().collect();
+                items.sort_by_key(|item| item.0);
+                items.into_iter().enumerate().for_each(|(index, (key, item))| write_item(index, key, item));
+            } else {
+                items.iter().enumerate().for_each(|(index, (key, item))| write_item(index, key, item));
             }
             line(form, depth, output);
             output.push('}');
@@ -121,7 +131,20 @@ fn number(number: &serde_json::Number) -> String {
 /// Add a JSON string to `output`.
 pub fn string(value: &str, ascii: bool, output: &mut String) {
     output.push('"');
-    for c in value.chars() {
+    let is_plain = |byte: &u8| match byte {
+        b'"' | b'\\' | 0..0x20 => false,
+        0x20..0x7f => true,
+        // Bytes of other scripts, and one control character.
+        _ => !ascii,
+    };
+    let mut rest = value;
+    loop {
+        // The first byte that is not plain starts a character.
+        let plain = rest.as_bytes().iter().take_while(|byte| is_plain(byte)).count();
+        output.push_str(&rest[..plain]);
+        let mut special = rest[plain..].chars();
+        let Some(c) = special.next() else { break };
+        rest = special.as_str();
         match c {
             '"' => output.push_str("\\\""),
             '\\' => output.push_str("\\\\"),
@@ -130,12 +153,11 @@ pub fn string(value: &str, ascii: bool, output: &mut String) {
             '\t' => output.push_str("\\t"),
             '\u{8}' => output.push_str("\\b"),
             '\u{c}' => output.push_str("\\f"),
-            c if (c as u32) < 0x20 || ascii && !matches!(c, ' '..='~') => {
+            c => {
                 for unit in c.encode_utf16(&mut [0; 2]) {
                     write!(output, "\\u{unit:04x}").expect("writing to a string");
                 }
             }
-            c => output.push(c),
         }
     }
     output.push('"');
@@ -232,6 +254,33 @@ mod tests {
             .object("c", inner)
             .object("é", SecretObject::new());
         assert_eq!(*text.finish(), compact(&value));
+    }
+
+    #[test]
+    fn each_character_has_its_escape_at_every_place() {
+        let escape = |c: char, ascii: bool| match c {
+            '"' => "\\\"".to_owned(),
+            '\\' => "\\\\".to_owned(),
+            '\n' => "\\n".to_owned(),
+            '\r' => "\\r".to_owned(),
+            '\t' => "\\t".to_owned(),
+            '\u{8}' => "\\b".to_owned(),
+            '\u{c}' => "\\f".to_owned(),
+            '\u{0}'..='\u{1f}' => format!("\\u{:04x}", c as u32),
+            ' '..='~' => c.to_string(),
+            c if ascii => c.encode_utf16(&mut [0; 2]).iter().map(|unit| format!("\\u{unit:04x}")).collect(),
+            c => c.to_string(),
+        };
+        let others = ['\u{80}', 'é', '\u{7ff}', '\u{800}', '\u{2028}', '\u{ffff}', '\u{10000}', '\u{10ffff}'];
+        let characters: Vec<char> = ('\u{0}'..='\u{7f}').chain(others).collect();
+        for ascii in [true, false] {
+            for (first, second) in characters.iter().flat_map(|a| characters.iter().map(move |b| (*a, *b))) {
+                let mut text = String::new();
+                string(&format!("{first}{second}ab{second}"), ascii, &mut text);
+                let (first, second) = (escape(first, ascii), escape(second, ascii));
+                assert_eq!(text, format!("\"{first}{second}ab{second}\""));
+            }
+        }
     }
 
     #[test]

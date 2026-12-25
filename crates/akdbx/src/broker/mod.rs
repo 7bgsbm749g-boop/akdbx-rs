@@ -285,15 +285,22 @@ impl Broker {
 
     /// A random reference to an entry for the agent. It is good for one use within its time.
     pub fn new_handle(&self, entry: EntryRef) -> String {
-        let handle = random::hex(32);
+        self.new_handles(vec![entry]).remove(0)
+    }
+
+    /// One handle for each of a few entries, in their order.
+    pub fn new_handles(&self, entries: Vec<EntryRef>) -> Vec<String> {
+        let names: Vec<_> = entries.iter().map(|_| random::hex(32)).collect();
         let now = self.clock.now();
         let mut state = self.state.lock();
         state.handles.retain(|_, item| item.expires > now);
-        while state.handles.len() >= MAX_OUTSTANDING_HANDLES {
-            state.handles.shift_remove_index(0);
-        }
-        state.handles.insert(handle.clone(), Handle { entry, expires: now + self.handle_ttl });
-        handle
+        let excess = (state.handles.len() + names.len()).saturating_sub(MAX_OUTSTANDING_HANDLES);
+        let excess = excess.min(state.handles.len());
+        state.handles.drain(..excess);
+        let expires = now + self.handle_ttl;
+        let handles = entries.into_iter().map(|entry| Handle { entry, expires });
+        state.handles.extend(names.iter().cloned().zip(handles));
+        names
     }
 
     /// Take the entry of a handle. This uses up the handle, also when the operation then fails.

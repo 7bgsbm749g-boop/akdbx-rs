@@ -513,7 +513,7 @@ impl Broker {
     }
 
     fn ping(&self) -> Value {
-        let mut answer = Object::new();
+        let mut answer = Object::with_capacity(256);
         let mut add = |more: Value| {
             if let Value::Object(more) = more {
                 answer.extend(more);
