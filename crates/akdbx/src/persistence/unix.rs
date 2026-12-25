@@ -551,15 +551,11 @@ impl VaultStore {
         let lock = self.open_write_lock(folder, true)?.expect("created");
         // A running save or merge holds the lock: not ready now, but no failed recovery.
         let Ok(lock) = WriteLock::take(lock)? else { return Ok(false) };
-        if self.check_merge_recovery(folder).is_err() {
-            // The folder can have changed since it was opened. That is no reason to refuse every later save.
-            let folder = self.directory(true)?;
-            if !Self::can_write(folder.as_fd()) {
-                return Ok(false);
-            }
-            if self.check_merge_recovery(folder.as_fd()).is_err() {
-                self.require_recovery();
-            }
+        match self.merges_finished(folder) {
+            Ok(Some(true)) => {}
+            Ok(Some(false)) => self.require_recovery(),
+            // A folder changes now. That is no reason to refuse every later save, which looks here again.
+            Ok(None) | Err(_) => return Ok(false),
         }
         drop(lock);
         // A save of another program can have ended before the lock, and the folder can have changed.
@@ -573,15 +569,25 @@ impl VaultStore {
 
     /// An interrupted merge blocks saves, also after a restart of the broker.
     pub fn check_merge_recovery(&self, folder: BorrowedFd<'_>) -> Result<()> {
-        self.scan_merge_recovery(folder)?;
-        if let Some(external) = self.snapshot_directory(folder, None)? {
-            self.scan_merge_recovery(external.as_fd())?;
+        if self.merges_finished(folder)? != Some(true) {
+            self.require_recovery();
         }
         Ok(())
     }
 
-    fn scan_merge_recovery(&self, folder: BorrowedFd<'_>) -> Result<()> {
+    /// Whether every merge came to its end, in the vault's folder and in the external one. `None` when the folder of
+    /// a merge cannot be read.
+    fn merges_finished(&self, folder: BorrowedFd<'_>) -> Result<Option<bool>> {
+        let here = self.scan_merges(folder)?;
+        let external = self.snapshot_directory(folder, None)?;
+        let there = external.map_or(Ok(Some(true)), |external| self.scan_merges(external.as_fd()))?;
+        Ok(if here == Some(false) || there == Some(false) { Some(false) } else { here.and(there) })
+    }
+
+    fn scan_merges(&self, folder: BorrowedFd<'_>) -> Result<Option<bool>> {
         let prefix = self.beside(".akdbx-merge-").into_vec();
+        let is_final = |state: &str| FINAL_STATES.contains(&state);
+        let mut all = Some(true);
         for item in Dir::read_from(folder)? {
             let item = item?;
             let name = item.file_name().to_bytes();
@@ -589,17 +595,24 @@ impl VaultStore {
             else {
                 continue;
             };
-            let finished = || -> Option<bool> {
-                let bundle = openat(folder, item.file_name(), FOLDER_FLAGS, Mode::empty()).ok()?;
-                let receipt =
-                    read_merge_receipt(bundle.as_fd(), std::str::from_utf8(operation).ok()?).ok()?;
-                Some(FINAL_STATES.contains(&receipt.get("state")?.as_str()?))
+            let receipt = || -> Result<Object> {
+                let bundle = openat(folder, item.file_name(), FOLDER_FLAGS, Mode::empty())?;
+                read_merge_receipt(bundle.as_fd(), &String::from_utf8_lossy(operation))
             };
-            if finished() != Some(true) {
-                self.require_recovery();
+            let missing = [Errno::NOENT, Errno::NOTDIR, Errno::LOOP];
+            let finished = match receipt() {
+                Ok(receipt) => receipt.get("state").and_then(json::Value::as_str).map(is_final) == Some(true),
+                Err(SaveError::Io(error)) if !missing.map(Some).contains(&Errno::from_io_error(&error)) => {
+                    all = None;
+                    continue;
+                }
+                Err(_) => false,
+            };
+            if !finished {
+                return Ok(Some(false));
             }
         }
-        Ok(())
+        Ok(all)
     }
 
     /// The external folder for snapshots, bound for good by a small file beside the vault. So a later call

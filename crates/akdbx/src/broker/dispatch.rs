@@ -692,7 +692,8 @@ fn native_answer(answer: Result<Value, FieldError>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{Bench, share_with_writers};
+    use crate::testing::{Bench, private_folder, share_with_writers};
+    use std::path::Path;
 
     #[test]
     fn a_status_tells_whether_a_merge_and_a_save_can_start() {
@@ -732,27 +733,47 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
-    fn a_short_change_of_the_folder_does_not_block_later_saves() {
+    fn a_short_change_of_a_folder_does_not_block_later_saves() {
         use std::os::unix::fs::PermissionsExt;
         use std::time::{Duration, Instant};
+        let mode =
+            |path: &Path, mode| std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
         let bench = Bench::new();
         let folder = bench.path.parent().unwrap();
-        let mode = |mode| std::fs::set_permissions(folder, PermissionsExt::from_mode(mode)).unwrap();
+        let (_external, external) = private_folder();
+        let write = |path: &Path, value: Value| {
+            std::fs::write(path, value.to_string()).unwrap();
+            mode(path, 0o600);
+        };
+        let place = json!({"policy": "snapshot-admission-v1", "snapshot_directory": external});
+        write(&folder.join(".vault.kdbx.akdbx-admission.json"), place);
+        // The receipts of merges that came to their end.
+        for (folder, digit) in [(folder, "a"), (folder, "b"), (&external, "c"), (&external, "d")] {
+            let operation = digit.repeat(32);
+            let bundle = folder.join(format!(".vault.kdbx.akdbx-merge-{operation}"));
+            std::fs::create_dir(&bundle).unwrap();
+            mode(&bundle, 0o700);
+            write(&bundle.join("receipt.json"), json!({"operation_id": operation, "state": "saved"}));
+        }
         let ask = || bench.ask(json!({"action": "ping"}));
+        assert_eq!(ask()["writes_available"], json!(true));
         let start = Instant::now();
         (0..20).for_each(|_| _ = ask());
         let usual = start.elapsed() / 20;
-        let end = Instant::now() + Duration::from_secs(2);
-        for round in (0..600).take_while(|_| Instant::now() < end) {
+        let end = Instant::now() + Duration::from_secs(3);
+        let changes =
+            [(folder, 0o600), (&external, 0o600), (folder, 0o400), (&external, 0o755), (folder, 0o300)];
+        for round in (0..900).take_while(|_| Instant::now() < end) {
+            let (changed, short) = changes[round as usize % changes.len()];
             std::thread::scope(|scope| {
                 scope.spawn(|| {
                     let start = Instant::now();
-                    while start.elapsed() < (usual * (round % 100)) / 80 {
+                    while start.elapsed() < (usual * (round % 97)) / 80 {
                         std::hint::spin_loop();
                     }
-                    mode([0o600, 0o400, 0o300][round as usize % 3]);
+                    mode(changed, short);
                     std::thread::sleep(usual / 5);
-                    mode(0o700);
+                    mode(changed, 0o700);
                 });
                 ask();
             });
