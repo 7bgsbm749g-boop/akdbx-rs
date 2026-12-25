@@ -302,15 +302,20 @@ impl VaultStore {
                 continue;
             }
             fd = openat(&fd, part.as_os_str(), FOLDER_FLAGS, Mode::empty())?;
-            let info = fstat(&fd)?;
-            check_acl(fd.as_fd())?;
-            let sticky = info.st_uid == 0 && info.st_mode as u32 & 0o1000 != 0;
-            let trusted = info.st_uid == 0 || vault_owner(info.st_uid);
-            if writing && (!trusted || writable_by_others(fd.as_fd(), &info) && !sticky) {
-                return refuse("unsafe vault directory; use trusted ancestry");
-            }
+            Self::check_folder(fd.as_fd(), writing)?;
         }
         Ok(fd)
+    }
+
+    fn check_folder(fd: BorrowedFd<'_>, writing: bool) -> Result<()> {
+        let info = fstat(fd)?;
+        check_acl(fd)?;
+        let sticky = info.st_uid == 0 && info.st_mode as u32 & 0o1000 != 0;
+        let trusted = info.st_uid == 0 || vault_owner(info.st_uid);
+        if writing && (!trusted || writable_by_others(fd, &info) && !sticky) {
+            return refuse("unsafe vault directory; use trusted ancestry");
+        }
+        Ok(())
     }
 
     fn checked_info(info: Stat, writing: bool) -> Result<Stat> {
@@ -541,11 +546,19 @@ impl VaultStore {
         // A running save or merge holds the lock: not ready now, but no failed recovery.
         let Ok(lock) = WriteLock::take(lock)? else { return Ok(false) };
         if self.check_merge_recovery(folder).is_err() {
-            self.require_recovery();
+            // The folder can have changed since it was opened. That is no reason to refuse every later save.
+            let folder = self.directory(true)?;
+            if self.check_merge_recovery(folder.as_fd()).is_err() {
+                self.require_recovery();
+            }
         }
         drop(lock);
-        // A save of another program can have ended before the lock.
-        let unchanged = || self.check_folder_path(folder).and_then(|()| self.is_unchanged(folder, false));
+        // A save of another program can have ended before the lock, and the folder can have changed.
+        let unchanged = || {
+            self.check_folder_path(folder)?;
+            Self::check_folder(folder, true)?;
+            Ok::<_, SaveError>(Self::can_write(folder) && self.is_unchanged(folder, false)?)
+        };
         Ok(!self.recovery_required() && unchanged().unwrap_or(false))
     }
 

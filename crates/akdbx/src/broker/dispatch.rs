@@ -652,3 +652,36 @@ fn native_answer(answer: Result<Value, FieldError>) -> Value {
         Err(_) => target_error::failure(false),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::json::json;
+    use crate::testing::{Bench, share_with_writers};
+
+    #[test]
+    fn a_status_tells_whether_a_merge_and_a_save_can_start() {
+        let bench = Bench::new();
+        let ready = || {
+            let status = bench.ask(json!({"action": "ping"}));
+            (status["merge_available"].clone(), status["writes_available"].clone())
+        };
+        assert_eq!(ready(), (json!(true), json!(true)));
+        // Without a page for approvals nothing is saved, but a merge needs none.
+        let base = bench.broker.writes.public_base();
+        bench.broker.writes.set_public_base(None);
+        assert_eq!(ready(), (json!(true), json!(false)));
+        bench.broker.writes.set_public_base(base);
+        // A merge takes the change of another program; a save refuses to replace it.
+        let same = bench.path.with_file_name("same");
+        std::fs::copy(&bench.path, &same).unwrap();
+        std::fs::rename(&same, &bench.path).unwrap();
+        assert_eq!(ready(), (json!(true), json!(false)));
+        let bench = Bench::new();
+        share_with_writers(bench.path.parent().unwrap());
+        let status = bench.ask(json!({"action": "ping"}));
+        assert_eq!((&status["merge_available"], &status["writes_available"]), (&json!(false), &json!(false)));
+        bench.broker.lock();
+        let status = bench.ask(json!({"action": "ping"}));
+        assert_eq!((&status["merge_available"], &status["writes_available"]), (&json!(false), &json!(false)));
+    }
+}
