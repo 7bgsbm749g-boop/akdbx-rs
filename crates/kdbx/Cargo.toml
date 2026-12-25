@@ -24,7 +24,7 @@ uuid.workspace = true
 zeroize.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { workspace = true, features = ["mm"] }
+rustix = { workspace = true, features = ["mm", "time"] }
 
 [dev-dependencies]
 argon2.workspace = true

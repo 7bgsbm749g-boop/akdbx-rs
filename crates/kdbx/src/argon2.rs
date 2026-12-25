@@ -11,7 +11,7 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
 #[cfg(target_os = "linux")]
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use zeroize::Zeroizing;
 
 const WORDS: usize = 128;
@@ -78,12 +78,19 @@ struct Memory {
 }
 
 /// The first use of a large page takes 0.1 ms. When no such page is free, the system can move other memory together to
-/// make one, which takes milliseconds each time.
+/// make one, which takes milliseconds of the processor time of this thread.
 #[cfg(target_os = "linux")]
 const SLOW: Duration = Duration::from_millis(1);
 /// After this much time in slow first uses, the rest of the memory gets small pages.
 #[cfg(target_os = "linux")]
 const PATIENCE: Duration = Duration::from_millis(50);
+
+/// The time that this thread was on a processor. Other programs that take the processor from it do not count.
+#[cfg(target_os = "linux")]
+fn processor_time() -> Duration {
+    let time = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
+    Duration::try_from(time).unwrap_or_default()
+}
 
 impl Memory {
     fn new(blocks: usize) -> Result<Memory, Error> {
@@ -122,10 +129,10 @@ impl Memory {
     unsafe fn begin_page(&self, block: *mut Block) {
         #[cfg(target_os = "linux")]
         if block.addr().is_multiple_of(LARGE_PAGE) {
-            let start = Instant::now();
+            let start = processor_time();
             // SAFETY: the caller has the block for itself.
             unsafe { block.cast::<u8>().write_volatile(0) };
-            self.count(start.elapsed());
+            self.count(processor_time().saturating_sub(start));
         }
         #[cfg(not(target_os = "linux"))]
         let _ = block;
@@ -194,8 +201,12 @@ fn derive_with(
     for lane in 0..lanes {
         for column in 0..2u32 {
             let block = first_block(&start, column, lane);
+            let place = fill.block(lane.into(), column.into());
             // SAFETY: a lane has at least eight blocks, and no other thread runs yet.
-            unsafe { fill.block(lane.into(), column.into()).write(block) };
+            unsafe {
+                space.begin_page(place);
+                place.write(block);
+            }
         }
     }
     fill.run(threads);
@@ -732,6 +743,11 @@ mod tests {
         assert!(has("hg") && !has("nh"));
         memory.count(SLOW);
         assert!(has("nh") && !has("hg"));
+
+        // A thread that has no processor does not count as slow.
+        let start = processor_time();
+        std::thread::sleep(4 * SLOW);
+        assert!(processor_time() - start < SLOW);
     }
 
     #[test]
