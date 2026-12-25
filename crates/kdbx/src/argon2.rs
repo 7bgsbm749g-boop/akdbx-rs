@@ -85,7 +85,7 @@ const SLOW: Duration = Duration::from_millis(1);
 #[cfg(target_os = "linux")]
 const PATIENCE: Duration = Duration::from_millis(50);
 
-/// The time that this thread was on a processor. Other programs that take the processor from it do not count.
+/// The time that this thread was on a processor. Other programs of this system that take the processor do not count.
 #[cfg(target_os = "linux")]
 fn processor_time() -> Duration {
     let time = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
@@ -129,13 +129,18 @@ impl Memory {
     unsafe fn begin_page(&self, block: *mut Block) {
         #[cfg(target_os = "linux")]
         if block.addr().is_multiple_of(LARGE_PAGE) {
-            let start = processor_time();
             // SAFETY: the caller has the block for itself.
-            unsafe { block.cast::<u8>().write_volatile(0) };
-            self.count(processor_time().saturating_sub(start));
+            self.first_use(|| unsafe { block.cast::<u8>().write_volatile(0) });
         }
         #[cfg(not(target_os = "linux"))]
         let _ = block;
+    }
+
+    #[cfg(target_os = "linux")]
+    fn first_use(&self, touch: impl FnOnce()) {
+        let start = processor_time();
+        touch();
+        self.count(processor_time().saturating_sub(start));
     }
 
     #[cfg(target_os = "linux")]
@@ -737,17 +742,13 @@ mod tests {
             unreachable!()
         };
         assert!(has("hg"));
-        // Quick ones do not count.
+        // Quick ones and waits do not count.
+        memory.first_use(|| std::thread::sleep(2 * PATIENCE));
         memory.count(SLOW - Duration::from_nanos(1));
         memory.count(PATIENCE);
         assert!(has("hg") && !has("nh"));
         memory.count(SLOW);
         assert!(has("nh") && !has("hg"));
-
-        // A thread that has no processor does not count as slow.
-        let start = processor_time();
-        std::thread::sleep(4 * SLOW);
-        assert!(processor_time() - start < SLOW);
     }
 
     #[test]
