@@ -1,4 +1,4 @@
-//! Ask the kernel who owns the server side of one connection. The table of all connections takes milliseconds to read
+//! Ask the kernel for the server side of one connection. The table of all connections takes milliseconds to read
 //! on a busy computer, and it can miss a connection or name it twice.
 
 use rustix::net::netlink::{self, SocketAddrNetlink};
@@ -49,82 +49,108 @@ fn question(server: u16, client: u16) -> [u8; QUESTION_ENDS + IDENTITY] {
     question
 }
 
-/// The owner in an answer about exactly this established connection.
-fn owner_in(answer: &[u8], server: u16, client: u16) -> Option<u32> {
+/// The server side of a connection: its owner, and its file number, which is 0 until a process accepts the connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Server {
+    pub uid: u32,
+    pub inode: u64,
+}
+
+impl Server {
+    /// The owner. `None` when the kernel does not name it yet: before Linux 6.17 the owner is root until a process
+    /// accepts the connection. A process in another user namespace can see root as the user 65534.
+    pub fn owner(self) -> Option<u32> {
+        (self.inode != 0 || !matches!(self.uid, 0 | 65534)).then_some(self.uid)
+    }
+}
+
+/// The server in an answer about exactly this established connection.
+fn server_in(answer: &[u8], server: u16, client: u16) -> Option<Server> {
     let kind = u16::from_ne_bytes(*answer.get(4..)?.first_chunk()?);
     let state = answer.get(HEADER..HEADER + 2)?;
     let asked = answer.get(ANSWER_ENDS..ANSWER_ENDS + ENDS)? == ends(server, client);
-    let owner = u32::from_ne_bytes(*answer.get(OWNER..)?.first_chunk()?);
-    (kind == BY_FAMILY && state == [FAMILY_IPV4, ESTABLISHED] && asked).then_some(owner)
+    let uid = u32::from_ne_bytes(*answer.get(OWNER..)?.first_chunk()?);
+    let inode = u32::from_ne_bytes(*answer.get(OWNER + 4..)?.first_chunk()?).into();
+    let is_answer = kind == BY_FAMILY && state == [FAMILY_IPV4, ESTABLISHED] && asked;
+    is_answer.then_some(Server { uid, inode })
 }
 
-/// The user that owns the server side of an established connection between two 127.0.0.1 ends. `None` when the kernel
-/// does not know the connection or does not answer such questions.
-pub fn owner(server: u16, client: u16) -> Option<u32> {
+/// The server side of an established connection between two 127.0.0.1 ends. `local` is the port of the client, and
+/// `remote` the one of the server. `None` when the kernel does not know the connection or does not answer such
+/// questions.
+pub fn ask(local: u16, remote: u16) -> Option<Server> {
     let flags = SocketFlags::CLOEXEC;
     let protocol = Some(netlink::SOCK_DIAG);
     let socket = socket_with(AddressFamily::NETLINK, SocketType::DGRAM, flags, protocol).ok()?;
     let kernel = SocketAddrNetlink::new(0, 0);
-    sendto(&socket, &question(server, client), SendFlags::empty(), &kernel).ok()?;
+    sendto(&socket, &question(remote, local), SendFlags::empty(), &kernel).ok()?;
     // The kernel answers before `sendto` returns.
     let mut answer = [0; 512];
     let (length, _, sender) = recvfrom(&socket, &mut answer[..], RecvFlags::DONTWAIT).ok()?;
     // Another process cannot have the address of the kernel.
     let from_kernel = SocketAddrNetlink::try_from(sender?).is_ok_and(|sender| sender.pid() == kernel.pid());
-    if from_kernel { owner_in(answer.get(..length)?, server, client) } else { None }
+    if from_kernel { server_in(answer.get(..length)?, remote, local) } else { None }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::runtime::own_uid;
-    use std::net::{TcpListener, TcpStream};
+    use std::net::{Shutdown, TcpListener, TcpStream};
+    use std::path::Path;
 
     #[test]
     fn the_kernel_names_the_owner_of_one_connection() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let server = listener.local_addr().unwrap().port();
-        let connection = TcpStream::connect(("127.0.0.1", server)).unwrap();
-        let client = connection.local_addr().unwrap().port();
-        // Some sandboxes do not allow the question.
-        if socket_with(
-            AddressFamily::NETLINK,
-            SocketType::DGRAM,
-            SocketFlags::CLOEXEC,
-            Some(netlink::SOCK_DIAG),
-        )
-        .is_err()
-        {
-            return;
-        }
-        assert_eq!(owner(server, client), Some(own_uid()));
+        let remote = listener.local_addr().unwrap().port();
+        let client = TcpStream::connect(("127.0.0.1", remote)).unwrap();
+        let local = client.local_addr().unwrap().port();
         let (accepted, _) = listener.accept().unwrap();
-        assert_eq!(owner(server, client), Some(own_uid()));
+        let Some(server) = ask(local, remote) else {
+            // Some systems do not have the module, or do not allow the question.
+            assert!(!Path::new("/sys/module/tcp_diag").exists());
+            return;
+        };
+        // The file number tells the server side from the other end, which belongs to the same user here.
+        let inode = rustix::fs::fstat(&accepted).unwrap().st_ino;
+        assert_eq!(server, Server { uid: own_uid(), inode });
         // For other ends the kernel can name the socket that waits for connections.
-        assert_eq!(owner(server, 1), None);
-        assert_eq!(owner(1, client), None);
+        assert_eq!(ask(1, remote), None);
+        assert_eq!(ask(local, 1), None);
         // An end that is closing is no proof.
-        drop(accepted);
-        assert_eq!(owner(server, client), None);
+        accepted.shutdown(Shutdown::Write).unwrap();
+        assert_eq!(ask(local, remote), None);
+    }
+
+    #[test]
+    fn root_is_the_owner_only_of_an_accepted_connection() {
+        let owner = |uid, inode| Server { uid, inode }.owner();
+        assert_eq!((owner(0, 0), owner(65534, 0)), (None, None));
+        assert_eq!((owner(0, 7), owner(65534, 7)), (Some(0), Some(65534)));
+        assert_eq!((owner(1000, 0), owner(1000, 7)), (Some(1000), Some(1000)));
     }
 
     #[test]
     fn only_the_answer_to_the_question_counts() {
+        let both = ends(9222, 40000);
+        assert_eq!(both[..8], [0x24, 0x06, 0x9C, 0x40, 127, 0, 0, 1]);
+        assert_eq!(both[8..], [[0; 12].as_slice(), &[127, 0, 0, 1], &[0; 12]].concat());
         let mut answer = vec![0; OWNER + 8];
         answer[4..6].copy_from_slice(&BY_FAMILY.to_ne_bytes());
         answer[HEADER..HEADER + 2].copy_from_slice(&[FAMILY_IPV4, ESTABLISHED]);
-        answer[ANSWER_ENDS..ANSWER_ENDS + ENDS].copy_from_slice(&ends(9222, 40000));
+        answer[ANSWER_ENDS..ANSWER_ENDS + ENDS].copy_from_slice(&both);
         answer[OWNER..OWNER + 4].copy_from_slice(&1234u32.to_ne_bytes());
-        assert_eq!(owner_in(&answer, 9222, 40000), Some(1234));
-        assert_eq!(owner_in(&answer, 40000, 9222), None);
+        answer[OWNER + 4..].copy_from_slice(&5678u32.to_ne_bytes());
+        assert_eq!(server_in(&answer, 9222, 40000), Some(Server { uid: 1234, inode: 5678 }));
+        assert_eq!(server_in(&answer, 40000, 9222), None);
         for place in [4, HEADER, HEADER + 1, ANSWER_ENDS, ANSWER_ENDS + 3, ANSWER_ENDS + 4, ANSWER_ENDS + 23]
         {
             let mut other = answer.clone();
             other[place] ^= 3;
-            assert_eq!(owner_in(&other, 9222, 40000), None, "{place}");
+            assert_eq!(server_in(&other, 9222, 40000), None, "{place}");
         }
-        for length in 0..OWNER + 4 {
-            assert_eq!(owner_in(&answer[..length], 9222, 40000), None, "{length}");
+        for length in 0..answer.len() {
+            assert_eq!(server_in(&answer[..length], 9222, 40000), None, "{length}");
         }
     }
 }
