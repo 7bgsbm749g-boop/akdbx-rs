@@ -1,6 +1,10 @@
 //! No block of memory still has text of a vault when it is given back.
 
+use aes::Aes256;
+use aes::cipher::block_padding::NoPadding;
+use aes::cipher::{BlockCipherEncrypt, BlockModeEncrypt, KeyInit, KeyIvInit};
 use akdbx_kdbx::{Cipher, Document, Kdf, NewEntry, Vault, gunzip, gzip};
+use sha2::{Digest, Sha256};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::HashSet;
 use std::sync::OnceLock;
@@ -58,6 +62,29 @@ fn watch<T>(what: &str, action: impl FnOnce() -> T) -> T {
     result
 }
 
+/// The same KDBX 3 file, encrypted with the same key (password `p`, 10 rounds), but with this content.
+fn with_content(file: &[u8], content: &[u8]) -> Vec<u8> {
+    let mut place = 12;
+    let mut fields = vec![Vec::new(); 256];
+    loop {
+        let (kind, start) = (file[place], place + 3);
+        place = start + usize::from(u16::from_le_bytes([file[place + 1], file[place + 2]]));
+        fields[usize::from(kind)] = file[start..place].to_vec();
+        if kind == 0 {
+            break;
+        }
+    }
+    let [master_seed, transform_seed, iv] = [4, 5, 7].map(|kind: usize| &fields[kind][..]);
+    let transform = Aes256::new_from_slice(transform_seed).unwrap();
+    let mut key = Sha256::digest(Sha256::digest("p"));
+    for half in key.as_chunks_mut::<16>().0 {
+        (0..10).for_each(|_| transform.encrypt_block(half.into()));
+    }
+    let key = Sha256::digest([master_seed, &Sha256::digest(key)].concat());
+    let cipher = cbc::Encryptor::<Aes256>::new_from_slices(&key, iv).unwrap();
+    [&file[..place], &cipher.encrypt_padded_vec::<NoPadding>(content)].concat()
+}
+
 #[test]
 fn text_of_a_vault_does_not_stay_in_memory() {
     let twice = PASSWORD.repeat(2);
@@ -76,6 +103,13 @@ fn text_of_a_vault_does_not_stay_in_memory() {
         let bytes = watch("save", || vault.save().unwrap());
         let mut vault = watch("open", || Vault::open(&bytes, Some("p"), None).unwrap());
         watch("clone", || drop(vault.clone()));
+        if major == 3 {
+            let text = TITLE.repeat(16 * 20);
+            for (what, end) in [("wrong padding", 0), ("wrong start", 16)] {
+                let damaged = with_content(&bytes, &[text.as_bytes(), &[end; 16]].concat());
+                watch(what, || assert!(Vault::open(&damaged, Some("p"), None).is_err()));
+            }
+        }
         let entry = vault.entries()[3];
         watch("edit", || {
             entry.save_history(&mut vault);

@@ -9,6 +9,7 @@ use std::fs::{self, Permissions};
 use std::os::fd::AsFd;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use tempfile::TempDir;
 use zeroize::Zeroizing;
 
@@ -184,6 +185,33 @@ fn a_lock_or_an_unfinished_merge_blocks_a_save() {
     // A restart does not forget it.
     assert!(open(&case).0.recovery_required());
     assert_eq!(password(&case), "old");
+}
+
+#[test]
+fn a_merge_folder_that_is_moved_during_a_look_does_not_block_a_save() {
+    let case = case();
+    let (store, _) = open(&case);
+    let operation = "0123456789abcdef0123456789abcdef";
+    let bundle = case.folder.path().join(format!(".vault.kdbx.akdbx-merge-{operation}"));
+    fs::create_dir(&bundle).unwrap();
+    fs::set_permissions(&bundle, Permissions::from_mode(0o700)).unwrap();
+    let receipt = format!("{{\"operation_id\": \"{operation}\", \"state\": \"saved\"}}");
+    write(&bundle.join("receipt.json"), receipt.as_bytes());
+    let other = case.folder.path().join("moved");
+    let ended = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !ended.load(Ordering::Relaxed) {
+                let _ = fs::rename(&bundle, &other);
+                let _ = fs::rename(&other, &bundle);
+            }
+        });
+        for _ in 0..5000 {
+            let _ = store.check_write_inputs();
+        }
+        ended.store(true, Ordering::Relaxed);
+    });
+    assert!(!store.recovery_required() && store.check_write_inputs().unwrap());
 }
 
 #[test]
