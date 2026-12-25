@@ -27,6 +27,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -290,11 +291,16 @@ class Broker:
                 time.sleep(0.001)
 
     def stop(self):
+        # A wait with a time limit looks only now and then, so another thread keeps the limit.
+        limit = threading.Timer(30, self.process.kill)
+        limit.start()
         start = time.perf_counter()
         self.process.terminate()
-        self.process.wait(30)
+        self.process.wait()
+        seconds = time.perf_counter() - start
+        limit.cancel()
         self.log.close()
-        return time.perf_counter() - start
+        return seconds
 
     def ask(self, **request):
         """One request and its answer."""
@@ -329,13 +335,14 @@ class Broker:
         return seconds
 
     def memory(self, name):
+        """`VmRSS` with the pages of files, which processes share and the system can drop; `RssAnon` without them."""
         text = Path(f'/proc/{self.process.pid}/status').read_text()
         return int(re.search(rf'{name}:\s+(\d+)', text)[1]) / 1024
 
     def load(self):
         """The processor time of the broker so far, in seconds."""
-        fields = Path(f'/proc/{self.process.pid}/stat').read_text().rsplit(')', 1)[1].split()
-        return (int(fields[11]) + int(fields[12])) / os.sysconf('SC_CLK_TCK')
+        threads = Path(f'/proc/{self.process.pid}/task').iterdir()
+        return sum(int((thread / 'schedstat').read_text().split()[0]) for thread in threads) / 1e9
 
 
 def token(url):
@@ -538,11 +545,13 @@ def measure_resources(options, results, folder):
         for side, broker in brokers.items():
             time.sleep(1)
             results.value('memory: broker, locked', side, broker.memory('VmRSS'), 'MB')
+            results.value('memory without files: broker, locked', side, broker.memory('RssAnon'), 'MB')
             broker.unlock()
         for side, broker in brokers.items():
             for _ in range(20):
                 broker.good(action='search', query='user')
             results.value('memory: broker, open vault with 1000 entries', side, broker.memory('VmRSS'), 'MB')
+            results.value('memory without files: broker, open vault', side, broker.memory('RssAnon'), 'MB')
             results.value('memory: highest during the unlock', side, broker.memory('VmHWM'), 'MB')
         before = {side: broker.load() for side, broker in brokers.items()}
         time.sleep(20)
