@@ -23,6 +23,8 @@ const PEER_SCAN_TIMEOUT: Duration = Duration::from_secs(1);
 /// With the time for the other end to accept, as long as a browser has for the handshake after it.
 #[cfg(target_os = "linux")]
 const PEER_SCAN_TIMEOUT: Duration = Duration::from_secs(2);
+/// An adb server opens its port first. When a phone is not ready, it accepts up to 3 seconds later.
+const ADB_TIMEOUT: Duration = Duration::from_secs(4);
 
 /// The kernel's proof is missing, ambiguous, names another user or took too long.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,8 +58,17 @@ fn loopback_ports(connection: &TcpStream) -> Result<(u16, u16), PeerError> {
 /// `uid` (Linux and macOS): the user that must own the server side, when it is not this process's user. A broker
 /// in its own account checks a browser connection that the desktop user's CLI passed to it.
 pub fn verify_peer(connection: &TcpStream, uid: Option<u32>) -> Result<(), PeerError> {
+    verify_within(connection, uid, PEER_SCAN_TIMEOUT)
+}
+
+/// This process's user owns the adb server at the other end.
+pub fn is_own_adb(connection: &TcpStream) -> bool {
+    verify_within(connection, None, ADB_TIMEOUT).is_ok()
+}
+
+fn verify_within(connection: &TcpStream, uid: Option<u32>, limit: Duration) -> Result<(), PeerError> {
     let (local, remote) = loopback_ports(connection)?;
-    let deadline = Instant::now() + PEER_SCAN_TIMEOUT;
+    let deadline = Instant::now() + limit;
     #[cfg(target_os = "linux")]
     on_linux(
         uid.unwrap_or_else(crate::runtime::own_uid),
@@ -95,7 +106,8 @@ fn on_linux(
         return Err(PeerError);
     }
     // The kernel gives the table in parts. When connections open or close between two parts, a row can be missing,
-    // so a table without a proof is read again, at most this often in a row. Each table must hold the whole proof.
+    // so a table without the connection is read again, at most this often in a row. Rows of two tables are never put
+    // together.
     const READS: usize = 3;
     // The time until the next look at a connection that no process has accepted. Most servers accept at once.
     const LONGEST_PAUSE: Duration = Duration::from_millis(1);
@@ -199,6 +211,20 @@ mod tests {
         assert_eq!(verify_peer(&client, Some(own_uid() + 1)), Err(PeerError));
         drop(server);
         drop(UdpSocket::bind("127.0.0.1:0").unwrap());
+    }
+
+    #[test]
+    fn an_adb_server_can_accept_later_than_a_browser() {
+        let limit = PEER_SCAN_TIMEOUT + Duration::from_millis(100);
+        assert!(ADB_TIMEOUT > limit);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let server = std::thread::spawn(move || {
+            std::thread::sleep(limit);
+            listener.accept().unwrap().0
+        });
+        assert!(is_own_adb(&client));
+        drop(server.join().unwrap());
     }
 
     #[test]

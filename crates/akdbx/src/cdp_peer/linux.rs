@@ -51,8 +51,12 @@ fn question(server: u16, client: u16) -> [u8; QUESTION_ENDS + IDENTITY] {
 
 /// The number of each user that has none in the user namespace of this process.
 pub fn no_number() -> u32 {
+    number_in(&std::fs::read_to_string("/proc/sys/kernel/overflowuid").unwrap_or_default())
+}
+
+/// The number in the text of the kernel, or its default without one: some services cannot see the file.
+fn number_in(text: &str) -> u32 {
     const DEFAULT: u32 = 65534;
-    let text = std::fs::read_to_string("/proc/sys/kernel/overflowuid").unwrap_or_default();
     text.trim().parse().unwrap_or(DEFAULT)
 }
 
@@ -128,6 +132,11 @@ mod tests {
         // An end that is closing is no proof.
         accepted.shutdown(Shutdown::Write).unwrap();
         assert_eq!(ask(local, remote), None);
+    }
+
+    #[test]
+    fn an_administrator_can_change_the_number_of_unknown_users() {
+        assert_eq!((number_in("1000\n"), number_in("65534\n"), number_in("")), (1000, 65534, 65534));
     }
 
     #[test]

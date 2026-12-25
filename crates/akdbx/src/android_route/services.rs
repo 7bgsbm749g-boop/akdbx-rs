@@ -8,7 +8,7 @@ use crate::browser_password::cdp::{Cdp, Connection, PASSWORD_LIMITS, Stream};
 use crate::browser_password::{READ_CAPTURE, valid_read_selector};
 use crate::card_hit_test;
 use crate::card_processor::PIN_SCRIPT;
-use crate::cdp_peer::verify_peer;
+use crate::cdp_peer::is_own_adb;
 use crate::json::{Object, Value, json};
 use crate::target_error::TargetError;
 use std::io;
@@ -70,7 +70,7 @@ pub fn services(card_fields: &'static [&'static str], identity_fields: &'static 
         is_read_selector: valid_read_selector,
     };
     Services::new(
-        Arc::new(|stream| verify_peer(stream, None).is_ok()),
+        Arc::new(is_own_adb),
         Arc::new(|url, stream| Ok(Box::new(Connection::open(stream, url, PASSWORD_LIMITS)?))),
         scripts,
         card_fields,
