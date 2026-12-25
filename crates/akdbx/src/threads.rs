@@ -185,8 +185,12 @@ mod tests {
 
     #[test]
     fn a_work_leaves_nothing_on_the_stack() {
-        leave_marks(false);
-        assert!(marks_below() > 500);
+        // On a thread of its own, because an unused place in the frame of `cleared` would keep a mark from before.
+        let without = std::thread::spawn(|| {
+            leave_marks(false);
+            marks_below()
+        });
+        assert!(without.join().unwrap() > 500);
         cleared(|| leave_marks(false));
         assert_eq!(marks_below(), 0);
         assert!(catch_unwind(|| cleared(|| leave_marks(true))).is_err());

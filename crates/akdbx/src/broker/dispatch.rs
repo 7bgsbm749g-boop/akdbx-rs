@@ -708,9 +708,8 @@ mod tests {
         assert_eq!(ready(), (json!(true), json!(false)));
         bench.broker.writes.set_public_base(base);
         // A merge takes the change of another program; a save refuses to replace it.
-        let same = bench.path.with_file_name("same");
-        std::fs::copy(&bench.path, &same).unwrap();
-        std::fs::rename(&same, &bench.path).unwrap();
+        let same = std::fs::read(&bench.path).unwrap();
+        std::fs::write(&bench.path, same).unwrap();
         assert_eq!(ready(), (json!(true), json!(false)));
         let bench = Bench::new();
         share_with_writers(bench.path.parent().unwrap());
