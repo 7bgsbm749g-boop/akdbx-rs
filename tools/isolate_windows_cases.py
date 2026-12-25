@@ -428,7 +428,7 @@ class Host:
         version = node.data.decode().split()[-1]
         if self.step['broken']:
             return iso.Completed(1)
-        return iso.Completed(0, version + '\r\n' if '-c' in argv else f'akdbx {version}\r\n')
+        return iso.Completed(0, version + '\r\n')
 
     def run_as(self, account, password, argv, *, timeout=120):
         assert password == self.accounts[account]['password']

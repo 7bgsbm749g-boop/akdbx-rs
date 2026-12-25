@@ -715,7 +715,7 @@ impl Host for Lab {
         self.call(format!("run {}", argv.join(" ")))?;
         let [program, option] = argv else { panic!("{argv:?}") };
         assert_eq!(option, "--version");
-        Ok(finished(0, self.read(program), ""))
+        Ok(finished(0, self.read(program).strip_prefix("akdbx ").unwrap(), ""))
     }
 
     fn run_as(

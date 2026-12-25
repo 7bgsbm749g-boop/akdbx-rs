@@ -41,8 +41,7 @@ impl Isolation<'_> {
     /// The version of the installed programs. Only root can change them, so root can run them.
     fn installed_version(&self) -> Result<Option<String>> {
         let result = self.run(&[show(&self.names.program), "--version".into()], 60)?;
-        let version = crate::text::strip(&result.stdout).strip_prefix("akdbx ").map(str::to_owned);
-        Ok(version.filter(|_| result.status == 0))
+        Ok(named_version(&result).map(str::to_owned))
     }
 
     /// Say when this command runs from files that a user other than root can change.
