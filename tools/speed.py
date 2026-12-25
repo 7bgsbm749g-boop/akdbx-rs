@@ -11,11 +11,14 @@ time. Another load on the computer then hits both. Every vault, home folder, soc
 and temporary.
 
 Parts: commands (each command with a broker that answers at once), local (commands without a broker), broker (requests
-to a real broker, `--entries N`), unlock (vaults with several key derivations), browser and extension (fills in a real
+to a real broker, `--entries N`), unlock (vaults with several key derivations, with the master password and with a
+simulated security key), browser and extension (fills in a real
 Chromium browser), resources (start, memory, idle load).
 """
 import argparse
+import base64
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -38,6 +41,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'tools'), str(ROOT / 'tests/e2e')]
 SIDES = ('regular', 'new')
 PASSWORD = 'synthetic master password'
+SETUP_TOKEN = re.compile('data-token="([^"]+)"')
+CHALLENGE = re.compile('data-challenge="([^"]+)"')
 GROUPED = {'approver', 'codename', 'relay', 'fill-session', 'android', 'ssh', 'processors', 'site-access', 'extension'}
 
 
@@ -251,6 +256,33 @@ def make_vault(path, entries, kdf):
     path.chmod(0o600)
 
 
+def b64u(data):
+    return base64.urlsafe_b64encode(data).decode().rstrip('=')
+
+
+class SecurityKey:
+    """A simulated security key with one credential for `localhost`."""
+
+    def __init__(self):
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        self.private = ec.generate_private_key(ec.SECP256R1())
+        self.credential, self.prf, self.count = os.urandom(32), os.urandom(32), 0
+        self.public = self.private.public_key().public_bytes(serialization.Encoding.DER,
+                                                             serialization.PublicFormat.SubjectPublicKeyInfo)
+
+    def answer(self, challenge, origin):
+        """The form fields that the page sends after a touch."""
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import ec
+        self.count += 1
+        client = json.dumps({'type': 'webauthn.get', 'challenge': challenge, 'origin': origin, 'crossOrigin': False}).encode()
+        auth = hashlib.sha256(b'localhost').digest() + bytes([5]) + struct.pack('>I', self.count)
+        signature = self.private.sign(auth + hashlib.sha256(client).digest(), ec.ECDSA(hashes.SHA256()))
+        return {'quick_credential': b64u(self.credential), 'quick_prf': b64u(self.prf), 'quick_client': b64u(client),
+                'quick_auth': b64u(auth), 'quick_signature': b64u(signature)}
+
+
 class Broker:
     """A running broker of one program with its own copy of a vault."""
 
@@ -342,6 +374,25 @@ class Broker:
         url = self.good(action='ping')['unlock_url']
         self.open(url)
         seconds, _ = timed(self.open, url, {'password': PASSWORD})
+        assert not self.good(action='ping')['locked'], 'the vault is still locked'
+        return seconds
+
+    def set_up(self, key):
+        """Unlock with the master password and set a security key up on the page that follows."""
+        url = self.good(action='ping')['unlock_url']
+        self.open(url)
+        token = SETUP_TOKEN.search(self.open(url, {'password': PASSWORD}))[1]
+        page = self.open(f'{self.origin}/quick-unlock?token={token}', {
+            'action': 'setup', 'token': token, 'credential': b64u(key.credential), 'prf': b64u(key.prf),
+            'public_key': b64u(key.public), 'alg': '-7'})
+        assert 'Security key set up' in page, page
+
+    def touch(self, key):
+        """Unlock with the security key; the time until the page says that the vault is open."""
+        url = self.good(action='ping')['unlock_url']
+        challenge = CHALLENGE.search(self.open(url))[1]
+        values = key.answer(challenge, self.origin)
+        seconds, _ = timed(self.open, url, values)
         assert not self.good(action='ping')['locked'], 'the vault is still locked'
         return seconds
 
@@ -532,6 +583,14 @@ def measure_unlock(options, results, folder):
             for _, order in turns(options.repeats or 7):
                 for side in order:
                     results.add(f'unlock: {name}', side, brokers[side].unlock())
+                    brokers[side].good(action='lock')
+            keys = {side: SecurityKey() for side in brokers}
+            for side, broker in brokers.items():
+                broker.set_up(keys[side])
+                broker.good(action='lock')
+            for _, order in turns(options.repeats or 7):
+                for side in order:
+                    results.add(f'unlock with a security key: {name}', side, brokers[side].touch(keys[side]))
                     brokers[side].good(action='lock')
 
 

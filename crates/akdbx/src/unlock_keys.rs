@@ -47,6 +47,8 @@ pub struct UnlockKeys {
     pub broker_key: bool,
     /// The open vault's whole key material, from a quick unlock.
     pub material: Option<Secret>,
+    /// The result of the key derivation, also from a quick unlock. The vault opens without it, but later.
+    pub derived: Option<Secret>,
 }
 
 impl UnlockKeys {
@@ -60,11 +62,12 @@ impl fmt::Debug for UnlockKeys {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "UnlockKeys(keyfile={}, responses={}, broker_key={}, material={})",
+            "UnlockKeys(keyfile={}, responses={}, broker_key={}, material={}, derived={})",
             self.keyfile.is_some(),
             self.responses.len(),
             self.broker_key,
-            self.material.is_some()
+            self.material.is_some(),
+            self.derived.is_some()
         )
     }
 }
@@ -273,7 +276,7 @@ mod tests {
         let keys = UnlockKeys { material: Some(Zeroizing::new(vec![42])), ..Default::default() };
         assert_eq!(
             format!("{keys:?}"),
-            "UnlockKeys(keyfile=false, responses=0, broker_key=false, material=true)"
+            "UnlockKeys(keyfile=false, responses=0, broker_key=false, material=true, derived=false)"
         );
     }
 }

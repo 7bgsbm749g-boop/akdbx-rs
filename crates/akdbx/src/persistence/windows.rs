@@ -1,6 +1,6 @@
 //! The vault file on Windows: folders held open, access lists, one lock and a receipt for every replacement.
 
-use super::{OpenError, Ready, SaveError, open_encrypted, serialize_verified};
+use super::{OpenError, Ready, SaveError, open_unlocked, serialize_verified};
 use crate::json::{self, Object, json};
 use crate::runtime::client_sid;
 use crate::unlock_keys::{UnlockKeys, open_with_keys};
@@ -297,7 +297,7 @@ impl VaultStore {
             password,
             key_bytes.as_ref().map(|key| key.as_slice()),
             keys,
-            open_encrypted,
+            |encrypted, password, material| open_unlocked(encrypted, password, material, keys),
         )?;
         let capsules = versions::archives(&vault, None)?;
         self.state().verified_capsules = Some(capsules);
@@ -775,7 +775,7 @@ mod tests {
 
     fn password(path: &Path) -> String {
         let data = read_private(path, MAX_FILE).unwrap().0;
-        let vault = open_encrypted(&data, Some(MASTER), None).unwrap();
+        let vault = Vault::open(&data, Some(MASTER), None).unwrap();
         vault.entries()[0].password(&vault).unwrap().to_owned()
     }
 

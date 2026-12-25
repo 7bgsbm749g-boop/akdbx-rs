@@ -1,6 +1,7 @@
 //! Encrypted-only saves: no plain text on disk, and no content in an error.
 
 use crate::hardware_key::HardwareKeyError;
+use crate::unlock_keys::UnlockKeys;
 use crate::versions::{self, PreservationError};
 use akdbx_kdbx::Vault;
 use std::borrow::Cow;
@@ -133,6 +134,19 @@ pub fn open_encrypted(
     material: Option<&[u8]>,
 ) -> Result<Vault, OpenError> {
     Ok(Vault::open(encrypted, password, material)?)
+}
+
+/// [`open_encrypted`], without the key derivation when `keys` has its result.
+fn open_unlocked(
+    encrypted: &[u8],
+    password: Option<&str>,
+    material: Option<&[u8]>,
+    keys: Option<&UnlockKeys>,
+) -> Result<Vault, OpenError> {
+    match keys.and_then(|keys| keys.derived.as_ref()) {
+        Some(derived) => Ok(Vault::open_derived(encrypted, password, material, derived)?),
+        None => open_encrypted(encrypted, password, material),
+    }
 }
 
 fn requires_minor_1(vault: &Vault) -> bool {

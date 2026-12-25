@@ -468,6 +468,30 @@ impl DerivedKey {
     fn new(header: &Header, composite: Zeroizing<Vec<u8>>) -> Result<DerivedKey, Error> {
         Ok(DerivedKey { kdf: header.kdf()?, transformed: derive(header, &composite)?, composite })
     }
+
+    /// The digest of all that a derived key depends on. It is a secret: a guess of the password can be tried on it
+    /// without a key derivation.
+    fn origin((kdf, salt): &(Kdf, Vec<u8>), composite: &[u8]) -> Zeroizing<[u8; 32]> {
+        let origin = Sha256::new().chain_update(variant_dictionary(*kdf, salt)).chain_update(composite);
+        Zeroizing::new(origin.finalize().into())
+    }
+
+    /// The digest of the origin, and then the key.
+    pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
+        let origin = DerivedKey::origin(&self.kdf, &self.composite);
+        Zeroizing::new([origin.as_slice(), &self.transformed].concat())
+    }
+
+    /// The key of [`DerivedKey::to_bytes`], when a derivation from these parts gives the same one.
+    fn from_bytes(bytes: &[u8], kdf: &(Kdf, Vec<u8>), composite: &[u8]) -> Option<DerivedKey> {
+        let (origin, transformed) = bytes.split_first_chunk::<32>()?;
+        let is_same = transformed.len() == 32 && same(origin, DerivedKey::origin(kdf, composite).as_slice());
+        is_same.then(|| DerivedKey {
+            kdf: kdf.clone(),
+            composite: Zeroizing::new(composite.to_vec()),
+            transformed: Zeroizing::new(transformed.to_vec()),
+        })
+    }
 }
 
 /// The inner header of KDBX 4: the protected stream and the attachments.
@@ -686,19 +710,23 @@ impl<'a> Image<'a> {
     }
 }
 
-/// Open a file. A known key takes the place of the key derivation when it depends on the same things.
+/// Open a file. A known key, or the bytes of one, takes the place of the key derivation when it depends on the same
+/// things.
 pub(crate) fn open(
     encrypted: &[u8],
     password: Option<&str>,
     keyfile: Option<&[u8]>,
     known: &[&DerivedKey],
+    derived: Option<&[u8]>,
 ) -> Result<Content, Error> {
     let image = Image::parse(encrypted)?;
     let composite = keyfile::composite(password, keyfile).ok_or(Error::Credentials)?;
     let kdf = image.header.kdf()?;
     let known = known.iter().find(|key| key.kdf == kdf && same(&key.composite, &composite));
     // Copy the key first: what opens the file is then what a later save encrypts with.
-    let known = known.map(|key| (*key).clone()).map(|key| (image.open(&key.transformed), key));
+    let known = known.map(|key| (*key).clone());
+    let known = known.or_else(|| DerivedKey::from_bytes(derived?, &kdf, &composite));
+    let known = known.map(|key| (image.open(&key.transformed), key));
     let (opened, key) = match known {
         Some((opened, key)) if !matches!(opened, Err(Error::Credentials)) => (opened, key),
         // Also after a fault in the memory of the known key.
@@ -929,7 +957,7 @@ mod tests {
         for (major, kdf) in KDFS {
             let mut content = content(major, kdf);
             let file = save(&mut content, Some("synthetic"), None).unwrap();
-            let open = |password, known: &DerivedKey| open(&file, Some(password), None, &[known]);
+            let open = |password, known: &DerivedKey| open(&file, Some(password), None, &[known], None);
             assert!(open("synthetic", key(&content)).is_ok());
             assert_eq!(open("other", key(&content)).err(), Some(Error::Credentials));
             // A changed key, and a key for another password, do not stop the key derivation.
@@ -940,6 +968,31 @@ mod tests {
                 change(&mut known);
                 let opened = open("synthetic", &known).unwrap();
                 assert!(*key(&opened).transformed == *key(&content).transformed);
+            }
+        }
+    }
+
+    #[test]
+    fn the_bytes_of_a_derived_key_open_the_file_without_a_derivation() {
+        for (major, kdf) in KDFS {
+            let mut content = content(major, kdf);
+            let file = save(&mut content, Some("synthetic"), None).unwrap();
+            let bytes = key(&content).to_bytes();
+            let read =
+                |file: &[u8], password, bytes: &[u8]| open(file, Some(password), None, &[], Some(bytes));
+            assert!(*key(&read(&file, "synthetic", &bytes).unwrap()).to_bytes() == *bytes);
+            // A file with a key that no derivation gives.
+            content.key.as_mut().unwrap().transformed[0] ^= 1;
+            let other = save(&mut content, None, None).unwrap();
+            let bytes = key(&content).to_bytes();
+            assert!(read(&other, "synthetic", &bytes).is_ok());
+            assert_eq!(open(&other, Some("synthetic"), None, &[], None).err(), Some(Error::Credentials));
+            assert_eq!(read(&other, "another", &bytes).err(), Some(Error::Credentials));
+            // Bytes that do not fit change nothing: a wrong key, a file with another seed, or no key at all.
+            assert!(read(&file, "synthetic", &bytes).is_ok());
+            let seed = save(&mut self::content(major, kdf), Some("synthetic"), None).unwrap();
+            for bytes in [&bytes[..], &bytes[..40], b""] {
+                assert!(read(&seed, "synthetic", bytes).is_ok());
             }
         }
     }
@@ -959,7 +1012,7 @@ mod tests {
             for id in fresh {
                 assert_ne!(one.get(id).unwrap(), two.get(id).unwrap());
             }
-            let streams = [open(&first, Some("synthetic"), None, &[]).unwrap(), opened];
+            let streams = [open(&first, Some("synthetic"), None, &[], None).unwrap(), opened];
             assert!(major == 3 || streams[0].inner.items[1] != streams[1].inner.items[1]);
         }
     }
@@ -975,7 +1028,7 @@ mod tests {
             assert_eq!(save_and_open(&mut content, &current).err(), Some(Error::Credentials));
             // Also a file with another seed of the key derivation.
             let other = save(&mut self::content(major, kdf), Some("synthetic"), None).unwrap();
-            content.key = open(&other, Some("synthetic"), None, &[]).unwrap().key;
+            content.key = open(&other, Some("synthetic"), None, &[], None).unwrap().key;
             assert_eq!(save_and_open(&mut content, &current).err(), Some(Error::Credentials));
         }
     }

@@ -60,7 +60,24 @@ pub struct NewEntry<'a> {
 
 impl Vault {
     pub fn open(encrypted: &[u8], password: Option<&str>, keyfile: Option<&[u8]>) -> Result<Vault, Error> {
-        Vault::open_known(encrypted, password, keyfile, &[])
+        Vault::open_known(encrypted, password, keyfile, &[], None)
+    }
+
+    /// Open with a [`Vault::derived_key`] from an earlier time. The key derivation runs only when the file, the password
+    /// or the key file are not those of that key.
+    pub fn open_derived(
+        encrypted: &[u8],
+        password: Option<&str>,
+        keyfile: Option<&[u8]>,
+        derived: &[u8],
+    ) -> Result<Vault, Error> {
+        Vault::open_known(encrypted, password, keyfile, &[], Some(derived))
+    }
+
+    /// The result of the key derivation, for [`Vault::open_derived`]. It opens the file like the password, and gives a
+    /// fast test for guesses of the password: keep it only where the password itself could be.
+    pub fn derived_key(&self) -> Option<Zeroizing<Vec<u8>>> {
+        self.content.key.as_ref().map(DerivedKey::to_bytes)
     }
 
     /// Open with the password and the key file of this open vault. The key derivation does not run for a file with the
@@ -68,7 +85,7 @@ impl Vault {
     pub fn open_related(&self, encrypted: &[u8], others: &[&Vault]) -> Result<Vault, Error> {
         let known: Vec<_> =
             [&[self], others].concat().iter().filter_map(|vault| vault.content.key.as_ref()).collect();
-        Vault::open_known(encrypted, self.password(), self.keyfile(), &known)
+        Vault::open_known(encrypted, self.password(), self.keyfile(), &known, None)
     }
 
     fn open_known(
@@ -76,9 +93,10 @@ impl Vault {
         password: Option<&str>,
         keyfile: Option<&[u8]>,
         known: &[&DerivedKey],
+        derived: Option<&[u8]>,
     ) -> Result<Vault, Error> {
         Ok(Vault {
-            content: codec::open(encrypted, password, keyfile, known)?,
+            content: codec::open(encrypted, password, keyfile, known, derived)?,
             password: password.map(|value| Zeroizing::new(value.to_owned())),
             keyfile: keyfile.map(|value| Zeroizing::new(value.to_vec())),
         })

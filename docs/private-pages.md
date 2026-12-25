@@ -746,7 +746,11 @@ change, so other KeePass apps still open it with its own keys.
 3. The broker encrypts the open vault's unlock keys (the master password and
    the key material, including a hardware key response) with AES-256-GCM,
    under a key derived with HKDF-SHA256 from that secret, and saves only the
-   ciphertext, the credential ID, the salt and the public key.
+   ciphertext, the credential ID, the salt and the public key. The encrypted
+   part also holds the result of the vault's key derivation (Argon2 or AES),
+   so an unlock with the key does not wait for that slow step. This gives
+   nobody a faster way to guess the master password: a person who can decrypt
+   the result has the master password from the same ciphertext.
 4. The next unlock page for that address shows **Unlock with a security
    key** above the password field. Touch the key: it signs a one-time
    challenge from the broker and gives the secret again. The broker checks
@@ -754,6 +758,9 @@ change, so other KeePass apps still open it with its own keys.
    exact page origin (scheme, host name and port) with a touch. Only then does
    it decrypt the keys and open the vault. A touch on another page, even one
    on the same host name such as another `localhost` port, opens nothing.
+   When another program saved the vault with a new seed, or an older version of
+   akdbx made the setup, the broker does the key derivation once and saves the
+   new result in the setup.
 
 **Pair and approve with the same key (0.101.0).** On the same broker address,
 check the pairing code and any permissions, tick the confirmation box, then

@@ -86,10 +86,18 @@ fn quick(store: &Arc<MemoryStore>, vault: &str) -> QuickUnlock {
     QuickUnlock::new(store.clone(), vault.to_owned(), Clock::new(|| 1000.5))
 }
 
+fn keys(password: Option<&str>, material: Option<&[u8]>) -> SavedKeys {
+    SavedKeys {
+        password: password.map(|text| text.to_owned().into()),
+        material: material.map(|data| data.to_vec().into()),
+        derived: None,
+    }
+}
+
 fn enroll(quick: &QuickUnlock, rp_id: &str, credential: &[u8], password: &str) -> Result<(), EnrollError> {
     let public_key = &Key::new(1).public();
     let setup = NewSetup { credential, prf: &SECRET, salt: &SALT, public_key, alg: -7 };
-    quick.enroll(rp_id, &setup, Some(password), None)
+    quick.enroll(rp_id, &setup, &keys(Some(password), None))
 }
 
 fn verify(quick: &QuickUnlock, credential: &[u8], signed: &Signed) -> Result<(), VerifyError> {
@@ -119,7 +127,7 @@ fn a_setup_opens_only_after_a_valid_signature_for_this_page() {
     assert_eq!((quick.take_setup(&token, RP), quick.take_setup(&token, RP)), (Some(salt), None));
     let setup =
         NewSetup { credential: CREDENTIAL, prf: &SECRET, salt: &salt, public_key: &key.public(), alg: -7 };
-    quick.enroll(RP, &setup, Some(MASTER), Some(b"<KeyFile>material</KeyFile>")).unwrap();
+    quick.enroll(RP, &setup, &keys(Some(MASTER), Some(b"<KeyFile>material</KeyFile>"))).unwrap();
     assert_eq!(quick.credentials(RP), [Credential { id: b64u(CREDENTIAL), salt: b64u(&salt) }]);
     assert_eq!(quick.registrations(RP), [(b64u(CREDENTIAL), Some(1000))]);
     assert!(quick.credentials("other.example").is_empty());
@@ -297,7 +305,7 @@ fn a_setup_refuses_wrong_input_and_a_damaged_record_says_so() {
     let key = Key::new(1).public();
     let good = || NewSetup { credential: CREDENTIAL, prf: &SECRET, salt: &SALT, public_key: &key, alg: -7 };
     let refused = |setup: NewSetup<'_>, password| {
-        matches!(quick.enroll(RP, &setup, password, None), Err(EnrollError::Invalid))
+        matches!(quick.enroll(RP, &setup, &keys(password, None)), Err(EnrollError::Invalid))
     };
     assert!(refused(NewSetup { alg: -257, ..good() }, Some(MASTER)));
     assert!(refused(NewSetup { alg: -8, ..good() }, Some(MASTER)));
@@ -306,7 +314,7 @@ fn a_setup_refuses_wrong_input_and_a_damaged_record_says_so() {
     assert!(refused(NewSetup { prf: b"short", ..good() }, Some(MASTER)));
     assert!(refused(NewSetup { credential: &[1; 1024], ..good() }, Some(MASTER)));
     assert!(refused(good(), None));
-    quick.enroll(RP, &good(), None, Some(b"material")).unwrap();
+    quick.enroll(RP, &good(), &keys(None, Some(b"material"))).unwrap();
     assert!(quick.open(RP, CREDENTIAL, &SECRET).unwrap().password.is_none());
     for (field, value, reason) in [
         ("nonce", "AAAA", QuickUnlockError::Damaged),
@@ -335,4 +343,28 @@ fn base64_is_bounded_and_strict() {
     for (text, limit) in [("", 4), ("A", 4), ("AA==", 4), ("+/8", 4), ("é", 4), ("A A", 4), ("AAAA", 2)] {
         assert_eq!(unb64u(text, limit), None, "{text}");
     }
+}
+
+#[test]
+fn a_setup_keeps_the_derived_key_and_gets_a_new_one() {
+    let store = Arc::<MemoryStore>::default();
+    let quick = quick(&store, "vault-a");
+    enroll(&quick, RP, CREDENTIAL, MASTER).unwrap();
+    enroll(&quick, RP, b"another", MASTER).unwrap();
+    let before = store.records.lock().clone();
+    assert!(quick.open(RP, CREDENTIAL, &SECRET).unwrap().derived.is_none());
+    let new = SavedKeys { derived: Some(vec![9; 64].into()), ..keys(Some(MASTER), Some(b"material")) };
+    quick.renew(RP, CREDENTIAL, &SECRET, &new).unwrap();
+    let found = quick.open(RP, CREDENTIAL, &SECRET).unwrap();
+    assert!(found.password == new.password && found.material == new.material && found.derived == new.derived);
+    // Only the sealed text of this one setup changes, with a nonce of its own.
+    let after = store.records.lock().clone();
+    assert_eq!(after[1], before[1]);
+    for (name, value) in before[0].as_object().unwrap() {
+        assert_eq!(after[0][name] != *value, ["nonce", "ciphertext"].contains(&name.as_str()), "{name}");
+    }
+    // A setup that is gone does not come back.
+    quick.forget(RP, Some(CREDENTIAL)).unwrap();
+    assert!(matches!(quick.renew(RP, CREDENTIAL, &SECRET, &new), Err(EnrollError::Invalid)));
+    assert_eq!(quick.count(RP), 1);
 }

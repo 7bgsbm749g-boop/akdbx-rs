@@ -11,7 +11,7 @@ use akdbx::notifications::sms::SmsNotifications;
 use akdbx::notifications::write::WriteNotifications;
 use akdbx::notifications::{Options, StateError, StatePaths, UnlockNotifications, valid_webhook_url};
 use akdbx::quick_unlock::{
-    Assertion, EnrollError, NewSetup, QuickUnlock, VerifyError, b64u, unb64u, vault_id,
+    Assertion, EnrollError, NewSetup, QuickUnlock, SavedKeys, VerifyError, b64u, unb64u, vault_id,
 };
 use akdbx::totp::{self, Configuration, code_at, parse_setup};
 use akdbx::{hardware_key, persistence};
@@ -212,8 +212,12 @@ fn quick(request: &Value, known: &mut HashMap<String, QuickUnlock>) -> Value {
                 public_key: &bytes(request, "public_key"),
                 alg: request["alg"].as_i64().expect("a number"),
             };
-            let material = request["material"].is_string().then(|| bytes(request, "material"));
-            match quick.enroll(rp_id, &setup, request["password"].as_str(), material.as_deref()) {
+            let keys = SavedKeys {
+                password: request["password"].as_str().map(|text| text.to_owned().into()),
+                material: request["material"].is_string().then(|| bytes(request, "material").into()),
+                ..SavedKeys::default()
+            };
+            match quick.enroll(rp_id, &setup, &keys) {
                 Ok(()) => json!("saved"),
                 Err(EnrollError::Invalid) => json!("invalid"),
                 Err(EnrollError::Full(reason)) => json!(reason.to_string()),

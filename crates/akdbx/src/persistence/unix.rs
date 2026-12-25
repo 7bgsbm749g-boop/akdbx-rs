@@ -2,7 +2,7 @@
 
 #![allow(clippy::unnecessary_cast)] // The field types differ between Linux and macOS.
 
-use super::{OpenError, Ready, SaveError, open_encrypted, serialize_verified};
+use super::{OpenError, Ready, SaveError, open_unlocked, serialize_verified};
 use crate::json::{self, Object, json};
 use crate::runtime::{self, FOLDER_FLAGS, client_uid, own_uid, serves_another_user};
 use crate::unlock_keys::{UnlockKeys, open_with_keys};
@@ -404,7 +404,7 @@ impl VaultStore {
             password,
             key_bytes.as_ref().map(|key| key.as_slice()),
             keys,
-            open_encrypted,
+            |encrypted, password, material| open_unlocked(encrypted, password, material, keys),
         )?;
         let capsules = versions::archives(&vault, None)?;
         self.check_keyfile()?;
