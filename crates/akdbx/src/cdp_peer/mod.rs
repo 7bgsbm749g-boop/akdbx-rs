@@ -1,7 +1,7 @@
 //! Prove which user owns the server side of a loopback connection, before any byte is written to it.
 //!
 //! A port file can be old: its port can belong to another user now. The kernel names the owner of the other end of this
-//! exact connection. Linux before 6.17 does so only after a process has accepted the connection.
+//! exact connection. Linux does so only after a process has accepted the connection.
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -18,7 +18,11 @@ use std::time::{Duration, Instant};
 pub use windows::verify_lent;
 
 const MAX_TCP_TABLE_BYTES: usize = 64 * 1024 * 1024;
+#[cfg(not(target_os = "linux"))]
 const PEER_SCAN_TIMEOUT: Duration = Duration::from_secs(1);
+/// With the time for the other end to accept, as long as a browser has for the handshake after it.
+#[cfg(target_os = "linux")]
+const PEER_SCAN_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// The kernel's proof is missing, ambiguous, names another user or took too long.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +61,7 @@ pub fn verify_peer(connection: &TcpStream, uid: Option<u32>) -> Result<(), PeerE
     #[cfg(target_os = "linux")]
     on_linux(
         uid.unwrap_or_else(crate::runtime::own_uid),
+        linux::no_number(),
         deadline,
         || linux::ask(local, remote),
         || {
@@ -76,23 +81,25 @@ pub fn verify_peer(connection: &TcpStream, uid: Option<u32>) -> Result<(), PeerE
     in_time(deadline)
 }
 
-/// `ask` asks for the one connection. Without an answer, `read` looks in the table of all connections.
+/// `ask` asks for the one connection. Without an answer, `read` looks in the table of all connections. `no_number`
+/// stands for each user that has no number in the user namespace of this process, so it is no proof.
 #[cfg(target_os = "linux")]
 fn on_linux(
     uid: u32,
+    no_number: u32,
     deadline: Instant,
     mut ask: impl FnMut() -> Option<linux::Server>,
     mut read: impl FnMut() -> Result<linux::Server, PeerError>,
 ) -> Result<(), PeerError> {
-    // In a user namespace, each user without a number of its own there has this one.
-    if uid == linux::NO_NUMBER {
+    if uid == no_number {
         return Err(PeerError);
     }
     // The kernel gives the table in parts. When connections open or close between two parts, a row can be missing,
     // so a table without a proof is read again, at most this often in a row. Each table must hold the whole proof.
     const READS: usize = 3;
-    /// The time until the next look at a connection that no process has accepted.
-    const PAUSE: Duration = Duration::from_micros(200);
+    // The time until the next look at a connection that no process has accepted. Most servers accept at once.
+    const LONGEST_PAUSE: Duration = Duration::from_millis(1);
+    let mut pause = Duration::from_micros(20);
     let (mut reads, mut last) = (0, None);
     loop {
         let server = match ask().map_or_else(&mut read, Ok) {
@@ -105,12 +112,15 @@ fn on_linux(
         };
         reads = 0;
         match server.owner() {
-            // Before Linux 6.17 the kernel looks at the owner first and then at the file number. A process can accept
-            // between the two, and then the answer has its file number with root as the owner. So root counts at the
-            // second answer, which the kernel began after the accept.
-            Some(0 | linux::NO_NUMBER) if last != Some(server) => last = Some(server),
+            // The kernel can look at the owner first and then at the file number. A process can accept between the
+            // two, and then the answer has the new file number with the earlier owner. So an owner counts at the second
+            // equal answer, which the kernel began after the accept.
+            Some(_) if last != Some(server) => last = Some(server),
             Some(owner) => return if owner == uid { Ok(()) } else { Err(PeerError) },
-            None => std::thread::sleep(PAUSE),
+            None => {
+                std::thread::sleep(pause);
+                pause = LONGEST_PAUSE.min(pause * 2);
+            }
         }
         in_time(deadline)?;
     }
@@ -206,32 +216,35 @@ mod tests {
         let server = |uid, inode| linux::Server { uid, inode };
         let check = |uid, answers: &[Option<linux::Server>], rows: &[Result<linux::Server, PeerError>]| {
             let (mut answers, mut rows) = (answers.iter().copied(), rows.iter().copied());
-            on_linux(uid, soon(), || answers.next().unwrap(), || rows.next().unwrap())
+            on_linux(uid, 99, soon(), || answers.next().unwrap(), || rows.next().unwrap())
         };
-        let waits = Some(server(0, 0));
-        check(1000, &[waits, waits, Some(server(1000, 5))], &[]).unwrap();
-        // Root waits too, because the server of another user can accept later, also during an answer.
-        let root = Some(server(0, 5));
-        check(0, &[waits, waits, root, root], &[]).unwrap();
-        for answers in [&[waits, Some(server(1001, 5))][..], &[root, Some(server(1001, 5))]] {
-            assert_eq!(check(0, answers, &[]), Err(PeerError));
-            check(1001, answers, &[]).unwrap();
+        // Before the accept the kernel names root (with any number in a user namespace) or the maker of the listener,
+        // and it can still do so in the answer during the accept.
+        let accepted = Some(server(1001, 5));
+        for earlier in [0, 1000, 1001] {
+            let (waits, during) = (Some(server(earlier, 0)), Some(server(earlier, 5)));
+            for answers in [&[waits, waits, accepted, accepted][..], &[waits, during, accepted, accepted]] {
+                check(1001, answers, &[]).unwrap();
+                for other in [0, 1000, 65534] {
+                    assert_eq!(check(other, answers, &[]), Err(PeerError), "{earlier} {other}");
+                }
+            }
         }
-        assert_eq!(check(1000, &[root, root], &[]), Err(PeerError));
-        // The number that stands for any user of another namespace.
-        let nobody = Some(server(linux::NO_NUMBER, 5));
-        assert_eq!(check(linux::NO_NUMBER, &[nobody, nobody], &[]), Err(PeerError));
-        check(1000, &[nobody, Some(server(1000, 5))], &[]).unwrap();
-        assert_eq!(check(1000, &[Some(server(1001, 0))], &[]), Err(PeerError));
+        let root = Some(server(0, 5));
+        check(0, &[Some(server(0, 0)), root, root], &[]).unwrap();
+        let unknown = Some(server(99, 5));
+        assert_eq!(check(99, &[unknown, unknown], &[]), Err(PeerError));
         // Without an answer the table decides, by the same rule.
-        check(1000, &[None, None], &[Ok(server(0, 0)), Ok(server(1000, 5))]).unwrap();
-        check(1000, &[None; 3], &[Err(PeerError), Err(PeerError), Ok(server(1000, 5))]).unwrap();
+        let (missing, early, found) = (Err(PeerError), Ok(server(0, 0)), Ok(server(1000, 5)));
+        check(1000, &[None; 3], &[early, found, found]).unwrap();
+        check(1000, &[None, Some(server(1000, 5))], &[found]).unwrap();
+        check(1000, &[None; 4], &[missing, missing, found, found]).unwrap();
         assert_eq!(check(1000, &[None; 3], &[Err(PeerError); 3]), Err(PeerError));
-        let (missing, early) = (Err(PeerError), Ok(server(0, 0)));
-        let slow = [missing, early, missing, early, missing, missing, Ok(server(1000, 5))];
-        check(1000, &[None; 7], &slow).unwrap();
+        let slow = [missing, early, missing, early, missing, missing, found, missing, found];
+        check(1000, &[None; 9], &slow).unwrap();
+        // A server that never accepts.
         let end = Instant::now() + Duration::from_millis(5);
-        assert_eq!(on_linux(0, end, || waits, || unreachable!()), Err(PeerError));
+        assert_eq!(on_linux(1000, 99, end, || Some(server(1000, 0)), || unreachable!()), Err(PeerError));
     }
 
     #[cfg(target_os = "linux")]

@@ -50,7 +50,11 @@ fn question(server: u16, client: u16) -> [u8; QUESTION_ENDS + IDENTITY] {
 }
 
 /// The number of each user that has none in the user namespace of this process.
-pub const NO_NUMBER: u32 = 65534;
+pub fn no_number() -> u32 {
+    const DEFAULT: u32 = 65534;
+    let text = std::fs::read_to_string("/proc/sys/kernel/overflowuid").unwrap_or_default();
+    text.trim().parse().unwrap_or(DEFAULT)
+}
 
 /// The server side of a connection: its owner, and its file number, which is 0 until a process accepts the connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,10 +64,10 @@ pub struct Server {
 }
 
 impl Server {
-    /// The owner. `None` when the kernel does not name it yet: before Linux 6.17 the owner is root until a process
-    /// accepts the connection. In a user namespace root can be the user without a number.
+    /// The owner. `None` until a process accepts the connection: until then the kernel names root, or from Linux 6.17
+    /// the user who made the listening socket. The process that accepts can belong to another user.
     pub fn owner(self) -> Option<u32> {
-        (self.inode != 0 || !matches!(self.uid, 0 | NO_NUMBER)).then_some(self.uid)
+        (self.inode != 0).then_some(self.uid)
     }
 }
 
@@ -112,6 +116,7 @@ mod tests {
         let Some(server) = ask(local, remote) else {
             // Some systems do not have the module, or do not allow the question.
             assert!(!Path::new("/sys/module/tcp_diag").exists(), "no answer, but the module is there");
+            eprintln!("SKIP: this system does not answer questions about one connection");
             return;
         };
         // The file number tells the server side from the other end, which belongs to the same user here.
@@ -126,11 +131,10 @@ mod tests {
     }
 
     #[test]
-    fn root_is_the_owner_only_of_an_accepted_connection() {
+    fn an_owner_needs_an_accepted_connection() {
         let owner = |uid, inode| Server { uid, inode }.owner();
-        assert_eq!((owner(0, 0), owner(NO_NUMBER, 0)), (None, None));
-        assert_eq!((owner(0, 7), owner(NO_NUMBER, 7)), (Some(0), Some(NO_NUMBER)));
-        assert_eq!((owner(1000, 0), owner(1000, 7)), (Some(1000), Some(1000)));
+        assert_eq!((owner(0, 0), owner(1000, 0)), (None, None));
+        assert_eq!((owner(0, 7), owner(1000, 7)), (Some(0), Some(1000)));
     }
 
     #[test]
