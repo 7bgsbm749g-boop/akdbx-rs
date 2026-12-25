@@ -301,8 +301,8 @@ fn a_card_is_asked_only_with_time_for_its_touch() {
     assert_eq!(ask(&fake, CARD_WAIT - Duration::from_secs(1)), Err(NOT_TOUCHED));
     assert_eq!(fake.cards[0].asked.get(), 0);
     // Slot 2 answers slowly, so no time is left for slot 1.
-    fake.cards[0].slow = Duration::from_millis(400);
-    let result = ask(&fake, CARD_WAIT + Duration::from_millis(200));
+    fake.cards[0].slow = Duration::from_millis(2500);
+    let result = ask(&fake, CARD_WAIT + Duration::from_secs(2));
     assert_eq!(result, Ok((vec![expected(&SECRET)], false)));
 }
 
