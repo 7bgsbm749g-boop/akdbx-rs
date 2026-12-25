@@ -706,22 +706,23 @@ password. A key that is not found, not touched in time or not set up for
 challenge-response gets a `409` page that says so, and the attempt does not
 count; nor does a search that ran out of time before every slot answered. A
 USB YubiKey is also a smart card reader: akdbx matches the two by serial
-number, so the key flashes only once. On Linux, the user who runs akdbx needs access to the key's `hidraw`
-device (the udev rule that the key's maker ships); on macOS, a key on USB
-needs Input Monitoring for the app that runs akdbx.
+number, so the key flashes only once. On Linux, the user who runs akdbx needs
+access to the key's `hidraw` device (the udev rule that the key's maker
+ships); on macOS, a key on USB needs Input Monitoring for the app that runs
+akdbx.
 
 A vault keeps its KDF seed when the broker saves it; the master seed, the IVs
 and the key of the protected fields still change on every save. For a vault
 unlocked with a hardware key this seed is the challenge: with a new one every
 save would need a new touch of the key, and the broker holds only the
 response. Other KeePass apps then open the saved vault with the same key. For
-every other vault it makes a save fast, because the slow key derivation runs
-only for a file with another seed. Before a save, the broker checks that the
-key in its memory still opens the file on the disk. A merge source must open
-with the same keys, so a merge from a vault with another challenge is refused.
-If the vault file changed after the page opened (another app saved it with a
-new challenge), the page asks for the key again and the attempt does not
-count. A KDBX 3 or AES-KDF vault shows no hardware
+every other vault it makes a save fast: the slow key derivation runs at the
+unlock, and after that only for a file with another seed. Before a save, the
+broker checks that the key in its memory still opens the file on the disk. A
+merge source must open with the same keys, so a merge from a vault with
+another challenge is refused. If the vault file changed after the page opened
+(another app saved it with a new challenge), the page asks for the key again
+and the attempt does not count. A KDBX 3 or AES-KDF vault shows no hardware
 key field: those mix the response in another way.
 
 ## Unlock with a security key or passkey

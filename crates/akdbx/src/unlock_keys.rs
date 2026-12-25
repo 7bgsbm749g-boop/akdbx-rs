@@ -252,9 +252,18 @@ mod tests {
             String::from_utf8(material.to_vec()).unwrap()
         };
         let start = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><KeyFile><Meta><Version>2.0</Version>";
-        let marker = "<Generator>akdbx challenge-response</Generator></Meta><Key><Data Hash=\"";
-        assert!(text(None, Some(&[5; 20])).starts_with(&format!("{start}{marker}")));
-        assert!(text(Some(b"key file"), Some(&[5; 20])).starts_with(&format!("{start}{marker}")));
+        let marker = "<Generator>akdbx challenge-response</Generator>";
+        let file = "49FA4F610A5B1E8F4FC2324CDFA03ACD797BAC470233355F93512CDB34E1014E";
+        let response = "1FEB94D49848F44EF7A01DE00DFCE695F438DA4EAF1BAC2C6CD48CBB743742F2";
+        let end = |check: &str, key: &str| {
+            format!("</Meta><Key><Data Hash=\"{check}\">{key}</Data></Key></KeyFile>")
+        };
+        assert_eq!(text(None, Some(&[5; 20])), format!("{start}{marker}{}", end("46C5F60D", response)));
+        assert_eq!(
+            text(Some(b"key file"), Some(&[5; 20])),
+            format!("{start}{marker}{}", end("06AA1A1F", &format!("{file}{response}")))
+        );
+        assert_eq!(text(Some(b"key file"), None), format!("{start}{}", end("951B4D03", file)));
     }
 
     #[test]
