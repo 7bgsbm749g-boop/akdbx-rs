@@ -288,6 +288,7 @@ class Broker:
                 return self.started
             except (OSError, struct.error):
                 if self.process.poll() is not None or time.perf_counter() - start > 60:
+                    self.process.kill()
                     raise SystemExit('the broker does not start: ' + (self.folder / 'broker.log').read_text()) from None
                 time.sleep(0.001)
 
@@ -352,19 +353,22 @@ def token(url):
     return urlsplit(url).query.partition('=')[2]
 
 
-def stop_all(brokers):
-    """Stop each broker, also when another one does not stop."""
+@contextlib.contextmanager
+def running(options, start):
+    """A broker for each side. All that started are stopped, also when another one does not start or stop."""
     with contextlib.ExitStack() as last:
-        for broker in brokers:
-            last.callback(broker.stop)
+        brokers = {}
+        for side in SIDES:
+            brokers[side] = start(getattr(options, side), side)
+            last.callback(brokers[side].stop)
+        yield brokers
 
 
 def measure_broker(options, results, folder):
     """Requests to an open broker. A save writes the vault file and proves the written file."""
     make_vault(folder / 'vault.kdbx', options.entries, ('argon2d', 10, 64, 2))
-    brokers = {side: Broker(getattr(options, side), folder / side, folder / 'vault.kdbx', '--ssh-agent') for side in SIDES}
     label = f' ({options.entries} entries)'
-    try:
+    with running(options, lambda program, side: Broker(program, folder / side, folder / 'vault.kdbx', '--ssh-agent')) as brokers:
         for broker in brokers.values():
             broker.unlock()
         middle = f'Site {options.entries // 2}'
@@ -460,8 +464,6 @@ def measure_broker(options, results, folder):
                 if not brokers[side].good(action='ping')['locked']:
                     results.add('lock' + label, side, timed(brokers[side].good, action='lock')[0])
                 results.add('unlock' + label, side, brokers[side].unlock())
-    finally:
-        stop_all(brokers.values())
 
 
 def measure_agent(options, results, brokers, label):
@@ -519,14 +521,11 @@ KDF_KINDS = {'Argon2d 64 MiB, 10 passes, 2 lanes': ('argon2d', 10, 64, 2), 'Argo
 def measure_unlock(options, results, folder):
     for number, (name, kdf) in enumerate(KDF_KINDS.items()):
         make_vault(folder / f'{number}.kdbx', 20, kdf)
-        brokers = {side: Broker(getattr(options, side), folder / f'{side}-{number}', folder / f'{number}.kdbx') for side in SIDES}
-        try:
+        with running(options, lambda program, side: Broker(program, folder / f'{side}-{number}', folder / f'{number}.kdbx')) as brokers:
             for _, order in turns(options.repeats or 7):
                 for side in order:
                     results.add(f'unlock: {name}', side, brokers[side].unlock())
                     brokers[side].good(action='lock')
-        finally:
-            stop_all(brokers.values())
 
 
 # ----- start, memory and idle load -----
@@ -544,8 +543,7 @@ def installed_size(program):
 
 def measure_resources(options, results, folder):
     make_vault(folder / 'vault.kdbx', 1000, ('argon2d', 10, 64, 2))
-    brokers = {side: Broker(getattr(options, side), folder / side, folder / 'vault.kdbx') for side in SIDES}
-    try:
+    with running(options, lambda program, side: Broker(program, folder / side, folder / 'vault.kdbx')) as brokers:
         for index, order in turns(options.repeats or 9):
             for side in order:
                 results.add('broker stops', side, brokers[side].stop())
@@ -565,8 +563,6 @@ def measure_resources(options, results, folder):
         time.sleep(20)
         for side, broker in brokers.items():
             results.value('processor time of an idle broker in 20 s', side, (broker.load() - before[side]) * 1000, 'ms')
-    finally:
-        stop_all(brokers.values())
     for side in SIDES:
         results.value('size of the installed files', side, installed_size(getattr(options, side)), 'MB')
         if Path('/usr/bin/time').exists():
