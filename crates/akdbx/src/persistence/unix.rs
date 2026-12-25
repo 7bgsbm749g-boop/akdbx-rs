@@ -548,6 +548,9 @@ impl VaultStore {
         if self.check_merge_recovery(folder).is_err() {
             // The folder can have changed since it was opened. That is no reason to refuse every later save.
             let folder = self.directory(true)?;
+            if !Self::can_write(folder.as_fd()) {
+                return Ok(false);
+            }
             if self.check_merge_recovery(folder.as_fd()).is_err() {
                 self.require_recovery();
             }

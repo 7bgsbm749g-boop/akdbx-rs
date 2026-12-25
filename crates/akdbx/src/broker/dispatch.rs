@@ -694,4 +694,33 @@ mod tests {
         let status = bench.ask(json!({"action": "ping"}));
         assert_eq!((&status["merge_available"], &status["writes_available"]), (&json!(false), &json!(false)));
     }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_short_change_of_the_folder_does_not_block_later_saves() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::Instant;
+        let bench = Bench::new();
+        let folder = bench.path.parent().unwrap();
+        let mode = |mode| std::fs::set_permissions(folder, PermissionsExt::from_mode(mode)).unwrap();
+        let ask = || bench.ask(json!({"action": "ping"}));
+        let start = Instant::now();
+        (0..20).for_each(|_| _ = ask());
+        let usual = start.elapsed() / 20;
+        for round in 0..600 {
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let start = Instant::now();
+                    while start.elapsed() < (usual * (round % 100)) / 80 {
+                        std::hint::spin_loop();
+                    }
+                    mode([0o600, 0o400, 0o300][round as usize % 3]);
+                    std::thread::sleep(usual / 5);
+                    mode(0o700);
+                });
+                ask();
+            });
+            assert_eq!(ask()["writes_available"], json!(true), "{round}");
+        }
+    }
 }

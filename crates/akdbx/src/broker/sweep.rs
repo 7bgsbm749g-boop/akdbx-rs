@@ -27,7 +27,8 @@ impl Broker {
             || self.sms.is_holding()
     }
 
-    /// Discard what has expired until `stopped`. [`Thread::unpark`] ends a wait of this thread.
+    /// Discard what has expired until `stopped`. [`Thread::unpark`] ends a wait of this thread. Only one thread
+    /// of a broker does this: a request wakes the last one that began.
     pub(crate) fn sweep(&self, stopped: &dyn Fn() -> bool) {
         *self.sweeper.thread.lock() = Some(thread::current());
         while !stopped() {
@@ -45,7 +46,7 @@ impl Broker {
         }
     }
 
-    /// Call this after each request, which can have left something that expires.
+    /// Call this after each work that can have left something that expires.
     pub(crate) fn wake_sweeper(&self) {
         if self.sweeper.resting.load(Ordering::SeqCst)
             && self.holds_for_a_time()
@@ -53,6 +54,11 @@ impl Broker {
         {
             thread.unpark();
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_sweeper_resting(&self) -> bool {
+        self.sweeper.resting.load(Ordering::SeqCst)
     }
 }
 
@@ -80,7 +86,7 @@ mod tests {
         let stop = stopped.clone();
         let sweeper = broker.clone();
         let thread = thread::spawn(move || sweeper.sweep(&|| stop.load(Ordering::SeqCst)));
-        let resting = || broker.sweeper.resting.load(Ordering::SeqCst);
+        let resting = || broker.is_sweeper_resting();
         until("rest at the start", resting);
         // A request that leaves nothing does not wake it.
         assert_eq!(bench.ask(json!({"action": "ping"}))["ok"], true);
