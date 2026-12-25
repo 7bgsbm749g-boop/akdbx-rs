@@ -24,7 +24,7 @@ pub fn encode64(data: &[u8]) -> String {
 }
 
 /// Strict Base64: no other character, and the right padding. Unused bits in the last character do
-/// not matter, as in Python.
+/// not matter.
 pub fn decode64(text: &str) -> Option<Vec<u8>> {
     const ENGINE: GeneralPurpose = GeneralPurpose::new(
         &alphabet::STANDARD,

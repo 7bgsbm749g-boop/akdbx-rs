@@ -165,7 +165,7 @@ pub(crate) fn uuid(text: Option<&str>) -> Result<Option<Uuid>> {
 
 /// The text of an element that has no child and only these attributes.
 pub(crate) fn leaf<'d>(doc: &'d Document, node: NodeId, attributes: &[&str]) -> Result<&'d str> {
-    let known = doc.attributes(node).iter().all(|(name, _)| attributes.contains(&name.as_str()));
+    let known = doc.attributes(node).all(|(name, _)| attributes.contains(&name));
     if !doc.children(node).is_empty() || !known {
         return Err(unsupported_structure());
     }
@@ -233,7 +233,7 @@ fn pairs<'d>(
         let (Some(key), Some(value), true, 2) = (
             doc.child(node, "Key"),
             doc.child(node, "Value"),
-            doc.attributes(node).is_empty(),
+            !doc.has_attributes(node),
             doc.children(node).len(),
         ) else {
             return Err(unsupported_structure());
@@ -288,7 +288,7 @@ fn times(vault: &Vault, entry: Entry) -> Result<(DateTime<Utc>, bool, Option<Dat
     let doc = vault.doc();
     let nodes: Vec<NodeId> = doc.children_named(entry.0, "Times").collect();
     let [node] = nodes[..] else { return Err(unsupported_times()) };
-    if !doc.attributes(node).is_empty() {
+    if doc.has_attributes(node) {
         return Err(unsupported_times());
     }
     let mut seen = HashSet::new();
@@ -296,7 +296,7 @@ fn times(vault: &Vault, entry: Entry) -> Result<(DateTime<Utc>, bool, Option<Dat
         let tag = doc.tag(child);
         if !TIME_FIELDS.contains(&tag)
             || !seen.insert(tag)
-            || !doc.attributes(child).is_empty()
+            || doc.has_attributes(child)
             || !doc.children(child).is_empty()
         {
             return Err(unsupported_times());
@@ -318,7 +318,7 @@ pub(crate) fn custom_data(vault: &Vault, owner: NodeId) -> Result<BTreeMap<&str,
     }
     let mut values = BTreeMap::new();
     for container in containers {
-        if !doc.attributes(container).is_empty() {
+        if doc.has_attributes(container) {
             return Err(unsupported_structure());
         }
         for item in doc.children(container).iter().copied().filter(|item| doc.is_element(*item)) {
@@ -344,7 +344,7 @@ fn custom_item(doc: &Document, item: NodeId) -> Option<(NodeId, NodeId)> {
         !doc.is_element(*child) || matches!(doc.tag(*child), "Key" | "Value" | "LastModificationTime")
     });
     let valid = doc.tag(item) == "Item"
-        && doc.attributes(item).is_empty()
+        && !doc.has_attributes(item)
         && (count("Key"), count("Value")) == (1, 1)
         && count("LastModificationTime") <= 1
         && known;
@@ -394,7 +394,7 @@ fn normalize_number(doc: &mut Document, node: NodeId) -> Result<()> {
 fn metadata(vault: &Vault, entry: Entry) -> Result<(Value, bool)> {
     let mut doc = versions::record(vault, entry);
     let root = doc.root();
-    let unknown = !doc.attributes(root).is_empty()
+    let unknown = doc.has_attributes(root)
         || doc.children(root).iter().any(|child| doc.is_element(*child) && !KNOWN.contains(&doc.tag(*child)));
     let mut quality = true;
     for child in doc.children(root) {

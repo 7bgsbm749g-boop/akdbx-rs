@@ -86,7 +86,9 @@ fn snapshot(target: &mut Document, source: Option<&Document>, node: NodeId) -> N
         let kept = |child: &NodeId| !matches!(doc.tag(*child), "Entry" | "Group" | "History");
         let children: Vec<NodeId> = doc.children(node).iter().copied().filter(kept).collect();
         let text = doc.text(node).map(str::to_owned);
-        (doc.tag(node).to_owned(), text, doc.attributes(node).to_vec(), children)
+        let attributes: Vec<_> =
+            doc.attributes(node).map(|(name, value)| (name.to_owned(), value.to_owned())).collect();
+        (doc.tag(node).to_owned(), text, attributes, children)
     };
     let result = target.create(&tag);
     for (name, value) in &attributes {

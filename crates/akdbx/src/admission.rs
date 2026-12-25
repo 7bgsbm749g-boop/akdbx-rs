@@ -160,8 +160,7 @@ pub(crate) fn group_defaults(doc: &mut Document, major: u16) -> Result<()> {
             doc.discard(node);
         }
     }
-    let times =
-        doc.child(root, "Times").filter(|node| doc.attributes(*node).is_empty()).ok_or_else(unsupported)?;
+    let times = doc.child(root, "Times").filter(|node| !doc.has_attributes(*node)).ok_or_else(unsupported)?;
     let mut seen = HashSet::new();
     for child in doc.children(times).to_vec() {
         let tag = doc.tag(child).to_owned();
@@ -184,7 +183,7 @@ pub(crate) fn group_defaults(doc: &mut Document, major: u16) -> Result<()> {
         return Err(unsupported());
     }
     let Some(custom) = doc.child(root, "CustomData") else { return Ok(()) };
-    if !doc.attributes(custom).is_empty() || !doc.text(custom).unwrap_or("").trim().is_empty() {
+    if doc.has_attributes(custom) || !doc.text(custom).unwrap_or("").trim().is_empty() {
         return Err(unsupported());
     }
     let mut keys = HashSet::new();
@@ -193,7 +192,7 @@ pub(crate) fn group_defaults(doc: &mut Document, major: u16) -> Result<()> {
         let children = doc.children(item).len();
         let clocks = count("LastModificationTime");
         if doc.tag(item) != "Item"
-            || !doc.attributes(item).is_empty()
+            || doc.has_attributes(item)
             || (count("Key"), count("Value")) != (1, 1)
             || clocks > 1
             || children != 2 + clocks
@@ -355,10 +354,10 @@ fn deleted(vault: &Vault) -> Result<HashMap<&str, DateTime<Utc>>> {
         let identity = doc.find_text(node, "UUID");
         let (Some(identity), Some(_)) = (identity, uuid(identity)?) else { return Err(unsupported()) };
         let children = doc.children(node);
-        let plain = |child: &NodeId| doc.attributes(*child).is_empty() && doc.children(*child).is_empty();
+        let plain = |child: &NodeId| !doc.has_attributes(*child) && doc.children(*child).is_empty();
         if result.contains_key(identity)
             || children.len() != 2
-            || !doc.attributes(node).is_empty()
+            || doc.has_attributes(node)
             || doc.child(node, "DeletionTime").is_none()
             || !children.iter().all(plain)
         {
@@ -386,7 +385,7 @@ fn check_structure(vault: &Vault) -> Result<()> {
         for node in nodes.iter().copied().filter(|node| *node != root && doc.tag(*node) == tag) {
             let identities: Vec<NodeId> = doc.children_named(node, "UUID").collect();
             let [identity] = identities[..] else { return Err(unsupported()) };
-            if !doc.attributes(identity).is_empty()
+            if doc.has_attributes(identity)
                 || !doc.children(identity).is_empty()
                 || uuid(doc.text(identity))?.is_none()
                 || doc.children_named(node, "Times").count() != 1

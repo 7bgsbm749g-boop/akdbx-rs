@@ -195,18 +195,9 @@ impl Vault {
         self.doc().find(self.doc().root(), "Root/Group").map(Group)
     }
 
+    /// The elements with a tag that are not in a history: a vault has many more old versions than entries.
     fn all(&self, tag: &str) -> Vec<NodeId> {
-        let doc = self.doc();
-        // Walk without the history: a vault has many more old versions than entries.
-        let mut found = Vec::new();
-        let mut stack = vec![doc.root()];
-        while let Some(node) = stack.pop() {
-            if doc.tag(node) == tag {
-                found.push(node);
-            }
-            stack.extend(doc.children(node).iter().rev().filter(|child| doc.tag(**child) != "History"));
-        }
-        found
+        self.doc().elements_outside(tag, "History")
     }
 
     /// Every group, the root group first.
@@ -220,11 +211,22 @@ impl Vault {
     }
 
     pub fn find_entry(&self, uuid: Uuid) -> Option<Entry> {
-        self.entries().into_iter().find(|entry| entry.uuid(self) == Some(uuid))
+        self.find_uuid("Entry", uuid).map(Entry)
     }
 
     pub fn find_group(&self, uuid: Uuid) -> Option<Group> {
-        self.groups().into_iter().find(|group| group.uuid(self) == Some(uuid))
+        self.find_uuid("Group", uuid).map(Group)
+    }
+
+    fn find_uuid(&self, tag: &str, uuid: Uuid) -> Option<NodeId> {
+        let doc = self.doc();
+        let wanted = encode64(uuid.as_bytes());
+        self.all(tag).into_iter().find(|node| {
+            let Some(text) = doc.child(*node, "UUID").and_then(|node| doc.text(node)) else { return false };
+            // The first 20 letters are the first 15 bytes. Text of this length with another one is another identifier.
+            let other = text.len() == wanted.len() && text.as_bytes()[..20] != wanted.as_bytes()[..20];
+            !other && Entry(*node).uuid(self) == Some(uuid)
+        })
     }
 
     pub fn recycle_bin(&self) -> Option<Group> {

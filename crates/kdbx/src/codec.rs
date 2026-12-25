@@ -1,7 +1,7 @@
 //! The outer file format: headers, key derivation, encryption and integrity checks.
 
 use crate::keyfile;
-use crate::xml::{Document, valid_text};
+use crate::xml::{Document, NodeId, Output, valid_text};
 use crate::{decode64_lenient, encode64};
 use aes::cipher::block_padding::Pkcs7;
 use aes::cipher::{
@@ -544,46 +544,46 @@ fn stream(kind: StreamKind, key: &[u8]) -> Option<Box<dyn StreamCipher>> {
     }
 }
 
-fn protected_values(document: &Document) -> Vec<crate::NodeId> {
-    document
-        .descendants(document.root())
-        .into_iter()
-        .filter(|node| {
-            document.tag(*node) == "Value" && document.attribute(*node, "Protected") == Some("True")
-        })
-        .collect()
+/// True for a value that the inner stream encrypts.
+fn is_protected(document: &Document, node: NodeId) -> bool {
+    document.has_attributes(node)
+        && document.tag(node) == "Value"
+        && document.attribute(node, "Protected") == Some("True")
 }
 
 fn unprotect(document: &mut Document, cipher: Option<Box<dyn StreamCipher>>) -> Result<(), Error> {
+    let nodes = document.descendants(document.root());
     if let Some(mut cipher) = cipher {
-        for node in protected_values(document) {
-            let Some(text) = document.text(node) else { continue };
+        for node in &nodes {
+            if !is_protected(document, *node) {
+                continue;
+            }
+            let Some(text) = document.text(*node) else { continue };
             let mut data = Zeroizing::new(decode64_lenient(text).ok_or(Error::ProtectedFields)?);
             cipher.apply_keystream(&mut data);
             // Text that XML cannot hold would be lost at the next save: refuse the vault instead.
             let text = std::str::from_utf8(&data).ok().filter(|text| valid_text(text));
-            document.set_text(node, Some(text.ok_or(Error::ProtectedFields)?));
+            document.set_text(*node, Some(text.ok_or(Error::ProtectedFields)?));
         }
     }
     // Another spelling of the flag marks a value that this reader left encrypted.
-    let unclear = document.descendants(document.root()).into_iter().any(|node| {
-        document.tag(node) == "Value"
+    let unclear = nodes.into_iter().any(|node| {
+        document.has_attributes(node)
+            && document.tag(node) == "Value"
             && document.attribute(node, "Protected").is_some_and(|flag| flag != "True" && flag != "False")
     });
     if unclear { Err(Error::ProtectedFields) } else { Ok(()) }
 }
 
-fn protect(document: &Document, cipher: Option<Box<dyn StreamCipher>>) -> Document {
-    let mut document = document.clone();
-    if let Some(mut cipher) = cipher {
-        for node in protected_values(&document) {
-            let Some(text) = document.text(node) else { continue };
-            let mut data = text.as_bytes().to_vec();
-            cipher.apply_keystream(&mut data);
-            document.set_text(node, Some(&encode64(&data)));
-        }
-    }
-    document
+/// Write the XML with its protected values encrypted.
+fn write_protected(document: &Document, cipher: Option<Box<dyn StreamCipher>>, output: &mut Output) {
+    let Some(mut cipher) = cipher else { return document.write(output, &mut |_, _| None) };
+    document.write(output, &mut |document, node| {
+        let text = document.text(node).filter(|_| is_protected(document, node))?;
+        let mut data = Zeroizing::new(text.as_bytes().to_vec());
+        cipher.apply_keystream(&mut data);
+        Some(encode64(&data))
+    });
 }
 
 pub(crate) fn random(size: usize) -> Result<Vec<u8>, Error> {
@@ -868,11 +868,11 @@ pub(crate) fn save(
         let (sum, mac) = (Sha256::digest(&output).to_vec(), keys.header(&output));
         output.extend(sum);
         output.extend(mac);
-        let mut payload = Zeroizing::new(Vec::new());
-        let item = |payload: &mut Vec<u8>, id: u8, value: &[u8]| {
-            payload.push(id);
-            payload.extend((value.len() as u32).to_le_bytes());
-            payload.extend(value);
+        let mut payload = Output::default();
+        let item = |payload: &mut Output, id: u8, value: &[u8]| {
+            payload.push(&[id]);
+            payload.push(&(value.len() as u32).to_le_bytes());
+            payload.push(value);
         };
         for (id, value) in content.inner.items.iter().filter(|item| item.0 != 0) {
             item(&mut payload, *id, value);
@@ -881,9 +881,8 @@ pub(crate) fn save(
             item(&mut payload, 3, value);
         }
         item(&mut payload, 0, b"");
-        payload.extend(
-            Zeroizing::new(protect(&content.document, inner_stream(&content.inner)?).to_bytes()).iter(),
-        );
+        write_protected(&content.document, inner_stream(&content.inner)?, &mut payload);
+        let mut payload = payload.finish();
         if content.header.compressed()? {
             payload = Zeroizing::new(gzip(&payload));
         }
@@ -906,7 +905,9 @@ pub(crate) fn save(
         }
     }
     let kind = stream_kind(header.get(field::STREAM_ID)?)?;
-    let mut data = Zeroizing::new(protect(document, stream(kind, header.get(field::STREAM_KEY)?)).to_bytes());
+    let mut data = Output::default();
+    write_protected(document, stream(kind, header.get(field::STREAM_KEY)?), &mut data);
+    let mut data = data.finish();
     if header.compressed()? {
         data = Zeroizing::new(gzip(&data));
     }
