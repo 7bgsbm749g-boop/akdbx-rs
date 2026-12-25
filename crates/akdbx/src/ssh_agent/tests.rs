@@ -124,8 +124,12 @@ fn the_socket_is_private_single_and_removed_at_the_end() {
     assert_eq!(client.read(&mut [0; 1]).unwrap(), 0);
     server.stop();
     assert!(!endpoint.exists());
-    AgentServer::start(&endpoint, test.broker.clone()).unwrap();
-    assert!(!endpoint.exists());
+    // A program that another test starts now has a copy of the lock until it runs.
+    let again = (0..500).any(|_| {
+        std::thread::sleep(Duration::from_millis(2));
+        AgentServer::start(&endpoint, test.broker.clone()).is_ok()
+    });
+    assert!(again && !endpoint.exists());
 }
 
 #[test]
