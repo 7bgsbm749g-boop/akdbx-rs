@@ -7,8 +7,7 @@
 //! The KDBX 4 composite key with a hardware key is `SHA-256(SHA-256(password) || key-file key ||
 //! SHA-256(response))`, and the challenge is the key derivation seed. The codec hashes
 //! `SHA-256(password) || key-file key`, so it gets a key file in memory whose key is `key-file key ||
-//! SHA-256(response)`. That key file has a marker: a vault opened with it keeps its seed on a save, because
-//! a new seed needs a new touch of the key. Only KDBX 4 vaults with an Argon2 key derivation work this way.
+//! SHA-256(response)`. Only KDBX 4 vaults with an Argon2 key derivation work this way.
 
 use crate::hardware_key::{self, HardwareKeyError};
 use crate::persistence::OpenError;
@@ -25,9 +24,12 @@ pub const KEYFILE_LIMIT: usize = 1024 * 1024;
 pub const RESPONSE_BYTES: usize = 20;
 /// A key may answer on both slots, and a user may have several keys.
 pub const MAX_RESPONSES: usize = 4;
-/// The first bytes of the key file in memory that joins the parts of a key.
-const KEY_FILE: &str =
-    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><KeyFile><Meta><Version>2.0</Version></Meta>";
+/// The first bytes of the key file in memory that carries a hardware key response. Quick unlock and a restart keep
+/// such a key file, and compare it byte for byte. Other versions of the broker know by these bytes that a save must
+/// keep the seed of the key derivation, which is the challenge of the key.
+const MARKER: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><KeyFile><Meta><Version>2.0</Version>\
+                      <Generator>akdbx challenge-response</Generator></Meta>";
+const PLAIN: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><KeyFile><Meta><Version>2.0</Version></Meta>";
 const HEADER_LIMIT: u64 = 1024 * 1024;
 const SEARCH_INCOMPLETE: HardwareKeyError = HardwareKeyError(
     "the hardware key search ran out of time; try again and touch the key as soon as it flashes",
@@ -98,7 +100,14 @@ pub fn key_material(keyfile: Option<&[u8]>, response: Option<&[u8]>) -> Result<O
     let hex = |data: &[u8]| Zeroizing::new(data.iter().map(|b| format!("{b:02X}")).collect::<String>());
     let check = hex(&Sha256::digest(&key)[..4]);
     let mut material = Zeroizing::new(Vec::with_capacity(512));
-    for part in [KEY_FILE, "<Key><Data Hash=\"", &check, "\">", &hex(&key), "</Data></Key></KeyFile>"] {
+    for part in [
+        if response.is_some() { MARKER } else { PLAIN },
+        "<Key><Data Hash=\"",
+        &check,
+        "\">",
+        &hex(&key),
+        "</Data></Key></KeyFile>",
+    ] {
         material.extend_from_slice(part.as_bytes());
     }
     Ok(Some(material))
@@ -234,6 +243,18 @@ mod tests {
             open_with_keys(&data, Some("p"), None, Some(&keys), open),
             Err(OpenError::ChallengeChanged)
         ));
+    }
+
+    #[test]
+    fn key_material_has_the_same_bytes_in_every_version() {
+        let text = |keyfile, response| {
+            let material = key_material(keyfile, response).unwrap().unwrap();
+            String::from_utf8(material.to_vec()).unwrap()
+        };
+        let start = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><KeyFile><Meta><Version>2.0</Version>";
+        let marker = "<Generator>akdbx challenge-response</Generator></Meta><Key><Data Hash=\"";
+        assert!(text(None, Some(&[5; 20])).starts_with(&format!("{start}{marker}")));
+        assert!(text(Some(b"key file"), Some(&[5; 20])).starts_with(&format!("{start}{marker}")));
     }
 
     #[test]

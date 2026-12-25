@@ -217,7 +217,7 @@ impl Header {
         Ok((Header { minor, major, items }, data.len() - reader.0.len()))
     }
 
-    /// The header of a new vault. The seeds are set at each save.
+    /// The header of a new vault. Each save sets new seeds, but the one of the key derivation stays.
     pub fn new(major: u16, cipher: Cipher, kdf: Kdf) -> Result<Header, Error> {
         let id = match cipher {
             Cipher::Aes256 => AES_ID,
@@ -717,7 +717,8 @@ pub(crate) fn open(
     let composite = keyfile::composite(password, keyfile).ok_or(Error::Credentials)?;
     let kdf = image.header.kdf()?;
     let known = known.iter().find(|key| key.kdf == kdf && same(&key.composite, &composite));
-    let known = known.map(|key| (image.open(&key.transformed), (*key).clone()));
+    // Copy the key first: what opens the file is then what a later save encrypts with.
+    let known = known.map(|key| (*key).clone()).map(|key| (image.open(&key.transformed), key));
     let (opened, key) = match known {
         Some((opened, key)) if !matches!(opened, Err(Error::Credentials)) => (opened, key),
         // Also after a fault in the memory of the known key.
@@ -736,16 +737,14 @@ pub(crate) fn open(
 /// that opens the new bytes also has to open `current`, the file that the content comes from.
 pub(crate) fn save_and_open(content: &mut Content, current: &[u8]) -> Result<(Vec<u8>, Content), Error> {
     let key = content.key.clone().ok_or(Error::Credentials)?;
-    let proven = |image: &Image| {
-        if image.header.kdf()? != key.kdf {
-            return Err(Error::Credentials);
-        }
-        image.check_key(&key.transformed)
-    };
-    proven(&Image::parse(current)?)?;
+    let has_seed =
+        |image: &Image| if image.header.kdf()? == key.kdf { Ok(()) } else { Err(Error::Credentials) };
+    let image = Image::parse(current)?;
+    has_seed(&image)?;
+    image.check_key(&key.transformed)?;
     let encrypted = save(content, None, None)?;
     let image = Image::parse(&encrypted)?;
-    proven(&image)?;
+    has_seed(&image)?;
     let (inner, document) = image.open(&key.transformed)?;
     let opened = Content { header: image.header, inner, document, key: Some(key) };
     Ok((encrypted, opened))
@@ -834,9 +833,9 @@ fn inner_stream(inner: &Inner) -> Result<Option<Box<dyn StreamCipher>>, Error> {
 
 /// Encrypt with a fresh master seed, IV and stream key.
 ///
-/// The seed of the key derivation stays, and with it the derived key. It is random and belongs to this password alone,
-/// so it still makes every guess cost one key derivation. The encryption keys come from the fresh master seed. The seed
-/// is also the challenge of a hardware key: a new one would need a touch of that key at each save.
+/// The seed of the key derivation stays, and with it the derived key: each guess of the password still costs one key
+/// derivation, whatever the number of saved versions. The encryption keys come from the fresh master seed. The seed is
+/// also the challenge of a hardware key: a new one would need a touch of that key at each save.
 pub(crate) fn save(
     content: &mut Content,
     password: Option<&str>,

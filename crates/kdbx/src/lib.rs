@@ -1,7 +1,7 @@
 //! KDBX 3.1 and 4.x: the encrypted file, its XML tree and the entries in it.
 //!
 //! The crate writes no file. It turns encrypted bytes into a [`Vault`] and back, and each save gets
-//! fresh seeds.
+//! fresh encryption keys.
 
 mod codec;
 pub mod keyfile;

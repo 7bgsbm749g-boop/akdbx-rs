@@ -2,6 +2,7 @@
 #![cfg(unix)]
 
 use akdbx::persistence::{OpenError, SaveError, VaultStore};
+use akdbx::unlock_keys::{UnlockKeys, key_material, read_challenge};
 use akdbx::versions;
 use akdbx_kdbx::{Cipher, Kdf, NewEntry, Vault};
 use std::fs::{self, Permissions};
@@ -9,6 +10,7 @@ use std::os::fd::AsFd;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
+use zeroize::Zeroizing;
 
 struct Case {
     folder: TempDir,
@@ -258,6 +260,32 @@ fn a_snapshot_folder_stays_bound() {
         refusal(store.snapshot_directory(folder, Some("/other"))),
         "admission snapshot directory differs from durable binding; refused"
     );
+}
+
+#[test]
+fn a_save_keeps_the_challenge_of_a_hardware_key() {
+    let case = case();
+    let response = Zeroizing::new(vec![7; 20]);
+    let material = key_material(None, Some(&response)).unwrap().unwrap();
+    let kdf = Kdf::Argon2 { id: false, iterations: 1, memory: 1 << 16, parallelism: 1, version: 0x13 };
+    let mut vault = Vault::create(Some("master"), Some(&material), Cipher::Aes256, kdf, 4).unwrap();
+    let root = vault.root_group().unwrap();
+    vault.add_entry(root, NewEntry { title: "One", password: "old", ..Default::default() });
+    write(&case.path, &vault.save().unwrap());
+    let challenge = read_challenge(&case.path);
+    assert!(challenge.is_some());
+    let keys = UnlockKeys { challenge: challenge.clone(), responses: vec![response], ..Default::default() };
+    let open = || {
+        let store = VaultStore::new(&case.path).unwrap();
+        let vault = store.open(Some("master"), None, Some(&keys)).unwrap();
+        (store, vault)
+    };
+    let (store, vault) = open();
+    let vault = store.commit(&vault, change, |_| Ok(())).unwrap();
+    store.commit(&vault, change, |_| Ok(())).unwrap();
+    assert_eq!(read_challenge(&case.path), challenge);
+    let (_, vault) = open();
+    assert_eq!(vault.entries()[0].password(&vault), Some("new"));
 }
 
 #[test]
