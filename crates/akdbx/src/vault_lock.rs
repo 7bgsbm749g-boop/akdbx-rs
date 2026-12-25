@@ -141,11 +141,13 @@ impl VaultSession {
             if session.stopped {
                 return false;
             }
+            // One reading of the clock: a deadline that passes between two readings would get a wait without an end.
+            let now = Instant::now();
             match session.deadline {
-                Some(_) if session.due() && session.active_work == 0 => return true,
-                Some(deadline) if !session.due() => {
+                Some(deadline) if now < deadline => {
                     self.changed.wait_until(&mut session, deadline);
                 }
+                Some(_) if session.active_work == 0 => return true,
                 _ => self.changed.wait(&mut session),
             }
         }
