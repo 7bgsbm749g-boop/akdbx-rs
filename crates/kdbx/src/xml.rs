@@ -11,7 +11,9 @@ mod names;
 mod parser;
 
 use names::{Name, Names};
+use std::collections::TryReserveError;
 use std::fmt;
+use std::mem::MaybeUninit;
 use std::ops::Range;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -695,17 +697,43 @@ impl Output {
     }
 
     fn reserve(&mut self, more: usize) {
+        self.try_reserve(more).expect("memory for the output");
+    }
+
+    pub fn try_reserve(&mut self, more: usize) -> Result<(), TryReserveError> {
         if self.0.capacity() - self.0.len() < more {
-            self.grow(more);
+            return self.try_reserve_exact(more.max(self.0.len()).max(1024));
         }
+        Ok(())
     }
 
     #[cold]
-    fn grow(&mut self, more: usize) {
-        let mut larger = Vec::with_capacity((self.0.len() + more).max(2 * self.0.len()).max(1024));
+    pub fn try_reserve_exact(&mut self, more: usize) -> Result<(), TryReserveError> {
+        let mut larger = Vec::new();
+        larger.try_reserve_exact(self.0.len().saturating_add(more))?;
         larger.extend_from_slice(&self.0);
-        self.0.zeroize();
+        self.clear();
         self.0 = larger;
+        Ok(())
+    }
+
+    /// Clear the bytes. The room behind them was never used.
+    fn clear(&mut self) {
+        self.0.as_mut_slice().zeroize();
+    }
+
+    /// The memory for the next bytes.
+    pub fn room(&mut self) -> &mut [MaybeUninit<u8>] {
+        self.0.spare_capacity_mut()
+    }
+
+    /// Add the first bytes of the room.
+    ///
+    /// SAFETY: they have a value.
+    pub unsafe fn advance(&mut self, count: usize) {
+        debug_assert!(count <= self.0.capacity() - self.0.len());
+        // SAFETY: the caller wrote them.
+        unsafe { self.0.set_len(self.0.len() + count) };
     }
 
     pub fn finish(mut self) -> Zeroizing<Vec<u8>> {
@@ -715,7 +743,7 @@ impl Output {
 
 impl Drop for Output {
     fn drop(&mut self) {
-        self.0.zeroize();
+        self.clear();
     }
 }
 

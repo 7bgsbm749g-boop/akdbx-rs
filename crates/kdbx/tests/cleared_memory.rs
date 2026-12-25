@@ -1,7 +1,9 @@
 //! No block of memory still has text of a vault when it is given back.
 
-use akdbx_kdbx::{Cipher, Document, Kdf, NewEntry, Vault};
+use akdbx_kdbx::{Cipher, Document, Kdf, NewEntry, Vault, gunzip, gzip};
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::collections::HashSet;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 const PASSWORD: &str = "a-password-in-the-vault";
@@ -14,6 +16,9 @@ struct Watch;
 static MEMORY: Watch = Watch;
 static WATCHING: AtomicBool = AtomicBool::new(false);
 static FOUND: AtomicUsize = AtomicUsize::new(0);
+/// Parts of other data that must not stay, and which first two bytes they have.
+static PARTS: OnceLock<(Vec<bool>, HashSet<[u8; PART]>)> = OnceLock::new();
+const PART: usize = 12;
 
 // SAFETY: the system allocator does the work.
 unsafe impl GlobalAlloc for Watch {
@@ -29,10 +34,19 @@ unsafe impl GlobalAlloc for Watch {
             let count =
                 |text: &str| bytes.windows(text.len()).filter(|part| *part == text.as_bytes()).count();
             FOUND.fetch_add(count(PASSWORD) + count(TITLE), Ordering::Relaxed);
+            if let Some((starts, parts)) = PARTS.get() {
+                let is_part = |part: &&[u8; PART]| starts[start(part)] && parts.contains(*part);
+                let found = bytes.array_windows().filter(is_part).count();
+                FOUND.fetch_add(found, Ordering::Relaxed);
+            }
         }
         // SAFETY: the same conditions.
         unsafe { System.dealloc(block, layout) }
     }
+}
+
+fn start(part: &[u8; PART]) -> usize {
+    usize::from(part[0]) << 8 | usize::from(part[1])
 }
 
 fn watch<T>(what: &str, action: impl FnOnce() -> T) -> T {
@@ -93,4 +107,34 @@ fn text_of_a_vault_does_not_stay_in_memory() {
         assert!(Document::parse(good.as_bytes()).is_ok());
         assert!(Document::parse(bad.as_bytes()).is_err());
     });
+
+    // Data that packs well, a little and not at all, each long enough to fill every buffer.
+    let mut number = 1u64;
+    let mut any = || {
+        number = number.wrapping_mul(0x5851_F42D_4C95_7F2D).wrapping_add(0x1405_7B7E_F767_814F);
+        (number >> 32) as u8
+    };
+    let words: Vec<[u8; 9]> = (0..500).map(|_| std::array::from_fn(|_| any() | 1)).collect();
+    let kinds: [Vec<u8>; 3] = [
+        (0..20_000).flat_map(|_| words[usize::from(any())]).collect(),
+        (0..200_000).map(|_| any() % 60 + b'0').collect(),
+        (0..200_000).map(|_| any()).collect(),
+    ];
+    let packed = kinds.each_ref().map(|data| gzip(data));
+    let parts = |data: &[u8]| -> Vec<[u8; PART]> { data.as_chunks().0.iter().copied().step_by(8).collect() };
+    let all = kinds.iter().chain(packed.iter().map(|data| &**data)).flat_map(|data| parts(data));
+    let all: HashSet<_> = all.collect();
+    let mut starts = vec![false; 1 << 16];
+    all.iter().for_each(|part| starts[start(part)] = true);
+    PARTS.set((starts, all)).unwrap();
+    for (data, packed) in kinds.iter().zip(&packed) {
+        let result = watch("pack", || gzip(data));
+        assert!(result == *packed);
+        let result = watch("unpack", || gunzip(packed).unwrap());
+        assert!(*result == *data);
+        watch("unpack damaged data", || assert!(gunzip(&packed[..packed.len() - 9]).is_err()));
+        let two = [&packed[..], packed].concat();
+        let result = watch("unpack two members", || gunzip(&two).unwrap());
+        assert!(result.len() == 2 * data.len());
+    }
 }

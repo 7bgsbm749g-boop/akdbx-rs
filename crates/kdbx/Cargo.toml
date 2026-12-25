@@ -13,9 +13,9 @@ blake2.workspace = true
 cbc.workspace = true
 chacha20.workspace = true
 chrono.workspace = true
-flate2.workspace = true
 getrandom.workspace = true
 hmac.workspace = true
+libz-rs-sys.workspace = true
 salsa20.workspace = true
 sha2.workspace = true
 subtle.workspace = true
@@ -28,4 +28,5 @@ rustix = { workspace = true, features = ["mm"] }
 
 [dev-dependencies]
 argon2.workspace = true
+flate2.workspace = true
 serde_json.workspace = true

@@ -116,6 +116,7 @@ dependencies = [
  "flate2",
  "getrandom 0.4.4",
  "hmac",
+ "libz-rs-sys",
  "rustix",
  "salsa20",
  "serde_json",
@@ -1135,6 +1136,15 @@ dependencies = [
  "pkg-config",
  "sqlite-wasm-rs",
  "vcpkg",
+]
+
+[[package]]
+name = "libz-rs-sys"
+version = "0.6.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ae1ae09f984d016f5437f7520c3b3f74347b5999396fd4aac1f6a64924b4eaea"
+dependencies = [
+ "zlib-rs",
 ]
 
 [[package]]

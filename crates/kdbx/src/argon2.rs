@@ -9,6 +9,7 @@ use blake2::{Blake2b256, Blake2b512, Digest};
 use std::alloc::{Layout, alloc, dealloc};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex, PoisonError};
 use zeroize::Zeroizing;
 
 const WORDS: usize = 128;
@@ -18,8 +19,9 @@ const KEY_BYTES: usize = 32;
 const SLICES: u64 = 4;
 /// The size of a large page, and the alignment that it needs.
 const LARGE_PAGE: usize = 2 << 20;
-/// An allocator can keep a free part of less than this for later. A larger one goes back to the system.
-const KEPT: usize = 32 << 20;
+/// The allocators of Linux and Windows can keep a free block of less than this for later, and give a larger one back to
+/// the system. Others keep larger ones too.
+const KEPT: usize = if cfg!(any(target_os = "linux", windows)) { 32 << 20 } else { usize::MAX };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -112,6 +114,16 @@ impl Drop for Memory {
 
 /// Derive a key.
 pub fn derive(parameters: Parameters, password: &[u8], salt: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    derive_with(parameters, password, salt, threads as u64)
+}
+
+fn derive_with(
+    parameters: Parameters,
+    password: &[u8],
+    salt: &[u8],
+    threads: u64,
+) -> Result<Zeroizing<Vec<u8>>, Error> {
     if !parameters.valid(password, salt) {
         return Err(Error::Unsupported);
     }
@@ -138,7 +150,7 @@ pub fn derive(parameters: Parameters, password: &[u8], salt: &[u8]) -> Result<Ze
             unsafe { fill.block(lane.into(), column.into()).write(block) };
         }
     }
-    fill.run();
+    fill.run(threads);
 
     let mut last = Zeroizing::new([0; WORDS]);
     for lane in 0..u64::from(lanes) {
@@ -189,6 +201,42 @@ struct Fill {
 // SAFETY: the threads agree on who writes each block, see `run`.
 unsafe impl Sync for Fill {}
 
+/// The number of the segments that are done.
+#[derive(Default)]
+struct Done {
+    count: AtomicU64,
+    sleeping: Mutex<()>,
+    slice: Condvar,
+}
+
+impl Done {
+    /// The lanes of a slice end at nearly the same time, so look for a moment before the thread sleeps.
+    const TURNS: u32 = 2000;
+
+    fn wait(&self, count: u64) {
+        let is_done = || self.count.load(Ordering::Acquire) >= count;
+        for _ in 0..Self::TURNS {
+            if is_done() {
+                return;
+            }
+            std::hint::spin_loop();
+        }
+        let mut sleeping = self.sleeping.lock().unwrap_or_else(PoisonError::into_inner);
+        while !is_done() {
+            sleeping = self.slice.wait(sleeping).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// One more segment of a slice with this many. The last one wakes the threads that wait for the slice.
+    fn add(&self, slice: u64) {
+        if (self.count.fetch_add(1, Ordering::Release) + 1).is_multiple_of(slice) {
+            // A thread between its last look and its sleep has the lock.
+            drop(self.sleeping.lock().unwrap_or_else(PoisonError::into_inner));
+            self.slice.notify_all();
+        }
+    }
+}
+
 /// One part of one lane.
 #[derive(Clone, Copy)]
 struct Segment {
@@ -203,33 +251,29 @@ impl Fill {
         unsafe { self.blocks.add((lane * self.length + column) as usize) }
     }
 
-    /// Fill the memory. The threads take the segments in order. One can start when every segment of the slices before
-    /// it is done, whichever thread did them, so a thread that has to wait for a processor holds up only its own one.
-    fn run(&self) {
+    /// Fill the memory with some threads, which take the segments in order. A segment can start when every one of the
+    /// slices before it is done, whichever thread did them. So a thread that has to wait for a processor delays only
+    /// the segment that it has.
+    fn run(&self, threads: u64) {
         let lanes = u64::from(self.parameters.lanes);
         let total = u64::from(self.parameters.iterations) * SLICES * lanes;
-        let (next, done) = (AtomicU64::new(0), AtomicU64::new(0));
+        let next = AtomicU64::new(0);
+        let done = Done::default();
         let work = || loop {
             let number = next.fetch_add(1, Ordering::Relaxed);
             if number >= total {
                 return;
             }
-            let before = number / lanes * lanes;
-            let mut turns = 0;
-            while done.load(Ordering::Acquire) < before {
-                turns += 1;
-                if turns < 200 { std::hint::spin_loop() } else { std::thread::yield_now() }
-            }
+            done.wait(number / lanes * lanes);
             let slice = number / lanes;
             // SAFETY: every slice before this one is done, and no other thread has this segment.
             unsafe {
                 self.segment(Segment { pass: slice / SLICES, slice: slice % SLICES, lane: number % lanes })
             };
-            done.fetch_add(1, Ordering::Release);
+            done.add(lanes);
         };
-        let processors = std::thread::available_parallelism().map_or(1, usize::from) as u64;
         std::thread::scope(|scope| {
-            for _ in 1..lanes.min(processors) {
+            for _ in 1..threads.min(lanes) {
                 // Without another thread, this one does all the work.
                 let _ =
                     std::thread::Builder::new().name("key derivation".to_owned()).spawn_scoped(scope, work);
@@ -600,8 +644,25 @@ mod tests {
             let password = numbers.bytes(length);
             let length = 8 + numbers.below(80);
             let salt = numbers.bytes(length);
-            let key = derive(parameters, &password, &salt).unwrap();
+            let threads = 1 + u64::from(numbers.below(4));
+            let key = derive_with(parameters, &password, &salt, threads).unwrap();
             assert_eq!(*key, other(parameters, &password, &salt), "{parameters:?}");
+        }
+    }
+
+    #[test]
+    fn a_key_is_the_same_as_from_the_reference_library() {
+        for (kind, version, iterations, memory, lanes, expected) in [
+            (Kind::D, 0x13, 2, 64, 1, "f920d95538648465abeeba6ae06ea532ed26df314aff60150237d8fe116f62cd"),
+            (Kind::D, 0x10, 3, 100, 2, "2bc84b411560d5f509d273458bdacbe54cbd5a5fe5133b92193887ca30faae5e"),
+            (Kind::Id, 0x13, 2, 200, 3, "1bf79fc07bcbed37d9653365f4f972ff3e5f9131191e53f2b1c23bda1d7be15c"),
+            (Kind::Id, 0x13, 1, 1100, 2, "c17cb5d42582a14b5bf33a47935a4f344180e66675fbb2b41bf9e82603763247"),
+            (Kind::Id, 0x10, 2, 32, 4, "2b3439467cb8b1a9dcb3d09da87c3d726b9bd55ec578d2c0460b0bdaf9d819eb"),
+        ] {
+            let parameters = Parameters { kind, version, iterations, memory, lanes };
+            let key = derive(parameters, b"password", b"somesalt").unwrap();
+            let key: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
+            assert_eq!(key, expected, "{parameters:?}");
         }
     }
 

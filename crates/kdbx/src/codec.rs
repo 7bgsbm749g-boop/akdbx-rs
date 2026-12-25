@@ -1,6 +1,7 @@
 //! The outer file format: headers, key derivation, encryption and integrity checks.
 
 use crate::argon2;
+use crate::gzip::{gunzip, gzip};
 use crate::keyfile;
 use crate::xml::{Document, NodeId, Output, valid_text};
 use crate::{decode64_lenient, encode64};
@@ -8,13 +9,10 @@ use aes::cipher::block_padding::Pkcs7;
 use aes::cipher::{
     Array, BlockCipherEncrypt, BlockModeDecrypt, BlockModeEncrypt, KeyInit, KeyIvInit, StreamCipher,
 };
-use flate2::read::MultiGzDecoder;
-use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256, Sha512};
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io::Read;
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -33,9 +31,6 @@ const AES_KDF: [u8; 16] =
     [0xC9, 0xD9, 0xF3, 0x9A, 0x62, 0x8A, 0x44, 0x60, 0xBF, 0x74, 0x0D, 0x08, 0xC1, 0x8A, 0x4F, 0xEA];
 const SEED: usize = 32;
 const BLOCK: usize = 1 << 20;
-const WINDOW_BITS: u8 = 15;
-/// The text goes to and from the compressor in parts of this size.
-const PART: usize = 16 << 10;
 const SALSA_NONCE: [u8; 8] = [0xE8, 0x30, 0x09, 0x4B, 0x97, 0x20, 0x5D, 0x2A];
 
 /// The largest challenge that a hardware key takes.
@@ -584,52 +579,6 @@ pub(crate) fn random(size: usize) -> Result<Vec<u8>, Error> {
     Ok(data)
 }
 
-pub fn gunzip(data: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
-    // The last four bytes are the length. With room for the whole text, the decompressor needs no window of its own,
-    // and no part of the text stays behind in freed memory. The limit is for a false length.
-    let length = data.last_chunk().map_or(0, |bytes| u32::from_le_bytes(*bytes) as usize);
-    let mut output = Zeroizing::new(Vec::new());
-    if output.try_reserve_exact(length.min(data.len().saturating_mul(64)) + 1).is_ok() {
-        let mut stream = Decompress::new_gzip(WINDOW_BITS);
-        let status = stream.decompress_vec(data, &mut output, FlushDecompress::Finish);
-        if matches!(status, Ok(Status::StreamEnd)) && stream.total_in() == data.len() as u64 {
-            return Ok(output);
-        }
-    }
-    drop(output);
-    // Another length than it says, several members, or damaged data.
-    let mut decoder = MultiGzDecoder::new(data);
-    let (mut output, mut part) = (Output::default(), Zeroizing::new([0; PART]));
-    loop {
-        match decoder.read(&mut *part).map_err(|_| Error::Malformed)? {
-            0 => return Ok(output.finish()),
-            length => output.push(&part[..length]),
-        }
-    }
-}
-
-pub fn gzip(data: &[u8]) -> Zeroizing<Vec<u8>> {
-    // For the identifiers and passwords of a vault, a higher level takes more time and saves nothing.
-    let mut stream = Compress::new_gzip(Compression::new(5), WINDOW_BITS);
-    let (mut output, mut part) = (Output::default(), Zeroizing::new([0; PART]));
-    let mut all = |data: &[u8], output: &mut Output| {
-        stream.reset();
-        loop {
-            let (read, written) = (stream.total_in() as usize, stream.total_out());
-            let status =
-                stream.compress(&data[read..], &mut *part, FlushCompress::Finish).expect("valid parameters");
-            output.push(&part[..(stream.total_out() - written) as usize]);
-            if status == Status::StreamEnd {
-                return;
-            }
-        }
-    };
-    all(data, &mut output);
-    // The window has the end of the text, and its memory is not cleared. This takes the place of the text.
-    all(&[0; 4 << WINDOW_BITS], &mut Output::default());
-    output.finish()
-}
-
 struct BlockKeys(Zeroizing<Vec<u8>>);
 
 impl BlockKeys {
@@ -969,32 +918,6 @@ mod tests {
 
     fn key(content: &Content) -> &DerivedKey {
         content.key.as_ref().unwrap()
-    }
-
-    #[test]
-    fn compressed_text_comes_back_whatever_its_length_and_members_are() {
-        let mut text: Vec<u8> =
-            (0..60_000u32).flat_map(|n| n.wrapping_mul(0x9E37_79B9).to_le_bytes()).collect();
-        text.resize(500_000, b' ');
-        for size in [0, 1, PART, PART + 1, 240_000, 500_000] {
-            let data = gzip(&text[..size]);
-            assert!(*gunzip(&data).unwrap() == text[..size]);
-            assert!(gunzip(&data[..data.len() - 1]).is_err());
-            for length in [0u32, 1, u32::MAX] {
-                let mut data = data.to_vec();
-                let at = data.len() - 4;
-                data[at..].copy_from_slice(&length.to_le_bytes());
-                assert_eq!(gunzip(&data).is_ok(), length as usize == size, "{length} for {size}");
-            }
-        }
-        // A text that packs better than the limit of the first try, and more than one member.
-        let spaces = vec![b' '; 3_000_000];
-        assert!(gzip(&spaces).len() * 64 < spaces.len());
-        assert!(*gunzip(&gzip(&spaces)).unwrap() == spaces);
-        let two = [&gzip(b"one, ")[..], &gzip(b"two")[..]].concat();
-        assert_eq!(*gunzip(&two).unwrap(), b"one, two");
-        assert!(gunzip(b"").is_err());
-        assert!(gunzip(&[&gzip(b"one")[..], b"x"].concat()).is_err());
     }
 
     #[test]
