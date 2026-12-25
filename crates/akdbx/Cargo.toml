@@ -43,6 +43,7 @@ flate2.workspace = true
 getrandom.workspace = true
 hmac.workspace = true
 indexmap.workspace = true
+memchr.workspace = true
 parking_lot.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
