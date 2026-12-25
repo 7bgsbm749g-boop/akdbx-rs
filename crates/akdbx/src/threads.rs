@@ -5,28 +5,28 @@
 use parking_lot::{Condvar, Mutex};
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The threads that wait at one time. A request to a private page has a second thread for its deadline.
 const IDLE_THREADS: usize = 3;
 /// After this time without work a thread ends, so a broker that nobody uses has none of them.
 const IDLE_TIME: Duration = Duration::from_secs(30);
+/// The part of its stack that a thread clears after each work. A request uses less.
+const STACK: usize = 128 * 1024;
 
 type Work = Box<dyn FnOnce() + Send>;
 
-struct Threads {
-    state: Mutex<State>,
-    work: Condvar,
+#[derive(Default)]
+struct Waiter {
+    next: Mutex<Option<Work>>,
+    ready: Condvar,
 }
 
-struct State {
-    /// The threads that wait, without the ones that the items of `next` are for.
-    idle: usize,
-    next: Vec<Work>,
-}
+/// The threads that wait, in the order in which they began to.
+struct Threads(Mutex<Vec<Arc<Waiter>>>);
 
-static THREADS: Threads =
-    Threads { state: Mutex::new(State { idle: 0, next: Vec::new() }), work: Condvar::new() };
+static THREADS: Threads = Threads(Mutex::new(Vec::new()));
 
 /// Do this work on another thread. A failure in it ends only this work. The error means that no thread can start; the
 /// work is dropped then.
@@ -34,40 +34,90 @@ pub fn start(work: impl FnOnce() + Send + 'static) -> io::Result<()> {
     THREADS.start(Box::new(work), IDLE_TIME)
 }
 
+/// Not inline, so that the stack of the work is below the one of the caller.
+#[inline(never)]
+fn run_one(work: Work) {
+    #[cfg(target_os = "macos")]
+    let _pool = objects::Pool::new();
+    let _ = catch_unwind(AssertUnwindSafe(work));
+}
+
 impl Threads {
     fn start(&'static self, work: Work, idle_time: Duration) -> io::Result<()> {
-        let mut state = self.state.lock();
-        if state.idle > 0 {
-            state.idle -= 1;
-            state.next.push(work);
-            drop(state);
-            self.work.notify_one();
+        // The one that waits for the shortest time: with little work the others come to their end.
+        let waiter = self.0.lock().pop();
+        if let Some(waiter) = waiter {
+            *waiter.next.lock() = Some(work);
+            waiter.ready.notify_one();
             return Ok(());
         }
-        drop(state);
         let run = move || self.run(work, idle_time);
         std::thread::Builder::new().name("akdbx-request".to_owned()).spawn(run).map(drop)
     }
 
     fn run(&self, mut work: Work, idle_time: Duration) {
+        let waiter = Arc::new(Waiter::default());
         loop {
-            let _ = catch_unwind(AssertUnwindSafe(work));
-            let mut state = self.state.lock();
-            if state.idle >= IDLE_THREADS {
-                return;
-            }
-            state.idle += 1;
-            let end = Instant::now() + idle_time;
-            work = loop {
-                if let Some(work) = state.next.pop() {
-                    break work;
-                }
-                // Work that came at the last moment is still in `next`, and `idle` counts this thread only without it.
-                if self.work.wait_until(&mut state, end).timed_out() && state.next.is_empty() {
-                    state.idle -= 1;
+            run_one(work);
+            // Copies of a secret stay in the stack below. A thread that waits would keep them.
+            zeroize::zeroize_stack::<STACK>();
+            {
+                let mut waiting = self.0.lock();
+                if waiting.len() >= IDLE_THREADS {
                     return;
                 }
-            };
+                waiting.push(waiter.clone());
+            }
+            let Some(next) = self.next(&waiter, Instant::now() + idle_time) else { return };
+            work = next;
+        }
+    }
+
+    /// Wait for work until `end`.
+    fn next(&self, waiter: &Arc<Waiter>, end: Instant) -> Option<Work> {
+        let mut next = waiter.next.lock();
+        while next.is_none() && !waiter.ready.wait_until(&mut next, end).timed_out() {}
+        if next.is_none() {
+            // `start` holds only one lock at a time, so this order cannot block it.
+            let mut waiting = self.0.lock();
+            if let Some(place) = waiting.iter().position(|other| Arc::ptr_eq(other, waiter)) {
+                waiting.remove(place);
+                return None;
+            }
+            drop(waiting);
+            // `start` has chosen this thread at the last moment.
+            while next.is_none() {
+                waiter.ready.wait(&mut next);
+            }
+        }
+        next.take()
+    }
+}
+
+/// System libraries leave objects to the end of a thread, or to the end of a pool.
+#[cfg(target_os = "macos")]
+mod objects {
+    use std::ffi::c_void;
+
+    #[link(name = "objc")]
+    unsafe extern "C" {
+        fn objc_autoreleasePoolPush() -> *mut c_void;
+        fn objc_autoreleasePoolPop(pool: *mut c_void);
+    }
+
+    pub struct Pool(*mut c_void);
+
+    impl Pool {
+        pub fn new() -> Self {
+            // SAFETY: each thread can start a pool at any time.
+            Pool(unsafe { objc_autoreleasePoolPush() })
+        }
+    }
+
+    impl Drop for Pool {
+        fn drop(&mut self) {
+            // SAFETY: this is the pool of this thread that started last.
+            unsafe { objc_autoreleasePoolPop(self.0) };
         }
     }
 }
@@ -80,15 +130,12 @@ mod tests {
     use std::thread::{ThreadId, current};
 
     fn threads() -> &'static Threads {
-        Box::leak(Box::new(Threads {
-            state: Mutex::new(State { idle: 0, next: Vec::new() }),
-            work: Condvar::new(),
-        }))
+        Box::leak(Box::new(Threads(Mutex::default())))
     }
 
     fn wait_for_idle(threads: &Threads, count: usize) {
         let limit = Instant::now() + Duration::from_secs(10);
-        while threads.state.lock().idle != count {
+        while threads.0.lock().len() != count {
             assert!(Instant::now() < limit);
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -142,6 +189,50 @@ mod tests {
     }
 
     #[test]
+    fn little_work_keeps_only_one_thread() {
+        let threads = threads();
+        let idle_time = Duration::from_millis(400);
+        let (sender, ids) = channel::<ThreadId>();
+        let ask = |count: usize| {
+            let wait = Arc::new(std::sync::Barrier::new(count));
+            for _ in 0..count {
+                let (sender, wait) = (sender.clone(), wait.clone());
+                let work = move || {
+                    wait.wait();
+                    sender.send(current().id()).unwrap();
+                };
+                threads.start(Box::new(work), idle_time).unwrap();
+            }
+            (0..count).for_each(|_| drop(ids.recv().unwrap()));
+        };
+        ask(3);
+        wait_for_idle(threads, 3);
+        let start = Instant::now();
+        while threads.0.lock().len() != 1 {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            ask(1);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn work_that_comes_as_a_thread_ends_is_done() {
+        let threads = threads();
+        let (sender, done) = channel::<usize>();
+        for index in 0..5000 {
+            let sender = sender.clone();
+            let idle_time = Duration::from_micros(index % 200);
+            threads.start(Box::new(move || sender.send(1).unwrap()), idle_time).unwrap();
+            if index % 3 == 0 {
+                std::thread::sleep(Duration::from_micros(index % 100));
+            }
+        }
+        drop(sender);
+        assert_eq!(done.iter().sum::<usize>(), 5000);
+        wait_for_idle(threads, 0);
+    }
+
+    #[test]
     fn a_thread_without_work_ends() {
         let threads = threads();
         let (sender, ended) = channel::<()>();
@@ -149,6 +240,6 @@ mod tests {
         threads.start(Box::new(move || END.set(Some(sender))), Duration::from_millis(20)).unwrap();
         // The value of the thread, and so the sender, ends with it.
         assert_eq!(ended.recv_timeout(Duration::from_secs(10)), Err(RecvTimeoutError::Disconnected));
-        assert_eq!(threads.state.lock().idle, 0);
+        assert!(threads.0.lock().is_empty());
     }
 }

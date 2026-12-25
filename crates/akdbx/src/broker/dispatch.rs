@@ -123,6 +123,15 @@ fn pinned(answer: Result<Value, PinError>) -> Value {
     }
 }
 
+/// The note of the fill around this one. It comes back at the end, also after a panic.
+struct OuterNote(Option<Note>);
+
+impl Drop for OuterNote {
+    fn drop(&mut self) {
+        NOTE.set(self.0.take());
+    }
+}
+
 impl Broker {
     pub fn dispatch(&self, request: &Object, ready: Ready) -> Value {
         let answer = self.answer(request, ready);
@@ -148,7 +157,7 @@ impl Broker {
         let session = self.fill_log.begin(request);
         let mut request = request.clone();
         request.remove("fill_session");
-        let outer = NOTE.replace(Some(Note::default()));
+        let outer = OuterNote(NOTE.replace(Some(Note::default())));
         // Above the fill budget the fill is refused before its handle or pin is used up.
         let (hold, refusal) = match self.fill_approvals.hold(action, self.peek(request.get("handle"))) {
             Ok(hold) => (hold, None),
@@ -158,7 +167,8 @@ impl Broker {
         // The log and the budget must learn of the end of a fill whatever way it ends.
         let answer = catch_unwind(AssertUnwindSafe(run));
         self.fill_approvals.settle(hold, answer.as_ref().is_ok_and(fill_log::delivered));
-        let note = NOTE.replace(outer).unwrap_or_default();
+        let note = NOTE.take().unwrap_or_default();
+        drop(outer);
         self.fill_log.record(action, &request, answer.as_ref().ok(), &note, session.as_deref());
         answer.unwrap_or_else(|panic| resume_unwind(panic))
     }
