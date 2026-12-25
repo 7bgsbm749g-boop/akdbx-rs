@@ -97,7 +97,7 @@ const KNOWN: [&str; 85] = [
 ];
 const PLACES: usize = 512;
 const EMPTY: u8 = u8::MAX;
-/// The place of each known name, after the names that have the same one.
+/// The number of each known name, at the place that its letters give or at the next free one.
 const TABLE: [u8; PLACES] = {
     let mut table = [EMPTY; PLACES];
     let mut number = 0;

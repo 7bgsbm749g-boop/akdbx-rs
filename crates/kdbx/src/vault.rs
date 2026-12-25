@@ -223,7 +223,7 @@ impl Vault {
         let wanted = encode64(uuid.as_bytes());
         self.all(tag).into_iter().find(|node| {
             let Some(text) = doc.child(*node, "UUID").and_then(|node| doc.text(node)) else { return false };
-            // The first 20 letters are the first 15 bytes. Text of this length with another one is another identifier.
+            // Most of the identifiers differ in the letters of the first 15 bytes, and need no decoding.
             let other = text.len() == wanted.len() && text.as_bytes()[..20] != wanted.as_bytes()[..20];
             !other && Entry(*node).uuid(self) == Some(uuid)
         })

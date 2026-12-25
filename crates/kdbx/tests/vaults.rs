@@ -126,6 +126,36 @@ fn a_new_vault_keeps_its_records_in_each_format() {
 }
 
 #[test]
+fn protected_values_keep_their_order_also_inside_each_other() {
+    let texts = |vault: &Vault| -> Vec<Option<String>> {
+        let document = vault.doc();
+        let nodes = document.descendants(document.root()).into_iter();
+        let nodes = nodes.filter(|node| document.attribute(*node, "Protected").is_some());
+        nodes.map(|node| document.text(node).filter(|text| !text.is_empty()).map(str::to_owned)).collect()
+    };
+    for major in [4, 3] {
+        let mut vault =
+            Vault::create(Some("a"), None, Cipher::Aes256, Kdf::Aes { rounds: 1 }, major).unwrap();
+        let root = vault.root_group().unwrap();
+        let entry = vault.add_entry(root, NewEntry { title: "One", password: "first", ..Default::default() });
+        let document = vault.doc_mut();
+        let string = document.add(entry.0, "String", None);
+        document.add(string, "Key", Some("odd"));
+        let outer = document.add(string, "Value", Some("outer"));
+        for text in [Some("inner"), None, Some("after an empty one")] {
+            let inner = document.add(outer, "Value", text);
+            document.set_attribute(inner, "Protected", "True");
+        }
+        document.set_attribute(outer, "Protected", "True");
+        vault.add_entry(root, NewEntry { title: "Two", password: "last", ..Default::default() });
+        let before = texts(&vault);
+        assert_eq!(before.iter().flatten().count(), 5);
+        let opened = Vault::open(&vault.save().unwrap(), Some("a"), None).unwrap();
+        assert_eq!(texts(&opened), before);
+    }
+}
+
+#[test]
 fn a_save_keeps_the_hardware_key_challenge() {
     let kdf = Kdf::Argon2 { id: false, iterations: 1, memory: 1 << 16, parallelism: 1, version: 0x13 };
     let mut vault = Vault::create(Some("a"), None, Cipher::Aes256, kdf, 4).unwrap();

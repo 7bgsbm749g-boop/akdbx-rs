@@ -938,14 +938,15 @@ pub(crate) fn save(
     if header.compressed()? {
         data = gzip(&data);
     }
-    let mut payload = Zeroizing::new(header.get(field::START_BYTES)?.to_vec());
+    let mut payload = Output::default();
+    payload.push(header.get(field::START_BYTES)?);
     for (index, block) in data.chunks(BLOCK).chain([&[][..]]).enumerate() {
-        payload.extend((index as u32).to_le_bytes());
-        payload.extend(if block.is_empty() { vec![0; 32] } else { Sha256::digest(block).to_vec() });
-        payload.extend((block.len() as u32).to_le_bytes());
-        payload.extend(block);
+        payload.push(&(index as u32).to_le_bytes());
+        payload.push(&if block.is_empty() { vec![0; 32] } else { Sha256::digest(block).to_vec() });
+        payload.push(&(block.len() as u32).to_le_bytes());
+        payload.push(block);
     }
-    output.extend(cipher.encrypt(&master, &iv, &payload)?);
+    output.extend(cipher.encrypt(&master, &iv, &payload.finish())?);
     Ok(output)
 }
 

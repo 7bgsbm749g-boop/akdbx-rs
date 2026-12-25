@@ -145,8 +145,11 @@ impl List {
 struct Text(String);
 
 impl Clone for Text {
+    /// A copy has some room, so that its first change does not move all of the text.
     fn clone(&self) -> Self {
-        Text(self.0.clone())
+        let mut text = String::with_capacity(self.0.len() + self.0.len() / 16);
+        text.push_str(&self.0);
+        Text(text)
     }
 }
 
@@ -499,19 +502,22 @@ impl Document {
         if !self.in_order {
             return self.walk(self.root, outer).filter(|node| self.node(*node).kind == kind).collect();
         }
-        // One pass over the block of nodes takes much less time than a walk through the tree.
-        let is_inside = |node: &Node| {
-            let mut above = node.parent;
-            while let Some(id) = above {
-                if Some(self.node(id).kind) == outer {
-                    return true;
-                }
-                above = self.node(id).parent;
+        // One pass over the block of nodes takes less time than a walk through the tree. A subtree is in one piece: it
+        // ends at the first node with a parent before it.
+        let mut skipped = None;
+        let mut found = Vec::new();
+        for (node, id) in self.nodes.iter().zip(0..).map(|(node, number)| (node, NodeId(number))) {
+            if skipped.is_some() && node.parent >= skipped {
+                continue;
             }
-            false
-        };
-        let found = self.nodes.iter().enumerate().filter(|(_, node)| node.kind == kind && !is_inside(node));
-        found.map(|(number, _)| NodeId(index(number))).collect()
+            skipped = None;
+            if Some(node.kind) == outer && id != self.root {
+                skipped = Some(id);
+            } else if node.kind == kind {
+                found.push(id);
+            }
+        }
+        found
     }
 
     /// This node and every node below it, in document order, without the subtrees of one kind.
@@ -568,19 +574,23 @@ impl Document {
             NodeKind::Instruction(target) => NodeKind::Instruction(name(target)),
         };
         let copy = self.push(kind);
+        let start = self.attributes.len();
+        for Attribute { name, value } in other.attribute_list(id) {
+            let name = self.names.add(other.names.get(*name));
+            let value = self.text.add(other.text.get(*value));
+            self.attributes.push(Attribute { name, value });
+        }
+        let length = index(self.attributes.len() - start);
         let node = Node {
             kind,
             parent: None,
             text: source.text.map(|span| self.text.add(other.text.get(span))),
             tail: source.tail.map(|span| self.text.add(other.text.get(span))),
             children: List::default(),
-            attributes: List::default(),
+            attributes: List { start: index(start), length, room: length },
         };
         *self.node_mut(copy) = node;
-        for (name, value) in other.attributes(id) {
-            self.set_attribute(copy, name, value);
-        }
-        // The children of a node are copied before any of their own, so that their list stays in one place.
+        // Every child writes the lists of its own subtree. The list of this node comes after them, in one piece.
         let children = other.children(id);
         let copies: Vec<NodeId> = children.iter().map(|child| self.copy_from(other, *child)).collect();
         for child in &copies {
@@ -827,6 +837,62 @@ mod tests {
         assert_eq!(texts(&document), ["3", "4", "1"]);
         assert!(document.elements_outside("none", "h").is_empty());
         assert_eq!(document.elements_outside("e", "none").len(), 5);
+        // A node that is not in the tree yet.
+        let mut document = Document::parse(b"<e><e/><h><e/></h></e>").unwrap();
+        for outer in ["h", "e"] {
+            let before = document.elements_outside("e", outer);
+            let mut changed = document.clone();
+            changed.create("e");
+            assert_eq!(changed.elements_outside("e", outer), before);
+        }
+        document.create("e");
+        assert_eq!(document.elements_outside("e", "h").len(), 2);
+    }
+
+    #[test]
+    fn old_text_is_cleared_in_place() {
+        let mut document =
+            Document::parse(b"<a><b x='old 1'>old 2</b>old 3<c>old 4<d y='old 5'>old 6</d></c></a>").unwrap();
+        let (b, c) = {
+            let child = |tag| document.child(document.root(), tag).unwrap();
+            (child("b"), child("c"))
+        };
+        document.set_text(b, Some("a longer text than before"));
+        document.set_tail(b, Some("t"));
+        document.set_attribute(b, "x", "old 7, which is longer");
+        document.set_attribute(b, "x", "short");
+        document.set_attribute(b, "z", "old 8");
+        document.remove_attribute(b, "z");
+        document.discard(c);
+        assert!(!document.text.0.contains("old"));
+        assert_eq!(document.to_bytes(), b"<a><b x=\"short\">a longer text than before</b>t</a>");
+    }
+
+    #[test]
+    fn lists_that_grow_by_turns_keep_their_own_items() {
+        let mut document = Document::new("r");
+        let root = document.root();
+        let parents: Vec<_> = (0..5).map(|_| document.add(root, "p", None)).collect();
+        for number in 0..12 {
+            for parent in &parents {
+                document.add(*parent, "c", Some(&format!("{number} of {}", parent.0)));
+                document.set_attribute(*parent, &format!("a{number}"), &format!("{number} of {}", parent.0));
+            }
+        }
+        let copies: Vec<_> = parents.iter().map(|parent| document.copy(*parent)).collect();
+        for (copy, parent) in copies.iter().zip(&parents) {
+            let expected: Vec<_> = (0..12).map(|number| format!("{number} of {}", parent.0)).collect();
+            for node in [*copy, *parent] {
+                let texts: Vec<_> =
+                    document.children(node).iter().map(|child| document.text(*child).unwrap()).collect();
+                assert_eq!(texts, expected);
+                assert!(document.attributes(node).map(|(_, value)| value).eq(expected.iter()));
+            }
+            // A list that is full, between others, gets one more item.
+            document.set_attribute(*copy, "last", "1");
+        }
+        assert!(parents.iter().all(|parent| document.attributes(*parent).len() == 12));
+        assert!(copies.iter().all(|copy| document.attributes(*copy).len() == 13));
     }
 
     #[test]

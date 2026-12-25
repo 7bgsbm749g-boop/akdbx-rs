@@ -93,11 +93,12 @@ impl<'a> Parser<'a> {
             return Err(XmlError("the XML has a forbidden character"));
         }
         let mut document = Document::empty();
-        // Most elements have a start and an end tag.
+        // Most elements have a start and an end tag, and more than 16 letters in all. This is only a guess, so it can fail.
         let tags = |part: &[u8]| usize::from(part.iter().map(|byte| u8::from(*byte == b'<')).sum::<u8>());
         let nodes = data.as_bytes().chunks(128).map(tags).sum::<usize>() / 2;
-        document.nodes.reserve(nodes);
-        document.children.reserve(nodes);
+        let nodes = nodes.min(data.len() / 16);
+        let _ = document.nodes.try_reserve(nodes);
+        let _ = document.children.try_reserve(nodes);
         Ok(Parser { data, at: 0, document, children: Vec::new(), exact, namespaces })
     }
 
