@@ -77,7 +77,11 @@ impl Threads {
                 }
                 waiting.push(waiter.clone());
             }
-            let Some(next) = self.next(&waiter, Instant::now() + idle_time) else { return };
+            let Some(next) = self.next(&waiter, Instant::now() + idle_time) else {
+                // The end of a busy time.
+                return_free_memory();
+                return;
+            };
             work = next;
         }
     }
@@ -100,6 +104,15 @@ impl Threads {
             }
         }
         next.take()
+    }
+}
+
+/// Give the memory that nobody uses back to the system. The allocator keeps most of what many threads have freed.
+fn return_free_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: other threads can use the allocator at the same time.
+    unsafe {
+        libc::malloc_trim(0);
     }
 }
 

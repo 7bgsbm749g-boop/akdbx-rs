@@ -68,7 +68,7 @@ pub const DECODER: [(&str, &[u8]); 2] = assets!["import_assets": "jsQR.js", "jsQ
 const RETIRED_FILES: [&str; 3] = ["options.html", "options.js", "options.css"];
 
 /// The files of one build: the name and the content.
-pub type Files = BTreeMap<String, Vec<u8>>;
+pub type Files = BTreeMap<String, Cow<'static, [u8]>>;
 
 /// The name of a mark in the content script, and what a build puts in its place: the checks of the page that the
 /// broker's other route runs too.
@@ -112,17 +112,17 @@ fn manifest_text(manifest: Object) -> Vec<u8> {
 }
 
 /// The files of the build without `config.js`, and with the version of the source.
-static SOURCE_FILES: LazyLock<Files> = LazyLock::new(|| {
+fn source_files() -> Files {
     let mut files: Files =
-        FILES.iter().chain(&DECODER).map(|(name, data)| ((*name).to_owned(), data.to_vec())).collect();
+        FILES.iter().chain(&DECODER).map(|(name, data)| ((*name).to_owned(), (*data).into())).collect();
     let template = std::str::from_utf8(&files[CONTENT_SCRIPT]).expect("the packaged script is UTF-8 text");
     let script = content_script(template);
-    files.insert(CONTENT_SCRIPT.to_owned(), script.into_bytes());
+    files.insert(CONTENT_SCRIPT.to_owned(), script.into_bytes().into());
     let mut manifest = manifest(&files);
     manifest.insert("key".to_owned(), EXTENSION_KEY.into());
-    files.insert(MANIFEST.to_owned(), manifest_text(manifest));
+    files.insert(MANIFEST.to_owned(), manifest_text(manifest).into());
     files
-});
+}
 
 /// The version that a build writes: the one of the source, and a fourth part from the contents.
 ///
@@ -132,10 +132,10 @@ static SOURCE_FILES: LazyLock<Files> = LazyLock::new(|| {
 /// files, with the same line ends on every system. The broker compares it with the version that a worker reports.
 static BUILT_VERSION: LazyLock<String> = LazyLock::new(|| {
     let mut contents = Sha256::new();
-    for (name, data) in SOURCE_FILES.iter() {
+    for (name, data) in source_files() {
         contents.update(name);
         contents.update([0]);
-        contents.update(Sha256::digest(with_unix_line_ends(data)));
+        contents.update(digest_with_unix_line_ends(&data));
     }
     let digest = contents.finalize();
     format!("{}.{}", *EXTENSION_VERSION, u16::from_be_bytes([digest[0], digest[1]]))
@@ -146,9 +146,15 @@ pub fn built_version() -> &'static str {
     &BUILT_VERSION
 }
 
-fn with_unix_line_ends(data: &[u8]) -> Vec<u8> {
-    let is_before_end = |at: usize| data[at] == b'\r' && data.get(at + 1) == Some(&b'\n');
-    (0..data.len()).filter(|at| !is_before_end(*at)).map(|at| data[at]).collect()
+fn digest_with_unix_line_ends(data: &[u8]) -> impl AsRef<[u8]> {
+    let mut digest = Sha256::new();
+    let mut start = 0;
+    for end in memchr::memmem::find_iter(data, b"\r\n") {
+        digest.update(&data[start..end]);
+        start = end + 1;
+    }
+    digest.update(&data[start..]);
+    digest.finalize()
 }
 
 /// The manifest of one format with the version of the build.
@@ -193,10 +199,10 @@ pub fn config_text(version: &str) -> String {
 
 /// Every file of the build in the format of a browser: the one for Firefox, or the one for all others.
 pub fn build_files(browser: &str) -> Files {
-    let mut files = SOURCE_FILES.clone();
+    let mut files = source_files();
     let manifest = manifest_for(browser, &files);
-    files.insert(MANIFEST.to_owned(), manifest);
-    files.insert(CONFIG.to_owned(), config_text(built_version()).into_bytes());
+    files.insert(MANIFEST.to_owned(), manifest.into());
+    files.insert(CONFIG.to_owned(), config_text(built_version()).into_bytes().into());
     files
 }
 
@@ -205,7 +211,7 @@ pub fn build_files(browser: &str) -> Files {
 pub fn build_files_for_test_host(browser: &str, host_name: &str) -> Files {
     let mut files = build_files(browser);
     if let Some(worker) = files.get_mut("background.js") {
-        *worker = String::from_utf8_lossy(worker).replace(HOST_NAME, host_name).into_bytes();
+        *worker = String::from_utf8_lossy(worker).replace(HOST_NAME, host_name).into_bytes().into();
     }
     files
 }
@@ -253,7 +259,7 @@ pub fn is_built(folder: &Path, browser: &str) -> bool {
 /// The build as one file, which a release attaches and Mozilla signs. Its bytes depend only on the files: nothing in
 /// it is compressed, because other libraries compress the same data in other ways.
 pub fn archive(files: &Files) -> io::Result<Vec<u8>> {
-    zip::stored(files.iter().map(|(name, data)| (name.as_str(), data.as_slice())))
+    zip::stored(files.iter().map(|(name, data)| (name.as_str(), &**data)))
 }
 
 /// The name of the release file with the build for a browser. Only the one for Firefox is signed.
@@ -333,7 +339,9 @@ mod tests {
                 format!("globalThis.AKDBX_EXTENSION_VERSION = \"{}\";\n", built_version()).as_bytes()
             ));
         }
-        assert_eq!(with_unix_line_ends(b"a\r\nb\rc\n\r\r\n"), b"a\nb\rc\n\r\n");
+        for (text, unix) in [(&b"a\r\nb\rc\n\r\r\n"[..], &b"a\nb\rc\n\r\n"[..]), (b"\r", b"\r"), (b"", b"")] {
+            assert_eq!(digest_with_unix_line_ends(text).as_ref(), Sha256::digest(unix).as_slice());
+        }
     }
 
     #[test]
@@ -401,8 +409,11 @@ mod tests {
         let data = pack(&output, "chrome").unwrap();
         assert_eq!(fs::read(&output).unwrap(), data);
         let archive = zip::Archive::open(&data).unwrap();
-        let found: Files =
-            archive.entries.iter().map(|entry| (entry.name.clone(), archive.read(entry).unwrap())).collect();
+        let found: Files = archive
+            .entries
+            .iter()
+            .map(|entry| (entry.name.clone(), archive.read(entry).unwrap().into()))
+            .collect();
         assert_eq!(found, build_files("chrome"));
         assert_eq!(pack(&output, "edge").unwrap(), data);
         for other in [&b"other"[..], &[&data[..], b"more"].concat()] {
