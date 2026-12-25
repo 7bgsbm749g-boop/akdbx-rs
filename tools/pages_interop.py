@@ -235,8 +235,8 @@ def exchange(setup, data, *, capture=False, cut=False, pause=None):
 class Pair:
     """Two brokers, with a label for each random value that both gave at the same place."""
 
-    def __init__(self, sides):
-        self.sides, self.values, self.labels = sides, [], [{}, {}]
+    def __init__(self, sides, salt):
+        self.sides, self.values, self.labels, self.salt = sides, [], [{}, {}], salt
         self.pool = concurrent.futures.ThreadPoolExecutor(2)
 
     def show(self, side, value):
@@ -264,9 +264,10 @@ class Pair:
 
     def label(self, values, about, is_salt=False):
         known = [labels.get(value) for labels, value in zip(self.labels, values)]
-        if is_salt and known[0] != known[1]:
-            # The challenge for a hardware key is the salt of the vault. The Python release changes it at each save.
-            known = [None, None]
+        if is_salt:
+            # The challenge for a hardware key is the salt of the vault. Only the Python release changes it at a save.
+            assert values[1] == self.salt, f'{about}\nthe challenge is not the salt of the vault: {values[1]}'
+            known = [known[0], known[0]]
         assert known[0] == known[1], f'{about}\na random value came back at another place: {known}'
         if known[0] is None:
             known[0] = len(self.values)
@@ -1184,7 +1185,7 @@ def run_round(seed, scratch, tool, options, seen):
         del os.environ[name]
     os.environ['HOME'] = str(home)
     import broker_interop
-    from akdbx import broker_identity, broker_name, persistence
+    from akdbx import broker_identity, broker_name, persistence, unlock_keys
     chance = random.Random(seed)
     folders = scratch / 'left', scratch / 'right'
     for folder in folders:
@@ -1222,7 +1223,7 @@ def run_round(seed, scratch, tool, options, seen):
     setups = [{**common, 'folder': str(folder), 'database': str(folder / 'vault.kdbx'), 'port': free_port()} for folder in folders]
     print(f'seed {seed}:', {key: bool(common[key]) for key in ('open', 'password', 'keyfile', 'certificate', 'identity', 'hardware')}, flush=True)
     sides = Reference(setups[0]), Port(tool, setups[1])
-    pair = Pair(sides)
+    pair = Pair(sides, unlock_keys.read_challenge(database).hex())
     pair.agree(sides[0].url, sides[1].url, 'the address')
     round_ = Round(chance, pair, common, seeded, seen, Phone(common['certificate'], hardware), options.phones)
     round_.unlock = pair.agree(sides[0].url, sides[1].url, 'the address').removeprefix(common['base'])

@@ -54,7 +54,7 @@ pub struct StatePaths {
 /// The lock of the setups file. It ends with this value.
 pub struct HeldSetups {
     #[cfg(unix)]
-    _folder: std::fs::File,
+    folder: std::fs::File,
     #[cfg(windows)]
     _file: std::os::windows::io::OwnedHandle,
 }
@@ -63,11 +63,19 @@ pub struct HeldSetups {
 #[cfg(unix)]
 fn hold(path: &Path) -> io::Result<Option<HeldSetups>> {
     use rustix::{fs, io::Errno};
-    let _folder = std::fs::File::open(path.parent().unwrap_or(path))?;
-    match fs::flock(&_folder, fs::FlockOperation::NonBlockingLockExclusive) {
-        Ok(()) => Ok(Some(HeldSetups { _folder })),
+    let folder = std::fs::File::open(path.parent().unwrap_or(path))?;
+    match fs::flock(&folder, fs::FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => Ok(Some(HeldSetups { folder })),
         Err(Errno::WOULDBLOCK) => Ok(None),
         Err(error) => Err(error.into()),
+    }
+}
+
+/// A program that starts now has a copy of the descriptor for a moment, and the copy would keep the lock.
+#[cfg(unix)]
+impl Drop for HeldSetups {
+    fn drop(&mut self) {
+        let _ = rustix::fs::flock(&self.folder, rustix::fs::FlockOperation::Unlock);
     }
 }
 
