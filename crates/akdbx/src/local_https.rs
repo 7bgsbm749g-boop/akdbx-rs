@@ -9,10 +9,12 @@ pub use crate::web::{Connection, ConnectionHandler, MAX_CONNECTIONS, REQUEST_IO_
 use crate::web::{Deadline, Gate, end_connection};
 use parking_lot::Mutex;
 use rustls::crypto::CryptoProvider;
+use rustls::crypto::ring::sign::any_supported_type;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::{AcceptedAlert, Acceptor};
-use rustls::{NamedGroup, ServerConfig, ServerConnection, StreamOwned};
+use rustls::sign::{CertifiedKey, SingleCertAndKey};
+use rustls::{InconsistentKeys, NamedGroup, ServerConfig, ServerConnection, StreamOwned};
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -21,7 +23,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 use x509_parser::prelude::{FromDer, X509Certificate};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 const LOWEST_PORT: i64 = 1024;
 
@@ -177,20 +179,29 @@ impl TlsContext {
         let chain: Vec<_> = CertificateDer::pem_slice_iter(&chain)
             .collect::<Result<_, _>>()
             .map_err(|_| bad("the TLS certificate cannot be read"))?;
-        let key = PrivateKeyDer::from_pem_slice(&key).map_err(|_| bad("the TLS key cannot be read"))?;
+        let mut key = PrivateKeyDer::from_pem_slice(&key).map_err(|_| bad("the TLS key cannot be read"))?;
         let public_key = chain
             .first()
             .and_then(|leaf| X509Certificate::from_der(leaf).ok())
             .map(|(_, leaf)| leaf.public_key().raw.to_vec())
             .ok_or_else(|| bad("the TLS certificate cannot be read"))?;
+        // One signing key for both settings. The bytes that it was read from are cleared.
+        let signing = any_supported_type(&key).map_err(invalid);
+        key.zeroize();
+        let certified = CertifiedKey::new(chain, signing?);
+        match certified.keys_match() {
+            Ok(()) | Err(rustls::Error::InconsistentKeys(InconsistentKeys::Unknown)) => {}
+            Err(error) => return Err(invalid(error)),
+        }
+        let resolver = Arc::new(SingleCertAndKey::from(certified));
         let provider = crate::relay::crypto_provider();
         let mut fast = CryptoProvider::clone(&provider);
         fast.kx_groups.retain(|group| group.name() != NamedGroup::secp384r1);
         let config = |provider: Arc<CryptoProvider>| {
-            ServerConfig::builder_with_provider(provider)
-                .with_safe_default_protocol_versions()?
-                .with_no_client_auth()
-                .with_single_cert(chain.clone(), key.clone_key())
+            let versions =
+                ServerConfig::builder_with_provider(provider).with_safe_default_protocol_versions();
+            versions
+                .map(|builder| builder.with_no_client_auth().with_cert_resolver(resolver.clone()))
                 .map(Arc::new)
         };
         let usual = config(Arc::new(fast)).map_err(invalid)?;
@@ -206,15 +217,17 @@ impl TlsContext {
     }
 
     /// Read the first message of a client and choose the settings for it.
-    fn accept(&self, socket: &mut Socket) -> io::Result<ServerConnection> {
-        let refused = |(error, mut alert): (rustls::Error, AcceptedAlert), socket: &mut Socket| {
+    fn accept<S: Read + Write>(&self, socket: &mut S) -> io::Result<ServerConnection> {
+        let refused = |(error, mut alert): (rustls::Error, AcceptedAlert), socket: &mut S| {
             let _ = alert.write_all(socket);
             io::Error::new(io::ErrorKind::InvalidData, error)
         };
         let mut acceptor = Acceptor::default();
         loop {
-            if acceptor.read_tls(socket)? == 0 {
-                return Err(io::ErrorKind::UnexpectedEof.into());
+            match acceptor.read_tls(socket) {
+                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                read => _ = read?,
             }
             if let Some(accepted) = acceptor.accept().map_err(|error| refused(error, socket))? {
                 let config = self.choose(accepted.client_hello().named_groups());
@@ -661,6 +674,42 @@ mod tests {
         let mut answer = Vec::new();
         let _ = client.read_to_end(&mut answer);
         assert_eq!((answer.first(), answer.get(5)), (Some(&21), Some(&2)), "{answer:?}");
+    }
+
+    /// Gives a few bytes at a time, each after a signal that ends the first try.
+    struct Interrupted(io::Cursor<Vec<u8>>, bool);
+
+    impl Read for Interrupted {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            self.1 = !self.1;
+            if self.1 {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let count = buffer.len().min(100);
+            self.0.read(&mut buffer[..count])
+        }
+    }
+
+    impl Write for Interrupted {
+        fn write(&mut self, _data: &[u8]) -> io::Result<usize> {
+            panic!("an alert")
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn an_interrupted_read_does_not_end_a_handshake() {
+        let files = files();
+        let context = TlsContext::load(&files.certificate, &files.key).unwrap();
+        let name = "localhost".try_into().unwrap();
+        let mut client = ClientConnection::new(files.authority.client_config(), name).unwrap();
+        let mut hello = Vec::new();
+        client.write_tls(&mut hello).unwrap();
+        assert!(hello.len() > 100);
+        assert!(context.accept(&mut Interrupted(io::Cursor::new(hello), false)).is_ok());
     }
 
     #[test]
