@@ -580,7 +580,7 @@ impl VaultStore {
             let _scope = broker_files();
             mutate(&mut candidate)?;
         }
-        let (encrypted, verified) = serialize_verified(&mut candidate)?;
+        let (encrypted, verified) = serialize_verified(&mut candidate, &previous)?;
         if encrypted.len() as u64 > MAX_FILE {
             let message = "encrypted vault exceeds the Windows input budget; update not saved";
             return Err(SaveError::refused(message).into());
@@ -751,7 +751,7 @@ mod tests {
         let root = vault.root_group().unwrap();
         vault
             .add_entry(root, NewEntry { title: "One", username: "u", password: "old", ..Default::default() });
-        write_new(&path, &vault.save(false).unwrap(), false).unwrap();
+        write_new(&path, &vault.save().unwrap(), false).unwrap();
         (folder, path)
     }
 
@@ -807,7 +807,7 @@ mod tests {
         let (store, vault) = open(&path);
         let mut external = vault.clone();
         change(&mut external).unwrap();
-        files::replace_private(&path, &external.save(false).unwrap(), true).unwrap();
+        files::replace_private(&path, &external.save().unwrap(), true).unwrap();
         let before = std::fs::read(&path).unwrap();
         let message = "private writes unavailable; check vault/key changes and path safety";
         assert_eq!(refusal(store.commit(&vault, change, |_| Ok(()))), message);

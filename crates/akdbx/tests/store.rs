@@ -25,7 +25,7 @@ fn case() -> Case {
     let mut vault = Vault::create(Some("master"), None, Cipher::Aes256, Kdf::Aes { rounds: 1 }, 4).unwrap();
     let root = vault.root_group().unwrap();
     vault.add_entry(root, NewEntry { title: "One", username: "u", password: "old", ..Default::default() });
-    write(&path, &vault.save(false).unwrap());
+    write(&path, &vault.save().unwrap());
     Case { folder, path }
 }
 
@@ -205,7 +205,7 @@ fn the_key_file_must_stay_the_same() {
         );
         with_key
     };
-    write(&case.path, &vault.save(false).unwrap());
+    write(&case.path, &vault.save().unwrap());
     let store = VaultStore::new(&case.path).unwrap();
     assert!(matches!(store.open(Some("master"), None, None), Err(OpenError::Credentials)));
     let vault = store.open(Some("master"), Some(&key), None).unwrap();

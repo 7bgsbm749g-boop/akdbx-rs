@@ -3,7 +3,7 @@
 use crate::admission::{self, GroupVerifier};
 use crate::json::{Object, Value, json};
 use crate::native_merge;
-use crate::persistence::{OpenError, SaveError, open_encrypted, serialize_encrypted};
+use crate::persistence::{OpenError, SaveError, serialize_encrypted};
 use crate::selection::{self, Refusal, Result, decode_time, modification_time};
 use crate::versions;
 use akdbx_kdbx::{NodeId, Vault};
@@ -33,20 +33,30 @@ fn refuse<T>(message: &'static str) -> Result<T> {
     Err(Refusal::new(message))
 }
 
-/// Open an image with the credentials of an open vault.
-pub(crate) fn open_image(encrypted: &[u8], credentials: &Vault) -> std::result::Result<Vault, OpenError> {
-    open_encrypted(encrypted, credentials.password(), credentials.keyfile())
+/// Open an image with the credentials of an open vault. The other open vaults only save key derivations.
+pub(crate) fn open_image(
+    encrypted: &[u8],
+    credentials: &Vault,
+    others: &[&Vault],
+) -> std::result::Result<Vault, OpenError> {
+    Ok(credentials.open_related(encrypted, others)?)
 }
 
-/// The merged vault in encrypted form, or `None` when the target needs no change.
-pub fn merge_images(target: &[u8], source: &[u8], credentials: &Vault) -> Result<Option<Vec<u8>>> {
+/// The merged vault in encrypted form, or `None` when the target needs no change. `inputs` are open vaults that can
+/// save key derivations.
+pub fn merge_images(
+    target: &[u8],
+    source: &[u8],
+    credentials: &Vault,
+    inputs: &[&Vault],
+) -> Result<Option<Vec<u8>>> {
     const FAILED: &str = "merge engine failed; target not replaced";
     let public = |error: SaveError| match error {
         SaveError::Refused(message) => Refusal::new(message),
         _ => Refusal::new(FAILED),
     };
     let open = |image: &[u8]| {
-        open_image(image, credentials).map_err(|error| match error {
+        open_image(image, credentials, inputs).map_err(|error| match error {
             OpenError::Save(error) => public(error),
             _ => Refusal::new(FAILED),
         })

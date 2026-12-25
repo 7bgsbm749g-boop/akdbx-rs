@@ -695,7 +695,7 @@ impl VaultStore {
         }
         let mut candidate = vault.clone();
         mutate(&mut candidate)?;
-        let (encrypted, verified) = serialize_verified(&mut candidate)?;
+        let (encrypted, verified) = serialize_verified(&mut candidate, &previous)?;
         drop(candidate);
         versions::verify(&verified, &retained).map_err(SaveError::from)?;
         verify(&verified)?;

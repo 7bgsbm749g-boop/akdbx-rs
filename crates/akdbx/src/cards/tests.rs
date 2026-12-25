@@ -301,7 +301,7 @@ fn a_file_that_another_program_changed_stays() {
     let mut other = bench.saved();
     let root = other.root_group().unwrap();
     other.add_entry(root, NewEntry { title: "External", ..Default::default() });
-    std::fs::write(&bench.path, other.save(false).unwrap()).unwrap();
+    std::fs::write(&bench.path, other.save().unwrap()).unwrap();
     let before = bench.bytes();
     assert_eq!(submit(&bench, &prepared, &card(), None, None)["reason"], "failed");
     assert_eq!(bench.bytes(), before);
@@ -363,7 +363,7 @@ fn an_edit_refusal_uses_up_the_handle_and_repeats_no_name() {
 #[test]
 fn an_edit_that_cannot_be_saved_says_so() {
     let bench = bench_with_card();
-    std::fs::write(&bench.path, bench.saved().save(false).unwrap()).unwrap();
+    std::fs::write(&bench.path, bench.saved().save().unwrap()).unwrap();
     assert_eq!(edit(&bench, json!({})), refused(EDIT_UNAVAILABLE));
     // A damaged archive of earlier versions stops every save.
     let bench = bench_with_card();

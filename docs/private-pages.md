@@ -710,11 +710,14 @@ number, so the key flashes only once. On Linux, the user who runs akdbx needs ac
 device (the udev rule that the key's maker ships); on macOS, a key on USB
 needs Input Monitoring for the app that runs akdbx.
 
-A vault unlocked with a hardware key keeps its KDF seed (the challenge) when
-the broker saves it; the master seed and IVs still change on every save.
-Otherwise every save would need a new touch of the key, and the broker holds
-only the response. Other KeePass apps then open the saved vault with the same
-key. A merge source must open with the same keys, so a merge from a vault with
+A vault keeps its KDF seed when the broker saves it; the master seed, the IVs
+and the key of the protected fields still change on every save. For a vault
+unlocked with a hardware key this seed is the challenge: with a new one every
+save would need a new touch of the key, and the broker holds only the
+response. Other KeePass apps then open the saved vault with the same key. For
+every other vault it makes a save fast: the slow key derivation runs only when
+the vault is opened. Before a save, the broker checks that the key in its
+memory still opens the file on the disk. A merge source must open with the same keys, so a merge from a vault with
 another challenge is refused. If the vault file changed after the page opened
 (another app saved it with a new challenge), the page asks for the key again
 and the attempt does not count. A KDBX 3 or AES-KDF vault shows no hardware

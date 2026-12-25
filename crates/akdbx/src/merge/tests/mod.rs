@@ -120,7 +120,7 @@ fn passwords(vault: &Vault, entry: Entry) -> Vec<&str> {
 }
 
 fn save(path: &Path, vault: &mut Vault) {
-    write(path, &vault.save(false).unwrap());
+    write(path, &vault.save().unwrap());
 }
 
 fn base(major: u16) -> Vault {

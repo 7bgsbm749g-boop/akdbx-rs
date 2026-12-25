@@ -250,7 +250,7 @@ fn vault_file(path: &Path, password: Option<&str>, keyfile: Option<&[u8]>, fill:
         NewEntry { title: "Site", username: "ann", password: "old secret", url, ..NewEntry::default() };
     vault.add_entry(web, login);
     fill(&mut vault);
-    std::fs::write(path, vault.save(false).unwrap()).unwrap();
+    std::fs::write(path, vault.save().unwrap()).unwrap();
     std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
 }
 

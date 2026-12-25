@@ -206,7 +206,7 @@ fn unlock(program: &Path, relay: &FakeRelay, origin: &str) {
 
 fn new_vault() -> Vec<u8> {
     let kdf = Kdf::Aes { rounds: 1 };
-    Vault::create(Some(MASTER), None, Cipher::Aes256, kdf, 4).unwrap().save(false).unwrap()
+    Vault::create(Some(MASTER), None, Cipher::Aes256, kdf, 4).unwrap().save().unwrap()
 }
 
 fn groups(vault: &Path) -> Vec<String> {

@@ -76,7 +76,7 @@ fn synthetic_vault() -> Vec<u8> {
         ..Default::default()
     };
     vault.add_entry(root, entry);
-    vault.save(false).unwrap()
+    vault.save().unwrap()
 }
 
 impl Lab {

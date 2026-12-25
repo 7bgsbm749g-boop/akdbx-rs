@@ -25,10 +25,9 @@ pub const KEYFILE_LIMIT: usize = 1024 * 1024;
 pub const RESPONSE_BYTES: usize = 20;
 /// A key may answer on both slots, and a user may have several keys.
 pub const MAX_RESPONSES: usize = 4;
-/// The first bytes of the key file in memory that carries a hardware key response.
-pub const MARKER: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><KeyFile><Meta><Version>2.0</Version>\
-                          <Generator>akdbx challenge-response</Generator></Meta>";
-const PLAIN: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><KeyFile><Meta><Version>2.0</Version></Meta>";
+/// The first bytes of the key file in memory that joins the parts of a key.
+const KEY_FILE: &str =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><KeyFile><Meta><Version>2.0</Version></Meta>";
 const HEADER_LIMIT: u64 = 1024 * 1024;
 const SEARCH_INCOMPLETE: HardwareKeyError = HardwareKeyError(
     "the hardware key search ran out of time; try again and touch the key as soon as it flashes",
@@ -99,22 +98,10 @@ pub fn key_material(keyfile: Option<&[u8]>, response: Option<&[u8]>) -> Result<O
     let hex = |data: &[u8]| Zeroizing::new(data.iter().map(|b| format!("{b:02X}")).collect::<String>());
     let check = hex(&Sha256::digest(&key)[..4]);
     let mut material = Zeroizing::new(Vec::with_capacity(512));
-    for part in [
-        if response.is_some() { MARKER } else { PLAIN },
-        "<Key><Data Hash=\"",
-        &check,
-        "\">",
-        &hex(&key),
-        "</Data></Key></KeyFile>",
-    ] {
+    for part in [KEY_FILE, "<Key><Data Hash=\"", &check, "\">", &hex(&key), "</Data></Key></KeyFile>"] {
         material.extend_from_slice(part.as_bytes());
     }
     Ok(Some(material))
-}
-
-/// True for a vault opened with a hardware key response: its key derivation seed must stay.
-pub fn uses_hardware_key(material: Option<&[u8]>) -> bool {
-    material.is_some_and(|data| data.starts_with(MARKER.as_bytes()))
 }
 
 /// The responses to try, and whether every key was asked.
@@ -208,7 +195,7 @@ mod tests {
     const KDF: Kdf = Kdf::Argon2 { id: false, iterations: 1, memory: 1 << 16, parallelism: 1, version: 0x13 };
 
     fn vault(material: Option<&[u8]>) -> Vec<u8> {
-        Vault::create(Some("p"), material, Cipher::Aes256, KDF, 4).unwrap().save(false).unwrap()
+        Vault::create(Some("p"), material, Cipher::Aes256, KDF, 4).unwrap().save().unwrap()
     }
 
     fn open(data: &[u8], password: Option<&str>, keyfile: Option<&[u8]>) -> Result<Vault, OpenError> {
@@ -218,7 +205,6 @@ mod tests {
     #[test]
     fn a_response_opens_the_vault_only_for_its_challenge() {
         let material = key_material(Some(b"key file"), Some(&[5; 20])).unwrap().unwrap();
-        assert!(uses_hardware_key(Some(&material)));
         // The seed of the first save is random, so make the vault, then answer what it asks.
         let data = vault(Some(&material));
         let mut keys = UnlockKeys {

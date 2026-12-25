@@ -1,6 +1,6 @@
 //! An open vault: its groups, entries, fields, history and attachments.
 
-use crate::codec::{self, Cipher, Content, EncryptionPolicy, Error, Header, Inner, Kdf};
+use crate::codec::{self, Cipher, Content, DerivedKey, EncryptionPolicy, Error, Header, Inner, Kdf};
 use crate::xml::{Document, NodeId};
 use crate::{decode64_lenient, encode64, time};
 use chrono::{DateTime, Utc};
@@ -26,7 +26,7 @@ impl Clone for Vault {
                 header: self.content.header.clone(),
                 inner: self.content.inner.clone(),
                 document: self.content.document.clone(),
-                transformed: self.content.transformed.clone(),
+                key: self.content.key.clone(),
             },
             password: self.password.clone(),
             keyfile: self.keyfile.clone(),
@@ -60,8 +60,25 @@ pub struct NewEntry<'a> {
 
 impl Vault {
     pub fn open(encrypted: &[u8], password: Option<&str>, keyfile: Option<&[u8]>) -> Result<Vault, Error> {
+        Vault::open_known(encrypted, password, keyfile, &[])
+    }
+
+    /// Open with the password and the key file of this open vault. The key derivation does not run for a file with the
+    /// key derivation seed of this vault, or of one of the `others`.
+    pub fn open_related(&self, encrypted: &[u8], others: &[&Vault]) -> Result<Vault, Error> {
+        let known: Vec<_> =
+            [&[self], others].concat().iter().filter_map(|vault| vault.content.key.as_ref()).collect();
+        Vault::open_known(encrypted, self.password(), self.keyfile(), &known)
+    }
+
+    fn open_known(
+        encrypted: &[u8],
+        password: Option<&str>,
+        keyfile: Option<&[u8]>,
+        known: &[&DerivedKey],
+    ) -> Result<Vault, Error> {
         Ok(Vault {
-            content: codec::open(encrypted, password, keyfile, None)?,
+            content: codec::open(encrypted, password, keyfile, known)?,
             password: password.map(|value| Zeroizing::new(value.to_owned())),
             keyfile: keyfile.map(|value| Zeroizing::new(value.to_vec())),
         })
@@ -88,12 +105,7 @@ impl Vault {
         document.add(root, "Root", None);
         let header = Header::new(major, cipher, kdf)?;
         let mut vault = Vault {
-            content: Content {
-                header,
-                inner: Inner::new()?,
-                document,
-                transformed: Zeroizing::new(Vec::new()),
-            },
+            content: Content { header, inner: Inner::new()?, document, key: None },
             password: password.map(|value| Zeroizing::new(value.to_owned())),
             keyfile: keyfile.map(|value| Zeroizing::new(value.to_vec())),
         };
@@ -103,24 +115,19 @@ impl Vault {
         Ok(vault)
     }
 
-    /// Encrypt with fresh seeds. `keep_salt` keeps the key derivation seed for a hardware key.
-    pub fn save(&mut self, keep_salt: bool) -> Result<Vec<u8>, Error> {
-        Ok(self.encrypt(keep_salt, false)?.0)
-    }
-
-    /// [`Vault::save`], and the vault that these bytes give when they are opened again. The key that opens them
-    /// comes from a key derivation of its own, which can run beside the one that encrypts.
-    pub fn save_and_open(&mut self, keep_salt: bool) -> Result<(Vec<u8>, Result<Vault, Error>), Error> {
-        let (encrypted, repeated) = self.encrypt(keep_salt, true)?;
-        let opened = codec::open(&encrypted, self.password(), self.keyfile(), repeated)
-            .map(|content| Vault { content, password: self.password.clone(), keyfile: self.keyfile.clone() });
-        Ok((encrypted, opened))
-    }
-
-    fn encrypt(&mut self, keep_salt: bool, twice: bool) -> Result<(Vec<u8>, Option<codec::Repeated>), Error> {
+    /// Encrypt with a fresh master seed, IV and stream key. The seed of the key derivation stays.
+    pub fn save(&mut self) -> Result<Vec<u8>, Error> {
         let password = self.password.as_ref().map(|value| value.as_str());
         let keyfile = self.keyfile.as_ref().map(|value| value.as_slice());
-        codec::save(&mut self.content, password, keyfile, keep_salt, twice)
+        codec::save(&mut self.content, password, keyfile)
+    }
+
+    /// [`Vault::save`], and the vault that these bytes give when they are opened again. The key must also open
+    /// `current`, the file that this vault comes from. This finds a fault in the memory of the key before a file has it.
+    pub fn save_and_open(&mut self, current: &[u8]) -> Result<(Vec<u8>, Vault), Error> {
+        let (encrypted, content) = codec::save_and_open(&mut self.content, current)?;
+        let opened = Vault { content, password: self.password.clone(), keyfile: self.keyfile.clone() };
+        Ok((encrypted, opened))
     }
 
     /// The major and minor format version.

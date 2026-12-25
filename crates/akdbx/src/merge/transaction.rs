@@ -187,10 +187,10 @@ fn path_value(path: &Path) -> Value {
 }
 
 /// Run the merge on the encrypted copies in the folder of one operation.
-fn run_engine(folder: &Folder, credentials: &Vault, source: &str) -> Result<()> {
+fn run_engine(folder: &Folder, credentials: &Vault, inputs: &[&Vault], source: &str) -> Result<()> {
     let target = folder.read(CANDIDATE)?;
     let source = folder.read(source)?;
-    if let Some(merged) = merge_images(&target, &source, credentials)? {
+    if let Some(merged) = merge_images(&target, &source, credentials, inputs)? {
         let name = OsStr::new("candidate-native.kdbx");
         folder.write(name, &merged, false)?;
         folder.rename(name, OsStr::new(CANDIDATE))?;
@@ -458,7 +458,7 @@ impl Operation<'_> {
                 self.put("broker_sha256", json!(sha256_hex(image)));
                 self.put("target_refreshed", json!(inputs.stale));
                 let open = |image: &[u8]| {
-                    open_image(image, &active).map(Arc::new).map_err(|_| {
+                    open_image(image, &active, &[]).map(Arc::new).map_err(|_| {
                         Refusal::new(
                             "current target or broker image cannot be opened with held credentials; refresh refused",
                         )
@@ -476,7 +476,7 @@ impl Operation<'_> {
             None => (Arc::clone(&active), Arc::clone(&active)),
         };
         let decrypted = Instant::now();
-        let other = open_image(&inputs.incoming, &active).map(Arc::new).map_err(|_| {
+        let other = open_image(&inputs.incoming, &active, &[&disk]).map(Arc::new).map_err(|_| {
             Refusal::new(
                 "source cannot be opened with broker credentials; different source credentials are unsupported",
             )
@@ -685,7 +685,7 @@ struct Stage<'a> {
 impl Stage<'_> {
     fn engine(&self, source: &str) -> Result<()> {
         self.operation.manager.reached("engine")?;
-        run_engine(&self.bundle.folder, self.active, source)?;
+        run_engine(&self.bundle.folder, self.active, self.originals, source)?;
         self.operation.manager.reached("merged")
     }
 
@@ -694,12 +694,12 @@ impl Stage<'_> {
     fn complete(&self, inputs: &[&Vault], last: bool) -> Result<(Vec<u8>, Vault)> {
         let folder = &self.bundle.folder;
         let mut encrypted = folder.read(CANDIDATE)?;
-        let mut vault = open_image(&encrypted, self.active)
+        let mut vault = open_image(&encrypted, self.active, self.originals)
             .map_err(|_| Refusal::new("encrypted merge candidate could not be reopened"))?;
         let mut changed = last && synchronize_deletions(&mut vault, self.originals)?;
         changed |= versions::ensure(&mut vault, self.ledger)?;
         if changed {
-            (encrypted, vault) = crate::persistence::serialize_verified(&mut vault)?;
+            (encrypted, vault) = crate::persistence::serialize_verified(&mut vault, &encrypted)?;
             self.operation.manager.write(folder, OsStr::new("candidate-final.kdbx"), &encrypted, false)?;
             folder.rename(OsStr::new("candidate-final.kdbx"), OsStr::new(CANDIDATE))?;
         }
