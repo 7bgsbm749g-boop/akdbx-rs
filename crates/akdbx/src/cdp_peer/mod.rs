@@ -3,6 +3,8 @@
 //! A port file can be old: its port can belong to another user now. The kernel's table of established
 //! connections names the owner of the other end of this exact connection, also before that end accepts it.
 
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(any(target_os = "macos", test))]
 mod macos;
 #[cfg(any(windows, test))]
@@ -53,7 +55,7 @@ pub fn verify_peer(connection: &TcpStream, uid: Option<u32>) -> Result<(), PeerE
     let (local, remote) = loopback_ports(connection)?;
     let deadline = Instant::now() + PEER_SCAN_TIMEOUT;
     #[cfg(target_os = "linux")]
-    linux(local, remote, uid.unwrap_or_else(crate::runtime::own_uid), deadline)?;
+    on_linux(local, remote, uid.unwrap_or_else(crate::runtime::own_uid), deadline)?;
     #[cfg(target_os = "macos")]
     macos::verify(local, remote, uid.unwrap_or_else(crate::runtime::own_uid), deadline)?;
     #[cfg(windows)]
@@ -67,9 +69,12 @@ pub fn verify_peer(connection: &TcpStream, uid: Option<u32>) -> Result<(), PeerE
 }
 
 #[cfg(target_os = "linux")]
-fn linux(local: u16, remote: u16, uid: u32, deadline: Instant) -> Result<(), PeerError> {
-    // The kernel gives the table in parts. When connections open or close between two parts, a row can be missing
-    // or appear twice, so a table without a proof is read again. Each table must hold the whole proof.
+fn on_linux(local: u16, remote: u16, uid: u32, deadline: Instant) -> Result<(), PeerError> {
+    if let Some(owner) = linux::owner(remote, local) {
+        return if owner == uid { Ok(()) } else { Err(PeerError) };
+    }
+    // The kernel gives the table in parts. When connections open or close between two parts, a row can be missing,
+    // so a table without a proof is read again. Each table must hold the whole proof.
     const READS: usize = 3;
     let read = |_| {
         let table = std::fs::File::open("/proc/self/net/tcp").map_err(|_| PeerError)?;
@@ -78,7 +83,8 @@ fn linux(local: u16, remote: u16, uid: u32, deadline: Instant) -> Result<(), Pee
     (0..READS).map(read).find(Result::is_ok).unwrap_or(Err(PeerError))
 }
 
-/// Exactly one established row whose own end is the server side, and this user owns it.
+/// An established row whose own end is the server side, and this user owns it. The kernel can name one connection
+/// several times. Then each of these rows must name the user.
 #[cfg(target_os = "linux")]
 fn linux_table(
     mut table: impl std::io::BufRead,
@@ -111,7 +117,7 @@ fn linux_table(
         let row = [server.as_bytes(), client.as_bytes(), b"01"];
         if row.iter().all(|&expected| fields.next() == Some(expected)) {
             let owner = fields.nth(3).and_then(|owner| std::str::from_utf8(owner).ok()?.parse::<u32>().ok());
-            if found || owner != Some(uid) {
+            if owner != Some(uid) {
                 return Err(PeerError);
             }
             found = true;
@@ -165,12 +171,15 @@ mod tests {
             linux_table(Cursor::new(table.into_bytes()), 54321, 12345, uid, soon(), limit)
         };
         check(format!("  sl  local_address\n{row}"), MAX_TCP_TABLE_BYTES).unwrap();
+        check(row.repeat(2), MAX_TCP_TABLE_BYTES).unwrap();
         let owner = format!(" {uid} 0 1");
+        let other = row.replace(&owner, &format!(" {} 0 1", uid + 1));
         for table in [
             String::new(),
-            row.replace(&owner, &format!(" {} 0 1", uid + 1)),
+            row.clone() + &other,
+            other.clone() + &row,
+            other,
             row.replace(&owner, " unknown 0 1"),
-            row.repeat(2),
             row.replace(&client, "00000000:0000").replace(" 01 ", " 0A "),
             format!("0: {client} {server} 01 0:0 0:0 0 {uid} 0 1\n"),
             format!("0: {server} {client} 01\n"),
