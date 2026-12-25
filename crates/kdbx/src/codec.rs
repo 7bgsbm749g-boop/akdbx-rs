@@ -1,5 +1,6 @@
 //! The outer file format: headers, key derivation, encryption and integrity checks.
 
+use crate::argon2;
 use crate::keyfile;
 use crate::xml::{Document, NodeId, Output, valid_text};
 use crate::{decode64_lenient, encode64};
@@ -10,7 +11,6 @@ use aes::cipher::{
 use flate2::read::MultiGzDecoder;
 use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
 use hmac::{Hmac, Mac};
-use rayon::prelude::*;
 use sha2::{Digest, Sha256, Sha512};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -447,24 +447,14 @@ fn derive(header: &Header, composite: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error
         }
         Kdf::Argon2 { id, iterations, memory, parallelism, version } => {
             let small = |value: u64| u32::try_from(value).map_err(|_| Error::Unsupported);
-            let parameters =
-                argon2::Params::new(small(memory / 1024)?, small(iterations)?, parallelism, Some(32))
-                    .map_err(|_| Error::Unsupported)?;
-            let version = argon2::Version::try_from(version).map_err(|_| Error::Unsupported)?;
-            let algorithm = if id { argon2::Algorithm::Argon2id } else { argon2::Algorithm::Argon2d };
-            // Reserve first: a header that asks for more memory than there is must not end the process.
-            let mut blocks: Vec<argon2::Block> = Vec::new();
-            blocks.try_reserve_exact(parameters.block_count()).map_err(|_| Error::System)?;
-            // Every processor fills a part: the first write to each page of a large memory takes most of the time.
-            (0..parameters.block_count())
-                .into_par_iter()
-                .map(|_| argon2::Block::default())
-                .collect_into_vec(&mut blocks);
-            let mut key = Zeroizing::new(vec![0; 32]);
-            argon2::Argon2::new(algorithm, version, parameters)
-                .hash_password_into_with_memory(composite, &salt, &mut key, &mut blocks)
-                .map_err(|_| Error::Unsupported)?;
-            Ok(key)
+            let parameters = argon2::Parameters {
+                kind: if id { argon2::Kind::Id } else { argon2::Kind::D },
+                version,
+                iterations: small(iterations)?,
+                memory: small(memory / 1024)?,
+                lanes: parallelism,
+            };
+            argon2::derive(parameters, composite, &salt)
         }
     }
 }

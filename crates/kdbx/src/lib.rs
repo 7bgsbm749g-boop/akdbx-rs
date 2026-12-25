@@ -3,6 +3,7 @@
 //! The crate writes no file. It turns encrypted bytes into a [`Vault`] and back, and each save gets
 //! fresh encryption keys.
 
+mod argon2;
 mod codec;
 pub mod keyfile;
 pub mod time;
