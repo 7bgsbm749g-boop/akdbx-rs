@@ -134,7 +134,8 @@ def check(vault, scratch, tool, xc, key, name, fixtures):
         assert base64.b64decode(reopened.tree.findtext('Meta/HeaderHash')) == digest, f'{name}: wrong header hash'
     first, second = (v.kdbx.header.value.dynamic_header for v in (expected, reopened))
     assert first.master_seed.data != second.master_seed.data and first.encryption_iv.data != second.encryption_iv.data
-    assert expected.database_salt != reopened.database_salt
+    # The seed of the key derivation stays: a save does not derive the key again.
+    assert expected.database_salt == reopened.database_salt
     if xc:
         command = [xc, 'show', '-q', '-s', '-a', 'Password', *(['-k', str(key)] if key else []), str(output), 'Entry 3']
         shown = subprocess.run(command, input=(PASSWORD + '\n').encode(), capture_output=True)
