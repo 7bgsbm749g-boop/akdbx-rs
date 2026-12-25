@@ -11,6 +11,7 @@
 use crate::broker::Broker;
 use crate::json::{Value, json};
 use crate::ssh_keys::wire::{Reader, put, strings};
+use crate::threads;
 use std::ffi::OsStr;
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -138,7 +139,7 @@ fn converse(mut connection: impl Read + Write, broker: &Broker, stopped: &Atomic
     Ok(())
 }
 
-/// Serve a client on its own thread. Beyond the limit the connection closes.
+/// Serve a client on another thread. Beyond the limit the connection closes.
 fn start_client(
     connection: impl Read + Write + Send + 'static,
     broker: &Arc<Broker>,
@@ -153,7 +154,7 @@ fn start_client(
         let _ = converse(connection, &broker, &stopped);
     };
     // Without a thread the closure ends here: it closes the connection and frees the slot.
-    let _ = thread::Builder::new().name("akdbx-ssh-client".into()).spawn(run);
+    let _ = threads::start(run);
 }
 
 #[cfg(unix)]

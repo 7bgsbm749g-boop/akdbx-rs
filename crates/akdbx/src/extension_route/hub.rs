@@ -11,6 +11,7 @@ use crate::broker_identity::Identity;
 use crate::clock::Clock;
 use crate::json::{Object, Value, has_only, json, refused};
 use crate::quick_unlock::b64u;
+use crate::threads;
 use indexmap::IndexMap;
 use parking_lot::Mutex;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -308,7 +309,7 @@ impl ExtensionHub {
             respond(&channel, &id, answer.unwrap_or_else(|_| refused("extension request failed")));
         };
         // A thread that cannot start frees its place, and the extension's own time limit ends the request.
-        let _ = std::thread::Builder::new().name("akdbx-extension-request".to_owned()).spawn(work);
+        let _ = threads::start(work);
     }
 }
 

@@ -1,6 +1,7 @@
 //! The limits that every listener of the private pages has: how many connections are open, and how long one lives.
 
 use crate::relay::Event;
+use crate::threads;
 use parking_lot::{Condvar, Mutex};
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
@@ -62,7 +63,7 @@ impl Deadline {
     pub(crate) fn watch(close: impl FnOnce() + Send + 'static) -> io::Result<Watched> {
         let deadline = Arc::new(Deadline::new(CONNECTION_TIMEOUT));
         let watched = deadline.clone();
-        thread::Builder::new().name("akdbx-web-deadline".to_owned()).spawn(move || {
+        threads::start(move || {
             if watched.passed() {
                 close();
             }
@@ -174,10 +175,10 @@ impl Gate {
         Ok(())
     }
 
-    /// Serve one accepted connection on a thread of its own, which holds the slot. Without a thread the
+    /// Serve one accepted connection on another thread, which holds the slot. Without a thread the
     /// connection and its slot are dropped.
     pub(crate) fn serve(slot: Slot, serve: impl FnOnce() + Send + 'static) {
-        let _ = thread::Builder::new().name("akdbx-web-request".to_owned()).spawn(move || {
+        let _ = threads::start(move || {
             let _slot = slot;
             serve();
         });
