@@ -595,10 +595,13 @@ impl VaultStore {
             else {
                 continue;
             };
-            let receipt = || -> Result<Object> {
-                let bundle = openat(folder, item.file_name(), FOLDER_FLAGS, Mode::empty())?;
-                read_merge_receipt(bundle.as_fd(), &String::from_utf8_lossy(operation))
-            };
+            let bundle = openat(folder, item.file_name(), FOLDER_FLAGS, Mode::empty());
+            // Another program moves it away now.
+            if matches!(bundle, Err(Errno::NOENT)) {
+                all = None;
+                continue;
+            }
+            let receipt = || read_merge_receipt(bundle?.as_fd(), &String::from_utf8_lossy(operation));
             let missing = [Errno::NOENT, Errno::NOTDIR, Errno::LOOP];
             let finished = match receipt() {
                 Ok(receipt) => receipt.get("state").and_then(json::Value::as_str).map(is_final) == Some(true),
