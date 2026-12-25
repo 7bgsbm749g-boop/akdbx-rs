@@ -14,7 +14,7 @@ use std::alloc::{Layout, alloc, dealloc};
 use std::ffi::{c_int, c_uint, c_void};
 use std::mem::MaybeUninit;
 use std::ptr::null_mut;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroize;
 
 /// A window of 32 KB, and the header and the checksum of gzip.
 const WINDOW_BITS: c_int = 15 + 16;
@@ -117,7 +117,7 @@ impl<'a> Stream<'a> {
     }
 }
 
-pub fn gunzip(data: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
+pub fn gunzip(data: &[u8]) -> Result<Output, Error> {
     let start = |stream| {
         // SAFETY: the stream has its functions for memory, and all other fields are zero.
         unsafe { inflateInit2_(stream, WINDOW_BITS, zlibVersion(), size_of::<z_stream>() as c_int) }
@@ -129,7 +129,7 @@ pub fn gunzip(data: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
     output.try_reserve_exact(length.min(data.len().saturating_mul(64)) + 1).map_err(|_| Error::System)?;
     loop {
         match stream.step(&mut output, inflate) {
-            Z_STREAM_END if stream.is_empty() => return Ok(output.finish()),
+            Z_STREAM_END if stream.is_empty() => return Ok(output),
             Z_STREAM_END => {
                 // One more member.
                 // SAFETY: the stream was started.
@@ -144,7 +144,7 @@ pub fn gunzip(data: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
     }
 }
 
-pub fn gzip(data: &[u8]) -> Zeroizing<Vec<u8>> {
+pub fn gzip(data: &[u8]) -> Output {
     let start = |stream| {
         // SAFETY: the stream has its functions for memory, and all other fields are zero.
         unsafe {
@@ -165,7 +165,7 @@ pub fn gzip(data: &[u8]) -> Zeroizing<Vec<u8>> {
     loop {
         output.try_reserve(ROOM).expect("memory for the packed data");
         match stream.step(&mut output, deflate) {
-            Z_STREAM_END => return output.finish(),
+            Z_STREAM_END => return output,
             Z_OK | Z_BUF_ERROR => {}
             error => unreachable!("the compressor failed with {error}"),
         }
@@ -198,7 +198,7 @@ mod tests {
             let packed = gzip(&data);
             assert!(*gunzip(&packed).unwrap() == data);
             let mut other = Vec::new();
-            MultiGzDecoder::new(&**packed).read_to_end(&mut other).unwrap();
+            MultiGzDecoder::new(&*packed).read_to_end(&mut other).unwrap();
             assert!(other == data);
         }
         let spaces = vec![b' '; 3_000_000];

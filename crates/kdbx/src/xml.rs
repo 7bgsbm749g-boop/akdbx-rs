@@ -14,8 +14,8 @@ use names::{Name, Names};
 use std::collections::TryReserveError;
 use std::fmt;
 use std::mem::MaybeUninit;
-use std::ops::Range;
-use zeroize::{Zeroize, Zeroizing};
+use std::ops::{Deref, Range};
+use zeroize::{Zeroize, zeroize_bytes};
 
 pub const XML_SPACE: &str = "xml:space";
 
@@ -157,7 +157,7 @@ impl Clone for Text {
 
 impl Drop for Text {
     fn drop(&mut self) {
-        self.0.zeroize();
+        self.clear_range(0..self.0.len());
     }
 }
 
@@ -166,9 +166,16 @@ impl Text {
         if self.0.capacity() - self.0.len() < more {
             let mut larger = String::with_capacity((self.0.len() + more).max(2 * self.0.len()).max(64));
             larger.push_str(&self.0);
-            self.0.zeroize();
+            self.clear_range(0..self.0.len());
             self.0 = larger;
         }
+    }
+
+    /// The text never gets shorter, so the room behind it is clean. It can be large, and the system supplies its memory
+    /// only at the first use.
+    fn clear_range(&mut self, range: Range<usize>) {
+        // SAFETY: zeros are valid text, and each range begins and ends between two characters.
+        zeroize_bytes(unsafe { self.0[range].as_bytes_mut() });
     }
 
     fn len(&self) -> usize {
@@ -201,7 +208,7 @@ impl Text {
 
     fn clear(&mut self, span: Option<Span>) {
         if let Some(span) = span {
-            self.0[span.range()].zeroize();
+            self.clear_range(span.range());
         }
     }
 
@@ -687,7 +694,7 @@ type OtherText<'a> = &'a mut dyn FnMut(&Document, NodeId) -> Option<String>;
 
 /// Bytes with secrets: they are cleared before their memory is given back, also when they move to a larger block.
 #[derive(Default)]
-pub(crate) struct Output(Vec<u8>);
+pub struct Output(Vec<u8>);
 
 impl Output {
     #[inline]
@@ -719,7 +726,7 @@ impl Output {
 
     /// Clear the bytes. The room behind them is clean.
     fn clear(&mut self) {
-        self.0.as_mut_slice().zeroize();
+        zeroize_bytes(&mut self.0);
     }
 
     /// The memory for the next bytes.
@@ -729,7 +736,9 @@ impl Output {
 
     /// Add the first bytes of the room, and clear `extra` bytes behind them.
     ///
-    /// SAFETY: the first ones have a value.
+    /// # Safety
+    ///
+    /// The first bytes have a value.
     pub unsafe fn advance(&mut self, count: usize, extra: usize) {
         let room = self.0.spare_capacity_mut();
         let end = room.len().min(count.saturating_add(extra));
@@ -737,9 +746,20 @@ impl Output {
         // SAFETY: the caller wrote them, and they are inside the room.
         unsafe { self.0.set_len(self.0.len() + count) };
     }
+}
 
-    pub fn finish(mut self) -> Zeroizing<Vec<u8>> {
-        Zeroizing::new(std::mem::take(&mut self.0))
+impl Deref for Output {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl From<Vec<u8>> for Output {
+    /// The room behind the bytes must be clean.
+    fn from(bytes: Vec<u8>) -> Self {
+        Output(bytes)
     }
 }
 

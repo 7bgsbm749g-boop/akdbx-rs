@@ -122,14 +122,14 @@ fn text_of_a_vault_does_not_stay_in_memory() {
     ];
     let packed = kinds.each_ref().map(|data| gzip(data));
     let parts = |data: &[u8]| -> Vec<[u8; PART]> { data.as_chunks().0.iter().copied().step_by(8).collect() };
-    let all = kinds.iter().chain(packed.iter().map(|data| &**data)).flat_map(|data| parts(data));
+    let all = kinds.iter().map(Vec::as_slice).chain(packed.iter().map(|data| &**data)).flat_map(parts);
     let all: HashSet<_> = all.collect();
     let mut starts = vec![false; 1 << 16];
     all.iter().for_each(|part| starts[start(part)] = true);
     PARTS.set((starts, all)).unwrap();
     for (data, packed) in kinds.iter().zip(&packed) {
         let result = watch("pack", || gzip(data));
-        assert!(result == *packed);
+        assert!(*result == **packed);
         let result = watch("unpack", || gunzip(packed).unwrap());
         assert!(*result == *data);
         watch("unpack damaged data", || assert!(gunzip(&packed[..packed.len() - 9]).is_err()));

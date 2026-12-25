@@ -102,9 +102,10 @@ impl Cipher {
         })
     }
 
-    fn decrypt(self, key: &[u8], iv: &[u8], data: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
+    fn decrypt(self, key: &[u8], iv: &[u8], data: &[u8]) -> Result<Output, Error> {
         let bad = |_| Error::Malformed;
-        Ok(Zeroizing::new(match self {
+        // Behind the bytes there is only padding.
+        Ok(Output::from(match self {
             Cipher::Aes256 => cbc::Decryptor::<aes::Aes256>::new_from_slices(key, iv)
                 .map_err(bad)?
                 .decrypt_padded_vec::<Pkcs7>(data)
@@ -650,7 +651,7 @@ impl<'a> Image<'a> {
     }
 
     /// Check that a key belongs to this KDBX 3 file. Return the decrypted data, which begins with 32 checked bytes.
-    fn payload(&self, transformed: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
+    fn payload(&self, transformed: &[u8]) -> Result<Output, Error> {
         let master = master_key(&self.header, transformed)?;
         // With a wrong key the padding is wrong too: both mean wrong credentials.
         let payload = self
@@ -774,7 +775,8 @@ impl Image<'_> {
         let header = &self.header;
         let payload = self.payload(transformed)?;
         let mut reader = Reader(&payload[32..]);
-        let mut data = Zeroizing::new(Vec::with_capacity(payload.len()));
+        let mut data = Output::default();
+        data.try_reserve_exact(payload.len()).map_err(|_| Error::System)?;
         for index in 0u32.. {
             if reader.u32()? != index {
                 return Err(Error::PayloadChecksum);
@@ -788,7 +790,7 @@ impl Image<'_> {
             if block.is_empty() {
                 break;
             }
-            data.extend_from_slice(block);
+            data.push(block);
         }
         if header.compressed()? {
             data = gunzip(&data)?;
@@ -858,7 +860,6 @@ pub(crate) fn save(
         }
         item(&mut payload, 0, b"");
         write_protected(&content.document, inner_stream(&content.inner)?, &mut payload);
-        let mut payload = payload.finish();
         if content.header.compressed()? {
             payload = gzip(&payload);
         }
@@ -883,7 +884,6 @@ pub(crate) fn save(
     let kind = stream_kind(header.get(field::STREAM_ID)?)?;
     let mut data = Output::default();
     write_protected(document, stream(kind, header.get(field::STREAM_KEY)?), &mut data);
-    let mut data = data.finish();
     if header.compressed()? {
         data = gzip(&data);
     }
@@ -895,7 +895,7 @@ pub(crate) fn save(
         payload.push(&(block.len() as u32).to_le_bytes());
         payload.push(block);
     }
-    output.extend(cipher.encrypt(&master, &iv, &payload.finish())?);
+    output.extend(cipher.encrypt(&master, &iv, &payload)?);
     Ok(output)
 }
 
