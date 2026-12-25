@@ -14,7 +14,7 @@ use crate::android_route::{
     WEBVIEW_DELIVERY, WEBVIEW_PAGES_PROTOCOL, load_devices,
 };
 use crate::args::Matches;
-use crate::cdp_peer::verify_peer;
+use crate::cdp_peer::is_own_adb;
 use crate::identities::{BDAY_FIELDS, supports_tel_national};
 use crate::json::{Object, Value, has_only, json};
 use crate::mobile::code as device_code;
@@ -68,7 +68,7 @@ fn refused<T>(error: AndroidError) -> Step<T> {
 
 /// The owner check of an adb server's port.
 pub fn peer_check() -> PeerCheck {
-    Arc::new(|stream| verify_peer(stream, None).is_ok())
+    Arc::new(is_own_adb)
 }
 
 // ----- pairing -----

@@ -19,5 +19,5 @@ fn main() {
         }
     };
     fs::write(xml, vault.doc().to_bytes()).expect("XML");
-    fs::write(output, vault.save(false).expect("save")).expect("output");
+    fs::write(output, vault.save().expect("save")).expect("output");
 }

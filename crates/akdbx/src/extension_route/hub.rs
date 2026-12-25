@@ -11,11 +11,39 @@ use crate::broker_identity::Identity;
 use crate::clock::Clock;
 use crate::json::{Object, Value, has_only, json, refused};
 use crate::quick_unlock::b64u;
+use crate::threads;
 use indexmap::IndexMap;
 use parking_lot::Mutex;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
+
+/// The first part of the hub's status, which is the same for as long as the program runs.
+static LASTING_PARTS: LazyLock<Object> = LazyLock::new(|| {
+    let version = |version| json!(versions::text(version));
+    let parts = [
+        ("extension_protocol", json!(PROTOCOL)),
+        ("extension_delivery", json!(DELIVERY)),
+        ("extension_id", json!(EXTENSION_ID)),
+        ("extension_totp_protocol", json!(1)),
+        ("extension_totp_min_version", version(versions::TOTP)),
+        ("extension_popup_totp_protocol", json!(1)),
+        ("extension_popup_totp_min_version", version(versions::POPUP_TOTP)),
+        ("extension_popup_sms_protocol", json!(1)),
+        ("extension_popup_sms_min_version", version(versions::POPUP_SMS)),
+        ("extension_code_protocol", json!(1)),
+        ("extension_code_min_version", version(versions::CODE)),
+        ("extension_qr_capture_min_version", version(versions::QR)),
+        ("extension_qr_capture_firefox_min_version", version(versions::FIREFOX_QR)),
+        ("extension_read_focus_min_version", version(versions::READ_FOCUS)),
+        ("extension_totp_alternation_min_version", version(versions::TOTP_ALTERNATION)),
+        ("extension_focus_refusal_min_version", version(versions::FOCUS_REFUSAL)),
+        ("extension_capture_protocol", json!(CAPTURE_PROTOCOL)),
+        ("extension_capture_delivery", json!(CAPTURE_DELIVERY)),
+        ("fill_routes", json!(FillRoute::ALL.map(FillRoute::name))),
+    ];
+    parts.map(|(name, value)| (name.to_owned(), value)).into_iter().collect()
+});
 
 /// The hash of an extension's public key.
 pub type Digest = [u8; 32];
@@ -101,34 +129,16 @@ impl ExtensionHub {
                        "version_status": channel.status().name()})
             })
             .collect();
-        let routes = FillRoute::ALL.map(FillRoute::name);
-        let mut state = json!({
-            "extension_protocol": PROTOCOL,
-            "extension_delivery": DELIVERY,
-            "extension_id": EXTENSION_ID,
-            "extension_totp_protocol": 1,
-            "extension_totp_min_version": versions::text(versions::TOTP),
-            "extension_popup_totp_protocol": 1,
-            "extension_popup_totp_min_version": versions::text(versions::POPUP_TOTP),
-            "extension_popup_sms_protocol": 1,
-            "extension_popup_sms_min_version": versions::text(versions::POPUP_SMS),
-            "extension_code_protocol": 1,
-            "extension_code_min_version": versions::text(versions::CODE),
-            "extension_qr_capture_min_version": versions::text(versions::QR),
-            "extension_qr_capture_firefox_min_version": versions::text(versions::FIREFOX_QR),
-            "extension_read_focus_min_version": versions::text(versions::READ_FOCUS),
-            "extension_totp_alternation_min_version": versions::text(versions::TOTP_ALTERNATION),
-            "extension_focus_refusal_min_version": versions::text(versions::FOCUS_REFUSAL),
-            "extension_capture_protocol": CAPTURE_PROTOCOL,
-            "extension_capture_delivery": CAPTURE_DELIVERY,
-            "fill_routes": routes,
-            "default_fill_route": self.default_route.name(),
-            "extension_host_browsers": BROWSERS,
-            "extension_connected": !channels.is_empty(),
-            "extension_paired": channels.iter().any(|(_, paired)| *paired),
-            "extension_version_expected": built_version(),
-            "extension_browsers": browsers,
-        });
+        let mut state = LASTING_PARTS.clone();
+        let more = [
+            ("default_fill_route", json!(self.default_route.name())),
+            ("extension_host_browsers", json!(BROWSERS)),
+            ("extension_connected", json!(!channels.is_empty())),
+            ("extension_paired", json!(channels.iter().any(|(_, paired)| *paired))),
+            ("extension_version_expected", json!(built_version())),
+            ("extension_browsers", json!(browsers)),
+        ];
+        state.extend(more.map(|(name, value)| (name.to_owned(), value)));
         let mut pairing = Vec::new();
         for (channel, _) in channels.iter().filter(|(_, paired)| !paired) {
             let info = self.pairing_info(broker, &channel.digest);
@@ -137,12 +147,12 @@ impl ExtensionHub {
             }
         }
         if !pairing.is_empty() {
-            state["extension_pairing"] = Value::Array(pairing);
+            state.insert("extension_pairing".into(), Value::Array(pairing));
         }
         if let Some(identity) = identity {
-            state["extension_trust"] = identity.summary();
+            state.insert("extension_trust".into(), identity.summary());
         }
-        state
+        Value::Object(state)
     }
 
     /// What the extension knows about this broker.
@@ -308,7 +318,7 @@ impl ExtensionHub {
             respond(&channel, &id, answer.unwrap_or_else(|_| refused("extension request failed")));
         };
         // A thread that cannot start frees its place, and the extension's own time limit ends the request.
-        let _ = std::thread::Builder::new().name("akdbx-extension-request".to_owned()).spawn(work);
+        let _ = threads::start(work);
     }
 }
 

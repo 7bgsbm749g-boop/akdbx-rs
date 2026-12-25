@@ -15,11 +15,12 @@ pub mod wheel;
 pub mod windows;
 
 use super::output::Step;
-use super::process::RunError;
+use super::process::{Finished, RunError};
 use crate::args::{Matches, repr};
 use crate::json::{self, Object, Value, json};
 use crate::random;
 use crate::relay::{os_error_name, os_error_text};
+use crate::text::strip;
 use std::ffi::OsStr;
 use std::io;
 #[cfg(unix)]
@@ -146,6 +147,11 @@ fn indented(value: &Value) -> String {
 /// The JSON object that a command printed, or an empty one.
 fn parsed(text: &str) -> Object {
     serde_json::from_str(text).unwrap_or_default()
+}
+
+/// The version that a program named with `--version`: the output is the version alone.
+fn named_version(result: &Finished) -> Option<&str> {
+    Some(strip(&result.stdout)).filter(|version| result.status == 0 && !version.is_empty())
 }
 
 /// Whether an akdbx version is another one or newer. An unknown version counts as this akdbx.
@@ -281,4 +287,18 @@ pub fn run(args: &Matches) -> Step<i32> {
     return unix::run(args);
     #[cfg(windows)]
     return windows::run(args);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_installed_program_names_its_version() {
+        let exit = super::super::commands::parser().parse(["--version".into()]).unwrap_err();
+        let answer = |status, stdout: &str| Finished { status, stdout: stdout.into(), stderr: String::new() };
+        assert_eq!(named_version(&answer(exit.status, &exit.output)), Some(crate::VERSION));
+        assert_eq!(named_version(&answer(1, &exit.output)), None);
+        assert_eq!(named_version(&answer(0, "\n")), None);
+    }
 }

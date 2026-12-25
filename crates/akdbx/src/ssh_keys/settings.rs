@@ -79,7 +79,7 @@ fn check_names(doc: &Document, node: NodeId, scope: &mut Vec<(String, String)>) 
     for (name, value) in doc.attributes(node) {
         if let Some(prefix) = name.strip_prefix("xmlns:") {
             valid &= !value.is_empty() && !matches!(prefix, "xml" | "xmlns" | "") && !prefix.contains(':');
-            scope.push((prefix.to_owned(), value.clone()));
+            scope.push((prefix.to_owned(), value.to_owned()));
         }
     }
     let resolve = |name: &str| -> Option<(String, String)> {
@@ -96,7 +96,7 @@ fn check_names(doc: &Document, node: NodeId, scope: &mut Vec<(String, String)>) 
         Some((space.clone(), local.to_owned()))
     };
     let mut seen = Vec::new();
-    for (name, _) in doc.attributes(node).iter().filter(|(name, _)| !name.starts_with("xmlns")) {
+    for (name, _) in doc.attributes(node).filter(|(name, _)| !name.starts_with("xmlns")) {
         match resolve(name) {
             Some(found) if !seen.contains(&found) => seen.push(found),
             _ => valid = false,

@@ -149,7 +149,7 @@ impl Bench {
         let path = path.join("vault.kdbx");
         let mut vault = Vault::create(Some(MASTER), None, Cipher::Aes256, KDF, 4).expect("a vault");
         fill(&mut vault);
-        write_private(&path, &vault.save(false).expect("its bytes"));
+        write_private(&path, &vault.save().expect("its bytes"));
         let store = VaultStore::new(&path).expect("a store");
         let vault = store.open(Some(MASTER), None, None).expect("the vault");
         let times = Arc::new(Mutex::new((1000.0, crate::clock::wall().floor() + 100.0)));

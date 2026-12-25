@@ -4,7 +4,9 @@ use super::host::{Access, LocalAccount, Service};
 use super::record::Task;
 use super::*;
 use crate::cli::isolate::wheel::{self, PROGRAMS, Platform, WHEEL_LIMIT};
-use crate::cli::isolate::{PLACE_KEEP, PLACE_MOVE, at_least, choose_routes, is_given, is_yes, text};
+use crate::cli::isolate::{
+    PLACE_KEEP, PLACE_MOVE, at_least, choose_routes, is_given, is_yes, named_version, text,
+};
 use crate::sink_helper::{self, windows::parse_config};
 
 const TAILSCALE_REFUSAL: &str = "Tailscale access cannot be isolated on Windows: Tailscale Serve forwards the page to a loopback port, and a \
@@ -183,8 +185,7 @@ impl Isolation<'_> {
             }
         }
         let result = self.host.run(&[self.program(), "--version".to_owned()], 60)?;
-        let version = crate::text::strip(&result.stdout).strip_prefix("akdbx ").map(str::to_owned);
-        Ok(version.filter(|_| result.status == 0))
+        Ok(named_version(&result).map(str::to_owned))
     }
 
     /// The bytes of the user's sink configuration, checked as the helper and the broker check them.

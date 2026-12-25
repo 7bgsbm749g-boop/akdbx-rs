@@ -107,7 +107,7 @@ fn refuse<T>(message: impl Into<String>) -> Result<T> {
 /// The generic Firefox build and its archive.
 pub struct Build {
     pub version: String,
-    pub files: BTreeMap<String, Vec<u8>>,
+    pub files: build::Files,
     pub xpi: Vec<u8>,
 }
 
@@ -858,7 +858,7 @@ pub fn verify(build: &Build, data: &[u8], hash: Option<&str>) -> Result<()> {
         // An unsigned copy of the upload is refused too.
         require(SIGNATURE_SETS.iter().any(|set| set.iter().all(|name| names.contains(name))))?;
         archive.entries.iter().try_for_each(|entry| match build.files.get(&entry.name) {
-            Some(content) => require(archive.read(entry)?.as_slice() == content),
+            Some(content) => require(archive.read(entry)?.as_slice() == &**content),
             None => require(is_signature_file(&entry.name)),
         })
     };

@@ -136,7 +136,8 @@ mod helper {
 
     fn build(call: &Value) -> signing::Build {
         let files = call["files"].as_object().expect("files");
-        let files: BTreeMap<_, _> = files.iter().map(|(name, data)| (name.clone(), bytes(data))).collect();
+        let files: BTreeMap<_, _> =
+            files.iter().map(|(name, data)| (name.clone(), bytes(data).into())).collect();
         signing::Build { version: text(call, "version").into(), files, xpi: bytes(&call["xpi"]) }
     }
 

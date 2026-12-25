@@ -299,6 +299,10 @@ impl ExtensionHub {
         self.state.lock().pins.contains_key(token)
     }
 
+    pub(crate) fn has_pins(&self) -> bool {
+        !self.state.lock().pins.is_empty()
+    }
+
     /// End the pins whose time is over.
     pub fn prune(&self) {
         let now = self.clock.now();

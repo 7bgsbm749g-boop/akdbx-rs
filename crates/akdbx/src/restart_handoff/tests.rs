@@ -142,6 +142,7 @@ fn a_capture_locks_and_carries_the_keys_and_the_idle_time() {
     assert!(bench.broker.locked() && bench.broker.lock_requests() == 0 && captured.locks == 0);
     let value: Value = serde_json::from_slice(&captured.data).unwrap();
     assert_eq!((&value["password"], &value["material"]), (&json!("master"), &Value::Null));
+    assert_eq!(STANDARD.decode(value["derived"].as_str().unwrap()).unwrap().len(), 64);
     assert_eq!((&value["client_uid"], &value["v"]), (&json!(USER), &json!(1)));
     assert_eq!(value["snapshot"], json!(crate::versions::sha256_hex(&bench.bytes())));
     let remaining = value["remaining"].as_f64().unwrap();
@@ -303,6 +304,15 @@ fn a_damaged_session_is_refused() {
         assert_eq!(Next::with(name, value).refusal(), INVALID, "{name}");
     }
     assert!(Session::parse(b"[]").is_none() && Session::parse(b"\xff").is_none());
+}
+
+#[test]
+fn a_damaged_derived_key_only_costs_a_derivation() {
+    for value in [json!("not base64"), json!(1), json!("AAAA"), Value::Null] {
+        let next = Next::with("derived", value);
+        next.restore(|| (), &unlocked).unwrap();
+        assert!(!next.broker.locked());
+    }
 }
 
 #[test]

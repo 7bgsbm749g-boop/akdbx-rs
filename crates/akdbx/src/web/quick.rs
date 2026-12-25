@@ -6,7 +6,7 @@ use super::key_fields::{Note, SETUP_SHOWN, registration_id, setup_hidden};
 use super::unlock::unlocked_page;
 use super::{Response, credentials::sentence};
 use crate::broker::link::UnlockLink;
-use crate::quick_unlock::{EnrollError, MAX_CREDENTIAL_ID, NewSetup, PRF_BYTES, unb64u};
+use crate::quick_unlock::{EnrollError, MAX_CREDENTIAL_ID, NewSetup, PRF_BYTES, SavedKeys, unb64u};
 use akdbx_kdbx::Vault;
 use std::io;
 use zeroize::Zeroizing;
@@ -142,7 +142,7 @@ fn apply(
                 public_key: &data("public_key", 4096)?,
                 alg: algorithm(form.text("alg").ok_or_else(invalid)?),
             };
-            match quick.enroll(rp_id, &setup, vault.password(), vault.keyfile()) {
+            match quick.enroll(rp_id, &setup, &SavedKeys::of(vault)) {
                 Ok(()) => Ok("Security key set up. Next time, unlock with it.".to_owned()),
                 Err(EnrollError::Invalid) => Err(invalid()),
                 Err(EnrollError::Full(error)) => Err((409, sentence(&error.to_string()) + ".")),

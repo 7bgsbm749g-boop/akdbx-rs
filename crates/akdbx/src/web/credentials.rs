@@ -9,7 +9,9 @@ use crate::broker::link::UnlockLink;
 use crate::broker_name::isolated;
 use crate::hardware_key::{HardwareKeyError, NO_KEY, NOT_TOUCHED};
 use crate::persistence::{OpenError, VaultStore};
-use crate::quick_unlock::{Assertion, MAX_CREDENTIAL_ID, PRF_BYTES, QuickUnlockError, VerifyError, unb64u};
+use crate::quick_unlock::{
+    Assertion, MAX_CREDENTIAL_ID, PRF_BYTES, QuickUnlockError, SavedKeys, VerifyError, unb64u,
+};
 use crate::text;
 use crate::unlock_keys::{MAX_RESPONSES, RESPONSE_BYTES, UnlockKeys, held_keys_match, parse_hex};
 use akdbx_kdbx::{Vault, keyfile};
@@ -273,12 +275,18 @@ impl QuickAnswer {
             VerifyError::Malformed => Refusal::Unchecked,
         })?;
         let saved = link.quick.open(&rp_id, &self.credential, &self.prf)?;
-        let keys =
-            saved.material.map(|material| UnlockKeys { material: Some(material), ..UnlockKeys::default() });
+        let (material, derived) = (saved.material, saved.derived);
+        let keys = (material.is_some() || derived.is_some()).then(|| UnlockKeys {
+            material,
+            derived,
+            ..UnlockKeys::default()
+        });
         Ok((saved.password, keys))
     }
 
-    /// Open the vault file. A setup that no longer opens it is removed.
+    /// Open the vault file. A setup that no longer opens it is removed, and one that opened it only after a key
+    /// derivation gets the new result. The setup of a vault that had no key file gets nothing when the broker adds its
+    /// own key file: a setup never holds more than the user saved in it, and the key file can change again.
     pub(crate) fn open(
         &self,
         link: &UnlockLink,
@@ -293,7 +301,20 @@ impl QuickAnswer {
                 let _ = link.quick.forget(&rp_id, Some(&self.credential));
                 Err(QuickUnlockError::Stale.into())
             }
-            result => Ok(result?),
+            result => {
+                let opened = result?;
+                let (material, derived) = keys
+                    .as_ref()
+                    .map_or((None, None), |keys| (keys.material.as_ref(), keys.derived.as_ref()));
+                let has_all_keys = material.map(|key| key.as_slice()) == opened.vault.keyfile();
+                if has_all_keys && opened.vault.derived_key().as_ref() != derived {
+                    let rp_id = link.rp_id().unwrap_or_default();
+                    // The vault is open. Without this the next unlock only takes longer.
+                    let _ =
+                        link.quick.renew(&rp_id, &self.credential, &self.prf, &SavedKeys::of(&opened.vault));
+                }
+                Ok(opened)
+            }
         }
     }
 

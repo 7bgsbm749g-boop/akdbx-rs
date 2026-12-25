@@ -140,8 +140,8 @@ your user then cannot read its memory or its files, change its code or settings,
     `vault.previous-TIME` (and `key.previous-TIME`).
   - Pending unlock notifications are kept in the account's home, so they outlive a restart of the broker.
   - A restart of the unit keeps the open vault and the paired browser extensions (0.99.0). At SIGTERM the broker
-    closes its socket, finishes the requests it took, locks, and gives the unlock keys (the master password and
-    the key material) and the digests of paired extension keys to systemd's file descriptor store (`FileDescriptorStoreMax=1`,
+    closes its socket, finishes the requests it took, locks, and gives the unlock keys (the master password, the
+    key material and the result of the key derivation) and the digests of paired extension keys to systemd's file descriptor store (`FileDescriptorStoreMax=1`,
     `KillMode=mixed`; isolate writes them in the unit). Only PID 1 and the broker account can reach that store, and
     only root can change the unit or the install, so no program of your user can read the session or become the next
     broker. The next broker removes the session from the store before it does anything else, and opens the vault

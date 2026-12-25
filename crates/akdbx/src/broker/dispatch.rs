@@ -13,17 +13,19 @@ use crate::field_targets::FieldTargets;
 use crate::fill_approvals;
 use crate::fill_log::{self, Note};
 use crate::json::{Object, Value, json, refused};
+use crate::merge;
 use crate::native_fields::{ACCESSIBILITY_ERROR, FieldError};
 use crate::notifications::pairing::is_device;
 use crate::notifications::{self, StateError};
 use crate::target_error::{self, TargetError};
 use crate::writes::{self, App, Kind, Writes};
 use crate::{
-    browser_password, cards, devtools_handoff, identities, mobile, namecheap, page_shape, password_frames,
-    processor_list, reasons, selection, sms, ssh_keys, totp, totp_capture,
+    browser_password, cards, devtools_handoff, identities, mobile, namecheap, page_shape, passkey_window,
+    passkeys, password_frames, processor_list, reasons, selection, sms, ssh_keys, totp, totp_capture,
 };
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
+use std::sync::LazyLock;
 
 /// The seconds that a fill may wait for its start.
 pub const FILL_START_TIMEOUT: f64 = 4.0;
@@ -46,6 +48,53 @@ fn starts_fill(request: &Object, action: &str) -> bool {
         _ => false,
     }
 }
+
+/// Parts of a status that are the same for as long as the program runs. A part is made once.
+fn lasting<const N: usize>(parts: [Value; N]) -> Object {
+    parts
+        .into_iter()
+        .filter_map(|part| if let Value::Object(part) = part { Some(part) } else { None })
+        .flatten()
+        .collect()
+}
+
+static ENTRY_PARTS: LazyLock<Object> = LazyLock::new(|| {
+    lasting([
+        Value::Object(page_shape::capabilities()),
+        identities::capabilities(),
+        writes::page_lifetime_capabilities(),
+        writes::sso_capabilities(),
+        writes::passwordless_capabilities(),
+        writes::additional_urls_capabilities(),
+        writes::cross_site_url_capabilities(),
+        processor_list::capabilities(),
+        reasons::capabilities(),
+        writes::app_approval_capabilities(),
+        writes::entry_organize_capabilities(),
+        writes::entry_edit_capabilities(),
+        cards::edit_capabilities(),
+        writes::secret_save_capabilities(),
+        target_error::capabilities(),
+    ])
+});
+
+static NOTICE_PARTS: LazyLock<Object> = LazyLock::new(|| {
+    lasting([
+        totp::capabilities(),
+        notifications::capabilities(),
+        notifications::card::capabilities(),
+        notifications::write::capabilities(),
+        notifications::pairing::capabilities(),
+        notifications::sms::capabilities(),
+    ])
+});
+
+static PASSKEY_PARTS: LazyLock<Object> = LazyLock::new(|| {
+    lasting([totp_capture::capabilities(), passkeys::capabilities(), passkey_window::capabilities()])
+});
+
+static FILL_PARTS: LazyLock<Object> =
+    LazyLock::new(|| lasting([fill_log::capabilities(), fill_approvals::capabilities()]));
 
 type WriteAction = fn(&Writes, &Broker, &Object) -> Outcome<Value>;
 
@@ -122,8 +171,23 @@ fn pinned(answer: Result<Value, PinError>) -> Value {
     }
 }
 
+/// The note of the fill around this one. It comes back at the end, also after a panic.
+struct OuterNote(Option<Note>);
+
+impl Drop for OuterNote {
+    fn drop(&mut self) {
+        NOTE.set(self.0.take());
+    }
+}
+
 impl Broker {
     pub fn dispatch(&self, request: &Object, ready: Ready) -> Value {
+        let answer = self.answer(request, ready);
+        self.wake_sweeper();
+        answer
+    }
+
+    fn answer(&self, request: &Object, ready: Ready) -> Value {
         let action = text(request, "action").unwrap_or("");
         if request.contains_key(devtools_handoff::FIELD)
             || request.contains_key(devtools_handoff::HANDLE_FIELD)
@@ -141,7 +205,7 @@ impl Broker {
         let session = self.fill_log.begin(request);
         let mut request = request.clone();
         request.remove("fill_session");
-        let outer = NOTE.replace(Some(Note::default()));
+        let outer = OuterNote(NOTE.replace(Some(Note::default())));
         // Above the fill budget the fill is refused before its handle or pin is used up.
         let (hold, refusal) = match self.fill_approvals.hold(action, self.peek(request.get("handle"))) {
             Ok(hold) => (hold, None),
@@ -151,7 +215,8 @@ impl Broker {
         // The log and the budget must learn of the end of a fill whatever way it ends.
         let answer = catch_unwind(AssertUnwindSafe(run));
         self.fill_approvals.settle(hold, answer.as_ref().is_ok_and(fill_log::delivered));
-        let note = NOTE.replace(outer).unwrap_or_default();
+        let note = NOTE.take().unwrap_or_default();
+        drop(outer);
         self.fill_log.record(action, &request, answer.as_ref().ok(), &note, session.as_deref());
         answer.unwrap_or_else(|panic| resume_unwind(panic))
     }
@@ -506,7 +571,7 @@ impl Broker {
     }
 
     fn ping(&self) -> Value {
-        let mut answer = Object::new();
+        let mut answer = Object::with_capacity(256);
         let mut add = |more: Value| {
             if let Value::Object(more) = more {
                 answer.extend(more);
@@ -526,33 +591,12 @@ impl Broker {
         add(Value::Object(self.card_targets.capabilities()));
         add(Value::Object(self.identity_targets.capabilities()));
         add(Value::Object(self.code_targets.capabilities()));
-        add(Value::Object(page_shape::capabilities()));
-        add(identities::capabilities());
-        add(writes::page_lifetime_capabilities());
-        add(writes::sso_capabilities());
-        add(writes::passwordless_capabilities());
-        add(writes::additional_urls_capabilities());
-        add(writes::cross_site_url_capabilities());
-        add(processor_list::capabilities());
-        add(reasons::capabilities());
-        add(writes::app_approval_capabilities());
-        add(writes::entry_organize_capabilities());
-        add(writes::entry_edit_capabilities());
-        add(cards::edit_capabilities());
-        add(writes::secret_save_capabilities());
-        add(target_error::capabilities());
+        add(Value::Object(ENTRY_PARTS.clone()));
         add(self.native.capabilities());
-        add(totp::capabilities());
-        add(notifications::capabilities());
-        add(notifications::card::capabilities());
-        add(notifications::write::capabilities());
-        add(notifications::pairing::capabilities());
-        add(notifications::sms::capabilities());
+        add(Value::Object(NOTICE_PARTS.clone()));
         add(self.secrets.capabilities());
         add(Value::Object(self.android.capabilities()));
-        add(totp_capture::capabilities());
-        add(self.passkeys.capabilities());
-        add(self.passkey_window.capabilities());
+        add(Value::Object(PASSKEY_PARTS.clone()));
         add(json!({
             "browser_totp_protocol": 1,
             "password_fill_protocol": browser_password::PROTOCOL,
@@ -571,18 +615,23 @@ impl Broker {
             identity: self.identity_targets.cdp.profile.as_ref().and_then(Profile::folder),
             code: self.code_targets.cdp.profile.as_ref().and_then(Profile::folder),
         })));
-        add(fill_log::capabilities());
-        add(fill_approvals::capabilities());
+        add(Value::Object(FILL_PARTS.clone()));
         let live = |profile: &Path| endpoint(profile, &[]);
         add(Value::Object(browser_slots::status(self.passwords.slots.as_ref(), live)));
         add(Value::Object(self.sms.capabilities()));
-        add(Value::Object(self.merges.capabilities()));
+        let saving = self.writes.public_base().is_some() && !self.recovery_required();
+        let ready = self
+            .vault()
+            .and_then(|open| open.store.clone())
+            .map(|store| store.ready(saving))
+            .unwrap_or_default();
+        add(Value::Object(merge::capabilities(ready.merge)));
         add(ssh_keys::capabilities());
         add(self.ssh.agent_capabilities());
         add(writes::generated_capabilities());
         add(json!({
             "blank_entry_protocol": writes::BLANK_ENTRY_PROTOCOL,
-            "writes_available": self.writes.available(self, true),
+            "writes_available": ready.save,
             "recovery_required": self.recovery_required(),
             "unlock_link_protocol": UNLOCK_LINK_PROTOCOL,
             "unlock_link_max_failures": UNLOCK_LINK_MAX_FAILURES,
@@ -637,5 +686,98 @@ fn native_answer(answer: Result<Value, FieldError>) -> Value {
             json!({"ok": false, "error": ACCESSIBILITY_ERROR, "delivery": "not-started"})
         }
         Err(_) => target_error::failure(false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{Bench, share_with_writers};
+
+    #[test]
+    fn a_status_tells_whether_a_merge_and_a_save_can_start() {
+        let bench = Bench::new();
+        let ready = || {
+            let status = bench.ask(json!({"action": "ping"}));
+            (status["merge_available"].clone(), status["writes_available"].clone())
+        };
+        assert_eq!(ready(), (json!(true), json!(true)));
+        // Without a page for approvals nothing is saved, but a merge needs none.
+        let base = bench.broker.writes.public_base();
+        bench.broker.writes.set_public_base(None);
+        assert_eq!(ready(), (json!(true), json!(false)));
+        bench.broker.writes.set_public_base(base);
+        // A merge takes the change of another program; a save refuses to replace it.
+        let same = std::fs::read(&bench.path).unwrap();
+        std::fs::write(&bench.path, same).unwrap();
+        assert_eq!(ready(), (json!(true), json!(false)));
+        let bench = Bench::new();
+        share_with_writers(bench.path.parent().unwrap());
+        let status = bench.ask(json!({"action": "ping"}));
+        assert_eq!((&status["merge_available"], &status["writes_available"]), (&json!(false), &json!(false)));
+        bench.broker.lock();
+        let status = bench.ask(json!({"action": "ping"}));
+        assert_eq!((&status["merge_available"], &status["writes_available"]), (&json!(false), &json!(false)));
+    }
+
+    #[test]
+    fn a_failed_request_leaves_no_note_for_the_next_one() {
+        let failed = catch_unwind(|| {
+            let _outer = OuterNote(NOTE.replace(Some(Note::default())));
+            panic!("an expected failure");
+        });
+        assert!(failed.is_err() && NOTE.take().is_none());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_short_change_of_a_folder_does_not_block_later_saves() {
+        use crate::testing::private_folder;
+        use std::os::unix::fs::PermissionsExt;
+        use std::path::Path;
+        use std::time::{Duration, Instant};
+        let mode =
+            |path: &Path, mode| std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+        let bench = Bench::new();
+        let folder = bench.path.parent().unwrap();
+        let (_external, external) = private_folder();
+        let write = |path: &Path, value: Value| {
+            std::fs::write(path, value.to_string()).unwrap();
+            mode(path, 0o600);
+        };
+        let place = json!({"policy": "snapshot-admission-v1", "snapshot_directory": external});
+        write(&folder.join(".vault.kdbx.akdbx-admission.json"), place);
+        // The receipts of merges that came to their end.
+        for (folder, digit) in [(folder, "a"), (folder, "b"), (&external, "c"), (&external, "d")] {
+            let operation = digit.repeat(32);
+            let bundle = folder.join(format!(".vault.kdbx.akdbx-merge-{operation}"));
+            std::fs::create_dir(&bundle).unwrap();
+            mode(&bundle, 0o700);
+            write(&bundle.join("receipt.json"), json!({"operation_id": operation, "state": "saved"}));
+        }
+        let ask = || bench.ask(json!({"action": "ping"}));
+        assert_eq!(ask()["writes_available"], json!(true));
+        let start = Instant::now();
+        (0..20).for_each(|_| _ = ask());
+        let usual = start.elapsed() / 20;
+        let end = Instant::now() + Duration::from_secs(3);
+        let changes =
+            [(folder, 0o600), (&external, 0o600), (folder, 0o400), (&external, 0o755), (folder, 0o300)];
+        for round in (0..900).take_while(|_| Instant::now() < end) {
+            let (changed, short) = changes[round as usize % changes.len()];
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let start = Instant::now();
+                    while start.elapsed() < (usual * (round % 97)) / 80 {
+                        std::hint::spin_loop();
+                    }
+                    mode(changed, short);
+                    std::thread::sleep(usual / 5);
+                    mode(changed, 0o700);
+                });
+                ask();
+            });
+            assert_eq!(ask()["writes_available"], json!(true), "{round}");
+        }
     }
 }

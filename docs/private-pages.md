@@ -706,15 +706,20 @@ password. A key that is not found, not touched in time or not set up for
 challenge-response gets a `409` page that says so, and the attempt does not
 count; nor does a search that ran out of time before every slot answered. A
 USB YubiKey is also a smart card reader: akdbx matches the two by serial
-number, so the key flashes only once. On Linux, the user who runs akdbx needs access to the key's `hidraw`
-device (the udev rule that the key's maker ships); on macOS, a key on USB
-needs Input Monitoring for the app that runs akdbx.
+number, so the key flashes only once. On Linux, the user who runs akdbx needs
+access to the key's `hidraw` device (the udev rule that the key's maker
+ships); on macOS, a key on USB needs Input Monitoring for the app that runs
+akdbx.
 
-A vault unlocked with a hardware key keeps its KDF seed (the challenge) when
-the broker saves it; the master seed and IVs still change on every save.
-Otherwise every save would need a new touch of the key, and the broker holds
-only the response. Other KeePass apps then open the saved vault with the same
-key. A merge source must open with the same keys, so a merge from a vault with
+A vault keeps its KDF seed when the broker saves it; the master seed, the IVs
+and the key of the protected fields still change on every save. For a vault
+unlocked with a hardware key this seed is the challenge: with a new one every
+save would need a new touch of the key, and the broker holds only the
+response. Other KeePass apps then open the saved vault with the same key. For
+every other vault it makes a save fast: the slow key derivation runs at the
+unlock, and after that only for a file with another seed. Before a save, the
+broker checks that the key in its memory still opens the file on the disk. A
+merge source must open with the same keys, so a merge from a vault with
 another challenge is refused. If the vault file changed after the page opened
 (another app saved it with a new challenge), the page asks for the key again
 and the attempt does not count. A KDBX 3 or AES-KDF vault shows no hardware
@@ -741,7 +746,11 @@ change, so other KeePass apps still open it with its own keys.
 3. The broker encrypts the open vault's unlock keys (the master password and
    the key material, including a hardware key response) with AES-256-GCM,
    under a key derived with HKDF-SHA256 from that secret, and saves only the
-   ciphertext, the credential ID, the salt and the public key.
+   ciphertext, the credential ID, the salt and the public key. The encrypted
+   part also holds the result of the vault's key derivation (Argon2 or AES),
+   so an unlock with the key does not wait for that slow step. This gives
+   nobody a faster way to guess the master password: a person who can decrypt
+   the result has the master password from the same ciphertext.
 4. The next unlock page for that address shows **Unlock with a security
    key** above the password field. Touch the key: it signs a one-time
    challenge from the broker and gives the secret again. The broker checks
@@ -749,6 +758,12 @@ change, so other KeePass apps still open it with its own keys.
    exact page origin (scheme, host name and port) with a touch. Only then does
    it decrypt the keys and open the vault. A touch on another page, even one
    on the same host name such as another `localhost` port, opens nothing.
+   When another program saved the vault with a new seed, or an older version of
+   akdbx made the setup, the broker does the key derivation once and saves the
+   new result in the setup. It does the derivation at each touch when the setup
+   is from before the broker got its own key file (`--keyfile`): such a setup
+   never gets the key file or a result that depends on it. Remove that setup and
+   set the key up again.
 
 **Pair and approve with the same key (0.101.0).** On the same broker address,
 check the pairing code and any permissions, tick the confirmation box, then
@@ -862,8 +877,13 @@ broker on the default pipe keeps them in
 `%LOCALAPPDATA%\akdbx\quick-unlock-default.json` (0.69.0), because the default
 pipe's name changes with the logon session; it still reads the setups of the
 old files of every logon session, and its next save moves them into the one
-file. When they are too large for one file (a setup holds the vault's key
+file. When the setups are too large for one file (a setup holds the vault's key
 file), each old file keeps its own setups. A broker with no private state folder offers no setup.
+
+Two brokers can use the same setups file, for example those of two logon
+sessions on Windows. So a change holds a lock from the read to the write: a lock
+on the folder on Linux and macOS, and the file `NAME.lock` beside the setups on
+Windows.
 
 ## Failed attempts block the link
 

@@ -317,6 +317,7 @@ impl ExtensionHub {
         };
         require(restore.expires > self.clock.now())?;
         broker.sms.restore(restore.text);
+        broker.wake_sweeper();
         Ok(json!({"ok": true}))
     }
 }

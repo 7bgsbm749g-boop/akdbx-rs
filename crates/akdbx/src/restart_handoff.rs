@@ -317,6 +317,7 @@ fn session_of(
     };
     let password = vault.vault.password();
     let material = vault.vault.keyfile().map(|key| Zeroizing::new(STANDARD.encode(key)));
+    let derived = vault.vault.derived_key().map(|key| Zeroizing::new(STANDARD.encode(&*key)));
     if password.is_none() && material.is_none() {
         return None;
     }
@@ -331,11 +332,13 @@ fn session_of(
     });
     let public = json::compact(&public);
     // An escape makes a character at most six times longer.
-    let room = 6 * password.map_or(0, str::len) + material.as_ref().map_or(0, |text| text.len()) + 64;
+    let length = |text: &Option<Zeroizing<String>>| text.as_ref().map_or(0, |text| text.len());
+    let room = 6 * password.map_or(0, str::len) + length(&material) + length(&derived) + 64;
     let mut data = Zeroizing::new(Vec::with_capacity(public.len() + room));
     data.extend_from_slice(public.as_bytes());
     push_secret(&mut data, "password", password);
     push_secret(&mut data, "material", material.as_ref().map(|text| text.as_str()));
+    push_secret(&mut data, "derived", derived.as_ref().map(|text| text.as_str()));
     Some(data)
 }
 
@@ -396,6 +399,8 @@ struct Session {
     snapshot: String,
     password: Option<Zeroizing<String>>,
     material: Option<Zeroizing<String>>,
+    /// The result of the key derivation. An older broker gives none.
+    derived: Option<Zeroizing<String>>,
     approved: Vec<[u8; 32]>,
 }
 
@@ -414,6 +419,8 @@ impl Session {
         // The secrets leave the object first: it does not erase what it drops.
         let password = optional(&mut object, "password").map(|text| text.map(Zeroizing::new));
         let material = optional(&mut object, "material").map(|text| text.map(Zeroizing::new));
+        // The vault opens without this one, so another type is as good as none.
+        let derived = optional(&mut object, "derived").flatten().map(Zeroizing::new);
         if object.get("v").and_then(Value::as_i64) != Some(VERSION) {
             return None;
         }
@@ -437,6 +444,7 @@ impl Session {
             keyfile_digest: optional(&mut object, "keyfile_digest")?,
             password: password?,
             material: material?,
+            derived,
         })
     }
 
@@ -515,13 +523,16 @@ fn restore(
     if is_session_locked(service.client_uid, run) {
         return Err(locked("a login session of the user is locked"));
     }
-    let keys = match session.material.as_ref().filter(|text| !text.is_empty()) {
-        None => None,
-        Some(text) => {
-            let material = Zeroizing::new(STANDARD.decode(text.as_bytes()).map_err(|_| INVALID)?);
-            Some(UnlockKeys { material: Some(material), ..UnlockKeys::default() })
-        }
+    let bytes = |text: &Option<Zeroizing<String>>| {
+        let text = text.as_ref().filter(|text| !text.is_empty());
+        text.map(|text| STANDARD.decode(text.as_bytes()).map(Zeroizing::new).map_err(|_| INVALID)).transpose()
     };
+    let (material, derived) = (bytes(&session.material)?, bytes(&session.derived).unwrap_or_default());
+    let keys = (material.is_some() || derived.is_some()).then(|| UnlockKeys {
+        material,
+        derived,
+        ..UnlockKeys::default()
+    });
     let vault = open(session.password.as_ref().map(|text| text.as_str()), keys.as_ref());
     let vault =
         vault.ok_or("the vault did not open with the keys of the last broker; the vault stays locked")?;

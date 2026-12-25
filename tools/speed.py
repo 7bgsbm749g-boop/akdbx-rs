@@ -11,15 +11,19 @@ time. Another load on the computer then hits both. Every vault, home folder, soc
 and temporary.
 
 Parts: commands (each command with a broker that answers at once), local (commands without a broker), broker (requests
-to a real broker, `--entries N`), unlock (vaults with several key derivations), browser and extension (fills in a real
+to a real broker, `--entries N`), unlock (vaults with several key derivations, with the master password and with a
+simulated security key; no other program saves the vault between two touches), browser and extension (fills in a real
 Chromium browser), resources (start, memory, idle load).
 """
 import argparse
+import base64
 import contextlib
+import hashlib
 import json
 import os
 import re
 import shutil
+import signal
 import socket
 import ssl
 import statistics
@@ -27,6 +31,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -36,6 +41,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'tools'), str(ROOT / 'tests/e2e')]
 SIDES = ('regular', 'new')
 PASSWORD = 'synthetic master password'
+SETUP_TOKEN = re.compile('data-token="([^"]+)"')
+CHALLENGE = re.compile('data-challenge="([^"]+)"')
 GROUPED = {'approver', 'codename', 'relay', 'fill-session', 'android', 'ssh', 'processors', 'site-access', 'extension'}
 
 
@@ -249,6 +256,33 @@ def make_vault(path, entries, kdf):
     path.chmod(0o600)
 
 
+def b64u(data):
+    return base64.urlsafe_b64encode(data).decode().rstrip('=')
+
+
+class SecurityKey:
+    """A simulated security key with one credential for `localhost`."""
+
+    def __init__(self):
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        self.private = ec.generate_private_key(ec.SECP256R1())
+        self.credential, self.prf, self.count = os.urandom(32), os.urandom(32), 0
+        self.public = self.private.public_key().public_bytes(serialization.Encoding.DER,
+                                                             serialization.PublicFormat.SubjectPublicKeyInfo)
+
+    def answer(self, challenge, origin):
+        """The form fields that the page sends after a touch."""
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import ec
+        self.count += 1
+        client = json.dumps({'type': 'webauthn.get', 'challenge': challenge, 'origin': origin, 'crossOrigin': False}).encode()
+        auth = hashlib.sha256(b'localhost').digest() + bytes([5]) + struct.pack('>I', self.count)
+        signature = self.private.sign(auth + hashlib.sha256(client).digest(), ec.ECDSA(hashes.SHA256()))
+        return {'quick_credential': b64u(self.credential), 'quick_prf': b64u(self.prf), 'quick_client': b64u(client),
+                'quick_auth': b64u(auth), 'quick_signature': b64u(signature)}
+
+
 class Broker:
     """A running broker of one program with its own copy of a vault."""
 
@@ -279,22 +313,37 @@ class Broker:
             [self.program, '--socket', self.socket, '--broker-uid', str(os.getuid()), '--unlock-origin', self.origin, 'serve',
              self.vault, '--tls-cert', self.certificate, '--tls-key', self.key, *self.words],
             env=self.variables, stdin=subprocess.DEVNULL, stdout=self.log, stderr=self.log)
-        while True:
-            try:
-                self.ask(action='ping')
-                self.started = time.perf_counter() - start
-                return self.started
-            except (OSError, struct.error):
-                if self.process.poll() is not None or time.perf_counter() - start > 60:
-                    raise SystemExit('the broker does not start: ' + (self.folder / 'broker.log').read_text()) from None
-                time.sleep(0.001)
+        try:
+            while True:
+                try:
+                    self.ask(action='ping')
+                    self.started = time.perf_counter() - start
+                    return self.started
+                except (OSError, struct.error):
+                    if self.process.poll() is not None or time.perf_counter() - start > 60:
+                        raise SystemExit('the broker does not start: ' + (self.folder / 'broker.log').read_text()) from None
+                    time.sleep(0.001)
+        except BaseException:
+            self.process.kill()
+            self.process.wait()
+            self.log.close()
+            raise
 
     def stop(self):
+        if self.log.closed:  # It has ended.
+            return 0.0
+        # A wait with a time limit looks only now and then, so another thread keeps the limit.
+        limit = threading.Timer(30, self.process.kill)
+        limit.start()
         start = time.perf_counter()
         self.process.terminate()
-        self.process.wait(30)
+        self.process.wait()
+        seconds = time.perf_counter() - start
+        limit.cancel()
         self.log.close()
-        return time.perf_counter() - start
+        if self.process.returncode == -signal.SIGKILL:
+            raise SystemExit('the broker did not stop')
+        return seconds
 
     def ask(self, **request):
         """One request and its answer."""
@@ -328,26 +377,56 @@ class Broker:
         assert not self.good(action='ping')['locked'], 'the vault is still locked'
         return seconds
 
+    def set_up(self, key):
+        """Unlock with the master password and set a security key up on the page that follows."""
+        url = self.good(action='ping')['unlock_url']
+        self.open(url)
+        token = SETUP_TOKEN.search(self.open(url, {'password': PASSWORD}))[1]
+        page = self.open(f'{self.origin}/quick-unlock?token={token}', {
+            'action': 'setup', 'token': token, 'credential': b64u(key.credential), 'prf': b64u(key.prf),
+            'public_key': b64u(key.public), 'alg': '-7'})
+        assert 'Security key set up' in page, page
+
+    def touch(self, key):
+        """Unlock with the security key; the time until the page says that the vault is open."""
+        url = self.good(action='ping')['unlock_url']
+        challenge = CHALLENGE.search(self.open(url))[1]
+        values = key.answer(challenge, self.origin)
+        seconds, _ = timed(self.open, url, values)
+        assert not self.good(action='ping')['locked'], 'the vault is still locked'
+        return seconds
+
     def memory(self, name):
+        """`VmRSS` with the pages of files, which processes share and the system can drop; `RssAnon` without them."""
         text = Path(f'/proc/{self.process.pid}/status').read_text()
         return int(re.search(rf'{name}:\s+(\d+)', text)[1]) / 1024
 
     def load(self):
         """The processor time of the broker so far, in seconds."""
-        fields = Path(f'/proc/{self.process.pid}/stat').read_text().rsplit(')', 1)[1].split()
-        return (int(fields[11]) + int(fields[12])) / os.sysconf('SC_CLK_TCK')
+        # The clock of another process, as `clock_getcpuclockid` names it. It counts the threads that ended too.
+        return time.clock_gettime(~self.process.pid << 3 | 2)
 
 
 def token(url):
     return urlsplit(url).query.partition('=')[2]
 
 
+@contextlib.contextmanager
+def running(options, start):
+    """A broker for each side. All that started are stopped, also when another one does not start or stop."""
+    with contextlib.ExitStack() as last:
+        brokers = {}
+        for side in SIDES:
+            brokers[side] = start(getattr(options, side), side)
+            last.callback(brokers[side].stop)
+        yield brokers
+
+
 def measure_broker(options, results, folder):
     """Requests to an open broker. A save writes the vault file and proves the written file."""
     make_vault(folder / 'vault.kdbx', options.entries, ('argon2d', 10, 64, 2))
-    brokers = {side: Broker(getattr(options, side), folder / side, folder / 'vault.kdbx', '--ssh-agent') for side in SIDES}
     label = f' ({options.entries} entries)'
-    try:
+    with running(options, lambda program, side: Broker(program, folder / side, folder / 'vault.kdbx', '--ssh-agent')) as brokers:
         for broker in brokers.values():
             broker.unlock()
         middle = f'Site {options.entries // 2}'
@@ -443,9 +522,6 @@ def measure_broker(options, results, folder):
                 if not brokers[side].good(action='ping')['locked']:
                     results.add('lock' + label, side, timed(brokers[side].good, action='lock')[0])
                 results.add('unlock' + label, side, brokers[side].unlock())
-    finally:
-        for broker in brokers.values():
-            broker.stop()
 
 
 def measure_agent(options, results, brokers, label):
@@ -503,15 +579,19 @@ KDF_KINDS = {'Argon2d 64 MiB, 10 passes, 2 lanes': ('argon2d', 10, 64, 2), 'Argo
 def measure_unlock(options, results, folder):
     for number, (name, kdf) in enumerate(KDF_KINDS.items()):
         make_vault(folder / f'{number}.kdbx', 20, kdf)
-        brokers = {side: Broker(getattr(options, side), folder / f'{side}-{number}', folder / f'{number}.kdbx') for side in SIDES}
-        try:
+        with running(options, lambda program, side: Broker(program, folder / f'{side}-{number}', folder / f'{number}.kdbx')) as brokers:
             for _, order in turns(options.repeats or 7):
                 for side in order:
                     results.add(f'unlock: {name}', side, brokers[side].unlock())
                     brokers[side].good(action='lock')
-        finally:
-            for broker in brokers.values():
-                broker.stop()
+            keys = {side: SecurityKey() for side in brokers}
+            for side, broker in brokers.items():
+                broker.set_up(keys[side])
+                broker.good(action='lock')
+            for _, order in turns(options.repeats or 7):
+                for side in order:
+                    results.add(f'unlock with a security key: {name}', side, brokers[side].touch(keys[side]))
+                    brokers[side].good(action='lock')
 
 
 # ----- start, memory and idle load -----
@@ -529,8 +609,7 @@ def installed_size(program):
 
 def measure_resources(options, results, folder):
     make_vault(folder / 'vault.kdbx', 1000, ('argon2d', 10, 64, 2))
-    brokers = {side: Broker(getattr(options, side), folder / side, folder / 'vault.kdbx') for side in SIDES}
-    try:
+    with running(options, lambda program, side: Broker(program, folder / side, folder / 'vault.kdbx')) as brokers:
         for index, order in turns(options.repeats or 9):
             for side in order:
                 results.add('broker stops', side, brokers[side].stop())
@@ -538,19 +617,18 @@ def measure_resources(options, results, folder):
         for side, broker in brokers.items():
             time.sleep(1)
             results.value('memory: broker, locked', side, broker.memory('VmRSS'), 'MB')
+            results.value('memory without files: broker, locked', side, broker.memory('RssAnon'), 'MB')
             broker.unlock()
         for side, broker in brokers.items():
             for _ in range(20):
                 broker.good(action='search', query='user')
             results.value('memory: broker, open vault with 1000 entries', side, broker.memory('VmRSS'), 'MB')
+            results.value('memory without files: broker, open vault', side, broker.memory('RssAnon'), 'MB')
             results.value('memory: highest during the unlock', side, broker.memory('VmHWM'), 'MB')
         before = {side: broker.load() for side, broker in brokers.items()}
         time.sleep(20)
         for side, broker in brokers.items():
             results.value('processor time of an idle broker in 20 s', side, (broker.load() - before[side]) * 1000, 'ms')
-    finally:
-        for broker in brokers.values():
-            broker.stop()
     for side in SIDES:
         results.value('size of the installed files', side, installed_size(getattr(options, side)), 'MB')
         if Path('/usr/bin/time').exists():

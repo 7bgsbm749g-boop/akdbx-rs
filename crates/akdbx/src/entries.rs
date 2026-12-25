@@ -168,7 +168,7 @@ pub const ANDROID_APP_SCHEME: &str = "androidapp://";
 pub const ANDROID_APP_SIGNER: &str = "akdbx.android-app-signer.";
 
 /// The place of an additional URL field, `KP2A_URL` or `KP2A_URL_1` to `KP2A_URL_9999`.
-fn additional_place(key: &str) -> Option<u32> {
+pub(crate) fn additional_place(key: &str) -> Option<u32> {
     let rest = key.strip_prefix("KP2A_URL")?;
     if rest.is_empty() {
         return Some(0);

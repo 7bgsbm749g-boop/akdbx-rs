@@ -1,12 +1,13 @@
 //! The limits that every listener of the private pages has: how many connections are open, and how long one lives.
 
 use crate::relay::Event;
+use crate::threads;
 use parking_lot::{Condvar, Mutex};
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
+use std::sync::{Arc, OnceLock};
+use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
 /// Connections that are served at one time. As many more wait in the system's queue.
@@ -16,7 +17,6 @@ pub const REQUEST_IO_TIMEOUT: Duration = Duration::from_secs(5);
 /// The life of a connection, unless its handler extends it. A peer that sends one byte before each read timeout
 /// cannot hold a connection longer.
 pub const CONNECTION_TIMEOUT: Duration = Duration::from_secs(15);
-const IDLE_INTERVAL: Duration = Duration::from_millis(500);
 
 /// One connection to a page.
 pub trait Connection: Read + Write {
@@ -41,8 +41,8 @@ pub trait ConnectionHandler: Send + Sync + 'static {
     /// Serve one connection. It closes after the call. Each connection has its own thread.
     fn handle(&self, connection: &mut dyn Connection);
 
-    /// Called every half second, to discard what has expired also when no request arrives.
-    fn idle(&self) {}
+    /// Work beside the connections, on a thread of its own, until `stopped`. The stop unparks the thread.
+    fn tend(&self, _stopped: &dyn Fn() -> bool) {}
 }
 
 /// The end of one connection's life. Its handler can only move it later.
@@ -62,7 +62,7 @@ impl Deadline {
     pub(crate) fn watch(close: impl FnOnce() + Send + 'static) -> io::Result<Watched> {
         let deadline = Arc::new(Deadline::new(CONNECTION_TIMEOUT));
         let watched = deadline.clone();
-        thread::Builder::new().name("akdbx-web-deadline".to_owned()).spawn(move || {
+        threads::start(move || {
             if watched.passed() {
                 close();
             }
@@ -118,6 +118,7 @@ pub(crate) struct Gate {
     freed: Condvar,
     stopped: AtomicBool,
     stop: Event,
+    tending: OnceLock<Thread>,
 }
 
 /// Reserved before a connection is accepted, so that no more than [`MAX_CONNECTIONS`] are open.
@@ -156,6 +157,9 @@ impl Gate {
             self.freed.notify_all();
         }
         self.stop.set();
+        if let Some(thread) = self.tending.get() {
+            thread.unpark();
+        }
     }
 
     /// Wait before another try, after an accept failed. Without free file descriptors the next one fails at once.
@@ -163,21 +167,20 @@ impl Gate {
         self.stop.wait(Duration::from_millis(50));
     }
 
-    /// Call the handler's `idle` on a thread of its own until the stop.
-    pub(crate) fn run_idle(self: &Arc<Self>, handler: Arc<dyn ConnectionHandler>) -> io::Result<()> {
+    /// Run the handler's `tend` until the stop.
+    pub(crate) fn tend(self: &Arc<Self>, handler: Arc<dyn ConnectionHandler>) -> io::Result<()> {
         let gate = self.clone();
-        thread::Builder::new().name("akdbx-web-idle".to_owned()).spawn(move || {
-            while !gate.stop.wait(IDLE_INTERVAL) {
-                handler.idle();
-            }
-        })?;
+        let thread = thread::Builder::new()
+            .name("akdbx-web-idle".to_owned())
+            .spawn(move || handler.tend(&|| gate.stopped()))?;
+        let _ = self.tending.set(thread.thread().clone());
         Ok(())
     }
 
-    /// Serve one accepted connection on a thread of its own, which holds the slot. Without a thread the
+    /// Serve one accepted connection on another thread, which holds the slot. Without a thread the
     /// connection and its slot are dropped.
     pub(crate) fn serve(slot: Slot, serve: impl FnOnce() + Send + 'static) {
-        let _ = thread::Builder::new().name("akdbx-web-request".to_owned()).spawn(move || {
+        let _ = threads::start(move || {
             let _slot = slot;
             serve();
         });

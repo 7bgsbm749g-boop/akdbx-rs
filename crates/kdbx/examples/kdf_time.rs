@@ -10,10 +10,11 @@ fn main() {
     let parallelism = u32::try_from(lanes).expect("lanes");
     let kdf = Kdf::Argon2 { id: false, iterations, memory, parallelism, version: 0x13 };
     let mut vault = Vault::create(Some("synthetic"), None, Cipher::Aes256, kdf, 4).expect("vault");
+    let file = vault.save().expect("save");
     let mut times: Vec<f64> = (0..5)
         .map(|_| {
             let start = Instant::now();
-            vault.save(false).expect("save");
+            Vault::open(&file, Some("synthetic"), None).expect("open");
             start.elapsed().as_secs_f64() * 1000.0
         })
         .collect();

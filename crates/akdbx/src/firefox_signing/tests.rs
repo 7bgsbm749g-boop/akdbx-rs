@@ -3,6 +3,7 @@
 //! messages of the real service.
 
 use super::*;
+use crate::extension_host::build::Files;
 use crate::testing::private_folder;
 use parking_lot::Mutex;
 use rcgen::{CertificateParams, KeyPair};
@@ -28,15 +29,14 @@ const SIGNATURES: [(&str, &[u8]); 5] = [
     ("META-INF/mozilla.rsa", b"\x30\x82synthetic"),
 ];
 
-fn archive(files: &BTreeMap<String, Vec<u8>>) -> Vec<u8> {
-    zip::compressed(files.iter().map(|(name, data)| (name.as_str(), data.as_slice()))).unwrap()
+fn archive(files: &Files) -> Vec<u8> {
+    zip::compressed(files.iter().map(|(name, data)| (name.as_str(), &**data))).unwrap()
 }
 
 fn build() -> Build {
-    let files: BTreeMap<String, Vec<u8>> =
-        [("content.js", "run();\n"), ("manifest.json", "{\"version\": \"1.2.3.4\"}")]
-            .map(|(name, data)| (name.to_owned(), data.as_bytes().to_vec()))
-            .into();
+    let files: Files = [("content.js", "run();\n"), ("manifest.json", "{\"version\": \"1.2.3.4\"}")]
+        .map(|(name, data)| (name.to_owned(), data.as_bytes().into()))
+        .into();
     Build { version: VERSION.into(), xpi: archive(&files), files }
 }
 
@@ -142,15 +142,15 @@ impl State {
             return version.xpi.clone();
         }
         let submitted = zip::Archive::open(&version.xpi).unwrap();
-        let mut files: BTreeMap<String, Vec<u8>> = submitted
+        let mut files: Files = submitted
             .entries
             .iter()
-            .map(|entry| (entry.name.clone(), submitted.read(entry).unwrap()))
+            .map(|entry| (entry.name.clone(), submitted.read(entry).unwrap().into()))
             .collect();
         if self.tamper {
-            files.get_mut("content.js").unwrap().extend(b"\n// not what was uploaded");
+            files.get_mut("content.js").unwrap().to_mut().extend(b"\n// not what was uploaded");
         }
-        files.extend(SIGNATURES.map(|(name, data)| (name.to_owned(), data.to_vec())));
+        files.extend(SIGNATURES.map(|(name, data)| (name.to_owned(), data.into())));
         archive(&files)
     }
 
@@ -890,10 +890,10 @@ fn the_reviewers_build_the_same_add_on() {
     let done = crate::cli::process::run(&argv, crate::cli::process::Limits::seconds(60)).unwrap();
     assert_eq!(done.status, 0, "{}", done.stderr);
     assert_eq!(fs::read(folder.join("out.xpi")).unwrap(), build.xpi);
-    let written: BTreeMap<String, Vec<u8>> = fs::read_dir(output)
+    let written: Files = fs::read_dir(output)
         .unwrap()
         .map(|item| item.unwrap())
-        .map(|item| (item.file_name().into_string().unwrap(), fs::read(item.path()).unwrap()))
+        .map(|item| (item.file_name().into_string().unwrap(), fs::read(item.path()).unwrap().into()))
         .collect();
     assert_eq!(written, build.files);
 }

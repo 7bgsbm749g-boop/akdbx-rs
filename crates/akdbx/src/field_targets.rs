@@ -80,6 +80,9 @@ pub trait FieldTargets: Send + Sync {
     /// End the pins whose time is over.
     fn prune(&self);
 
+    /// Whether a pin is open.
+    fn is_holding(&self) -> bool;
+
     /// End every pin, as a lock does. New ones are possible after it.
     fn clear(&self);
 

@@ -525,6 +525,10 @@ impl<K: FieldKind> FieldTargets for BrowserFields<K> {
         self.pins.prune();
     }
 
+    fn is_holding(&self) -> bool {
+        !self.pins.is_empty()
+    }
+
     fn clear(&self) {
         self.pins.clear();
     }

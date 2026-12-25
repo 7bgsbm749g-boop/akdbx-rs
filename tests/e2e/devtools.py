@@ -193,6 +193,14 @@ class Page:
         for kind in ('mousePressed', 'mouseReleased'):
             self.call('Input.dispatchMouseEvent', {'type': kind, 'x': x, 'y': y, 'button': 'left', 'clickCount': 1})
 
+    def check(self, selector):
+        """Set a checkbox or a choice. The browser can drop a click that comes just after a page loads."""
+        for _ in range(5):
+            self.click(selector)
+            if self.run(f'document.querySelector({json.dumps(selector)}).checked'):
+                return
+        raise AssertionError(f'{selector} takes no click')
+
     def type(self, selector, text):
         self.focus(selector)
         self.run(f'document.querySelector({json.dumps(selector)}).select?.()')

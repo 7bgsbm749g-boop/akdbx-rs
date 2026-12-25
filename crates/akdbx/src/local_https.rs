@@ -7,10 +7,18 @@ use crate::relay::{is_bare_origin, is_dns_name};
 use crate::site_url::{UrlParts, is_ip};
 pub use crate::web::{Connection, ConnectionHandler, MAX_CONNECTIONS, REQUEST_IO_TIMEOUT};
 use crate::web::{Deadline, Gate, end_connection};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use parking_lot::Mutex;
+use rustls::crypto::CryptoProvider;
+use rustls::crypto::ring::sign::any_supported_type;
 use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use rustls::{ServerConfig, ServerConnection, StreamOwned};
+use rustls::pki_types::{
+    CertificateDer, PrivateKeyDer, PrivatePkcs1KeyDer, PrivatePkcs8KeyDer, PrivateSec1KeyDer,
+};
+use rustls::server::{AcceptedAlert, Acceptor};
+use rustls::sign::{CertifiedKey, SingleCertAndKey};
+use rustls::{InconsistentKeys, NamedGroup, ServerConfig, ServerConnection, StreamOwned};
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -154,9 +162,40 @@ fn checked_file(_path: &Path, _private: bool) -> io::Result<Zeroizing<Vec<u8>>> 
     ))
 }
 
+/// How the bytes of a private key are written.
+type KeyKind = fn(&[u8]) -> PrivateKeyDer<'_>;
+
+/// The first private key of a PEM file. No buffer grows here, because the old memory would keep a part of the key.
+fn first_private_key(pem: &[u8]) -> Option<(KeyKind, Zeroizing<Vec<u8>>)> {
+    let mut lines = pem.split(|byte| matches!(byte, b'\n' | b'\r')).map(<[u8]>::trim_ascii_end);
+    let kind: KeyKind = lines.find_map(|line| match line {
+        b"-----BEGIN PRIVATE KEY-----" => Some((|der| PrivatePkcs8KeyDer::from(der).into()) as KeyKind),
+        b"-----BEGIN RSA PRIVATE KEY-----" => Some(|der| PrivatePkcs1KeyDer::from(der).into()),
+        b"-----BEGIN EC PRIVATE KEY-----" => Some(|der| PrivateSec1KeyDer::from(der).into()),
+        _ => None,
+    })?;
+    let mut text = Zeroizing::new(Vec::with_capacity(pem.len()));
+    let end = lines.find(|line| {
+        let end = line.starts_with(b"-----END ");
+        if !end {
+            text.extend(line.iter().filter(|byte| !byte.is_ascii_whitespace()));
+        }
+        end
+    });
+    end?;
+    let mut key = Zeroizing::new(vec![0; text.len()]);
+    let length = STANDARD.decode_slice(&text, &mut key).ok()?;
+    key.truncate(length);
+    Some((kind, key))
+}
+
 /// A certificate and its key, ready to serve.
 pub struct TlsContext {
-    config: Arc<ServerConfig>,
+    /// For most clients. It has no P-384, because the TLS library prefers that slow curve to the one that a client
+    /// has sent its share for, and then the handshake takes another round trip.
+    usual: Arc<ServerConfig>,
+    /// For clients whose first choice is P-384.
+    p384: Arc<ServerConfig>,
     /// The certificate's public key (DER). A phone's pairing code names it.
     pub public_key: Vec<u8>,
 }
@@ -171,19 +210,59 @@ impl TlsContext {
         let chain: Vec<_> = CertificateDer::pem_slice_iter(&chain)
             .collect::<Result<_, _>>()
             .map_err(|_| bad("the TLS certificate cannot be read"))?;
-        let key = PrivateKeyDer::from_pem_slice(&key).map_err(|_| bad("the TLS key cannot be read"))?;
+        let (kind, key) = first_private_key(&key).ok_or_else(|| bad("the TLS key cannot be read"))?;
         let public_key = chain
             .first()
             .and_then(|leaf| X509Certificate::from_der(leaf).ok())
             .map(|(_, leaf)| leaf.public_key().raw.to_vec())
             .ok_or_else(|| bad("the TLS certificate cannot be read"))?;
-        let config = ServerConfig::builder_with_provider(crate::relay::crypto_provider())
-            .with_safe_default_protocol_versions()
-            .map_err(invalid)?
-            .with_no_client_auth()
-            .with_single_cert(chain, key)
-            .map_err(invalid)?;
-        Ok(TlsContext { config: Arc::new(config), public_key })
+        // One signing key for both settings.
+        let certified = CertifiedKey::new(chain, any_supported_type(&kind(&key)).map_err(invalid)?);
+        match certified.keys_match() {
+            Ok(()) | Err(rustls::Error::InconsistentKeys(InconsistentKeys::Unknown)) => {}
+            Err(error) => return Err(invalid(error)),
+        }
+        let resolver = Arc::new(SingleCertAndKey::from(certified));
+        let provider = crate::relay::crypto_provider();
+        let mut fast = CryptoProvider::clone(&provider);
+        fast.kx_groups.retain(|group| group.name() != NamedGroup::secp384r1);
+        let config = |provider: Arc<CryptoProvider>| {
+            let versions =
+                ServerConfig::builder_with_provider(provider).with_safe_default_protocol_versions();
+            versions
+                .map(|builder| builder.with_no_client_auth().with_cert_resolver(resolver.clone()))
+                .map(Arc::new)
+        };
+        let usual = config(Arc::new(fast)).map_err(invalid)?;
+        let p384 = config(provider).map_err(invalid)?;
+        Ok(TlsContext { usual, p384, public_key })
+    }
+
+    /// The settings for a client with these key exchange groups.
+    fn choose(&self, groups: Option<&[NamedGroup]>) -> Arc<ServerConfig> {
+        let known = [NamedGroup::X25519, NamedGroup::secp256r1, NamedGroup::secp384r1];
+        let first = groups.and_then(|groups| groups.iter().find(|group| known.contains(group)));
+        if first == Some(&NamedGroup::secp384r1) { self.p384.clone() } else { self.usual.clone() }
+    }
+
+    /// Read the first message of a client and choose the settings for it.
+    fn accept<S: Read + Write>(&self, socket: &mut S) -> io::Result<ServerConnection> {
+        let refused = |(error, mut alert): (rustls::Error, AcceptedAlert), socket: &mut S| {
+            let _ = alert.write_all(socket);
+            io::Error::new(io::ErrorKind::InvalidData, error)
+        };
+        let mut acceptor = Acceptor::default();
+        loop {
+            match acceptor.read_tls(socket) {
+                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                read => _ = read?,
+            }
+            if let Some(accepted) = acceptor.accept().map_err(|error| refused(error, socket))? {
+                let config = self.choose(accepted.client_hello().named_groups());
+                return accepted.into_connection(config).map_err(|error| refused(error, socket));
+            }
+        }
     }
 }
 
@@ -304,13 +383,13 @@ impl LoopbackHttpsServer {
     /// Serve connections on background threads.
     pub fn start(&mut self, handler: Arc<dyn ConnectionHandler>) -> io::Result<()> {
         let Some(listener) = self.listener.take() else { return Ok(()) };
-        let (shared, idle) = (self.shared.clone(), handler.clone());
+        let (shared, tended) = (self.shared.clone(), handler.clone());
         self.accepting = Some(
             thread::Builder::new()
                 .name("akdbx-web-unlock".to_owned())
                 .spawn(move || accept_connections(&listener, &shared, &handler))?,
         );
-        self.shared.gate.run_idle(idle)
+        self.shared.gate.tend(tended)
     }
 
     /// Serve a renewed certificate without a restart.
@@ -392,7 +471,7 @@ fn serve(tcp: TcpStream, context: Arc<TlsContext>, handler: &dyn ConnectionHandl
     };
     socket.0.set_read_timeout(Some(REQUEST_IO_TIMEOUT))?;
     socket.0.set_write_timeout(Some(REQUEST_IO_TIMEOUT))?;
-    let tls = ServerConnection::new(context.config.clone()).map_err(io::Error::other)?;
+    let tls = context.accept(&mut socket.clone())?;
     let mut stream = StreamOwned::new(tls, socket);
     while stream.conn.is_handshaking() {
         stream.conn.complete_io(&mut stream.sock)?;
@@ -544,7 +623,7 @@ mod tests {
     #[derive(Default)]
     struct Echo {
         waiting: AtomicUsize,
-        idle: AtomicUsize,
+        tended: AtomicUsize,
     }
 
     impl ConnectionHandler for Echo {
@@ -557,8 +636,11 @@ mod tests {
             self.waiting.fetch_sub(1, Ordering::SeqCst);
         }
 
-        fn idle(&self) {
-            self.idle.fetch_add(1, Ordering::SeqCst);
+        fn tend(&self, stopped: &dyn Fn() -> bool) {
+            while !stopped() {
+                thread::park();
+            }
+            self.tended.fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -575,8 +657,88 @@ mod tests {
                 let _ = connection.read_exact(&mut [0]);
             }
         }
+    }
 
-        fn idle(&self) {}
+    #[test]
+    fn a_handshake_takes_one_round_trip_with_every_first_choice() {
+        use rustls::crypto::ring::kx_group::{SECP256R1, SECP384R1, X25519};
+        use rustls::{ClientConfig, HandshakeKind};
+        let files = files();
+        let mut server = files.server();
+        server.start(Arc::new(Parts)).unwrap();
+        for (groups, expected) in [
+            (vec![X25519, SECP256R1, SECP384R1], NamedGroup::X25519),
+            (vec![SECP256R1, SECP384R1, X25519], NamedGroup::secp256r1),
+            (vec![SECP384R1, X25519, SECP256R1], NamedGroup::secp384r1),
+            (vec![SECP384R1], NamedGroup::secp384r1),
+        ] {
+            let mut provider = CryptoProvider::clone(&crate::relay::crypto_provider());
+            provider.kx_groups = groups;
+            let config = ClientConfig::builder_with_provider(Arc::new(provider))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(files.authority.roots())
+                .with_no_client_auth();
+            let config = Arc::new(config);
+            for kind in [HandshakeKind::Full, HandshakeKind::Resumed] {
+                let mut client = files.client(server.port());
+                client.conn = ClientConnection::new(config.clone(), "localhost".try_into().unwrap()).unwrap();
+                client.write_all(b"x").unwrap();
+                // The answer brings the session tickets.
+                client.read_exact(&mut [0; 4]).unwrap();
+                assert_eq!(client.conn.handshake_kind(), Some(kind), "{expected:?}");
+                let group = client.conn.negotiated_key_exchange_group();
+                assert_eq!(group.map(|group| group.name()), Some(expected));
+            }
+        }
+    }
+
+    #[test]
+    fn a_client_without_a_usable_first_message_gets_an_alert() {
+        let files = files();
+        let mut server = files.server();
+        server.start(Arc::new(Echo::default())).unwrap();
+        let mut client = TcpStream::connect(("127.0.0.1", server.port())).unwrap();
+        client.write_all(b"\x16\x03\x01\x00\x04\x01\x00\x00\x00").unwrap();
+        let mut answer = Vec::new();
+        let _ = client.read_to_end(&mut answer);
+        assert_eq!((answer.first(), answer.get(5)), (Some(&21), Some(&2)), "{answer:?}");
+    }
+
+    /// Gives a few bytes at a time, each after a signal that ends the first try.
+    struct Interrupted(io::Cursor<Vec<u8>>, bool);
+
+    impl Read for Interrupted {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            self.1 = !self.1;
+            if self.1 {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let count = buffer.len().min(100);
+            self.0.read(&mut buffer[..count])
+        }
+    }
+
+    impl Write for Interrupted {
+        fn write(&mut self, _data: &[u8]) -> io::Result<usize> {
+            panic!("an alert")
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn an_interrupted_read_does_not_end_a_handshake() {
+        let files = files();
+        let context = TlsContext::load(&files.certificate, &files.key).unwrap();
+        let name = "localhost".try_into().unwrap();
+        let mut client = ClientConnection::new(files.authority.client_config(), name).unwrap();
+        let mut hello = Vec::new();
+        client.write_tls(&mut hello).unwrap();
+        assert!(hello.len() > 100);
+        assert!(context.accept(&mut Interrupted(io::Cursor::new(hello), false)).is_ok());
     }
 
     #[test]
@@ -651,12 +813,13 @@ mod tests {
         let origin = LocalOrigin { origin: "https://localhost".into(), port };
         let context = || TlsContext::load(&files.certificate, &files.key).unwrap();
         assert!(LoopbackHttpsServer::bind(origin.clone(), context()).is_err());
-        wait_until("idle call", || echo.idle.load(Ordering::SeqCst) > 0);
         let closed = Arc::new(AtomicBool::new(false));
         let hook = closed.clone();
         server.on_shutdown(move || hook.store(true, Ordering::SeqCst));
+        assert_eq!(echo.tended.load(Ordering::SeqCst), 0);
         server.shutdown();
         assert!(closed.load(Ordering::SeqCst));
+        wait_until("end of the other work", || echo.tended.load(Ordering::SeqCst) == 1);
         // A process that another test starts can hold a copy of the listener until it runs.
         wait_until("closed port", || TcpStream::connect(("127.0.0.1", port)).is_err());
         let mut server = LoopbackHttpsServer::bind(origin, context()).unwrap();

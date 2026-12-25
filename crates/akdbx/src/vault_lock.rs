@@ -46,6 +46,9 @@ struct Admitted<'a> {
 impl Drop for Admitted<'_> {
     fn drop(&mut self) {
         let mut session = self.owner.session.lock();
+        // Only a lock that waits for this operation needs to know its end. A later deadline needs no wake: the timer
+        // finds it when the earlier one comes.
+        let awaited = session.closing || session.due();
         session.active -= 1;
         if self.activity {
             session.active_work -= 1;
@@ -53,7 +56,9 @@ impl Drop for Admitted<'_> {
                 session.deadline = Some(Instant::now() + Duration::from_secs(self.owner.timeout));
             }
         }
-        self.owner.changed.notify_all();
+        if awaited {
+            self.owner.changed.notify_all();
+        }
     }
 }
 
@@ -136,11 +141,13 @@ impl VaultSession {
             if session.stopped {
                 return false;
             }
+            // One reading of the clock: a deadline that passes between two readings would get a wait without an end.
+            let now = Instant::now();
             match session.deadline {
-                Some(_) if session.due() && session.active_work == 0 => return true,
-                Some(deadline) if !session.due() => {
+                Some(deadline) if now < deadline => {
                     self.changed.wait_until(&mut session, deadline);
                 }
+                Some(_) if session.active_work == 0 => return true,
                 _ => self.changed.wait(&mut session),
             }
         }
@@ -186,6 +193,45 @@ mod tests {
         assert_eq!(session.state().deadline, first);
         run(&session, true);
         assert!(session.state().deadline > first);
+    }
+
+    #[test]
+    fn a_later_deadline_holds_for_a_thread_that_waits_for_the_earlier_one() {
+        let session = Arc::new(VaultSession::new(1, false));
+        let start = Instant::now();
+        session.opened(Some(Duration::from_millis(100)));
+        let timer = {
+            let session = session.clone();
+            thread::spawn(move || (session.wait_until_due(), Instant::now()))
+        };
+        thread::sleep(Duration::from_millis(20));
+        run(&session, true);
+        let (due, end) = timer.join().unwrap();
+        assert!(due && end - start >= Duration::from_secs(1), "{:?}", end - start);
+    }
+
+    #[test]
+    fn a_lock_waits_for_the_end_of_running_work() {
+        let session = Arc::new(VaultSession::new(100, false));
+        session.opened(None);
+        let (begin, begun) = std::sync::mpsc::channel();
+        let ended = Arc::new(AtomicBool::new(false));
+        let worker = {
+            let (session, ended) = (session.clone(), ended.clone());
+            thread::spawn(move || {
+                let work = || {
+                    begin.send(()).unwrap();
+                    thread::sleep(Duration::from_millis(50));
+                    ended.store(true, Ordering::SeqCst);
+                };
+                session.run(true, |()| true, work, || ())
+            })
+        };
+        begun.recv().unwrap();
+        session.drain(&mut session.state());
+        assert!(ended.load(Ordering::SeqCst));
+        worker.join().unwrap();
+        assert_eq!(run(&session, true), None);
     }
 
     #[test]

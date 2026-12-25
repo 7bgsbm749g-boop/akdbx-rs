@@ -2,13 +2,16 @@
 #![cfg(unix)]
 
 use akdbx::persistence::{OpenError, SaveError, VaultStore};
+use akdbx::unlock_keys::{UnlockKeys, key_material, read_challenge};
 use akdbx::versions;
 use akdbx_kdbx::{Cipher, Kdf, NewEntry, Vault};
 use std::fs::{self, Permissions};
 use std::os::fd::AsFd;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use tempfile::TempDir;
+use zeroize::Zeroizing;
 
 struct Case {
     folder: TempDir,
@@ -25,7 +28,7 @@ fn case() -> Case {
     let mut vault = Vault::create(Some("master"), None, Cipher::Aes256, Kdf::Aes { rounds: 1 }, 4).unwrap();
     let root = vault.root_group().unwrap();
     vault.add_entry(root, NewEntry { title: "One", username: "u", password: "old", ..Default::default() });
-    write(&path, &vault.save(false).unwrap());
+    write(&path, &vault.save().unwrap());
     Case { folder, path }
 }
 
@@ -185,6 +188,33 @@ fn a_lock_or_an_unfinished_merge_blocks_a_save() {
 }
 
 #[test]
+fn a_merge_folder_that_is_moved_during_a_look_does_not_block_a_save() {
+    let case = case();
+    let (store, _) = open(&case);
+    let operation = "0123456789abcdef0123456789abcdef";
+    let bundle = case.folder.path().join(format!(".vault.kdbx.akdbx-merge-{operation}"));
+    fs::create_dir(&bundle).unwrap();
+    fs::set_permissions(&bundle, Permissions::from_mode(0o700)).unwrap();
+    let receipt = format!("{{\"operation_id\": \"{operation}\", \"state\": \"saved\"}}");
+    write(&bundle.join("receipt.json"), receipt.as_bytes());
+    let other = case.folder.path().join("moved");
+    let ended = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !ended.load(Ordering::Relaxed) {
+                let _ = fs::rename(&bundle, &other);
+                let _ = fs::rename(&other, &bundle);
+            }
+        });
+        for _ in 0..5000 {
+            let _ = store.check_write_inputs();
+        }
+        ended.store(true, Ordering::Relaxed);
+    });
+    assert!(!store.recovery_required() && store.check_write_inputs().unwrap());
+}
+
+#[test]
 fn the_key_file_must_stay_the_same() {
     let case = case();
     let key = case.folder.path().join("key");
@@ -205,7 +235,7 @@ fn the_key_file_must_stay_the_same() {
         );
         with_key
     };
-    write(&case.path, &vault.save(false).unwrap());
+    write(&case.path, &vault.save().unwrap());
     let store = VaultStore::new(&case.path).unwrap();
     assert!(matches!(store.open(Some("master"), None, None), Err(OpenError::Credentials)));
     let vault = store.open(Some("master"), Some(&key), None).unwrap();
@@ -258,6 +288,32 @@ fn a_snapshot_folder_stays_bound() {
         refusal(store.snapshot_directory(folder, Some("/other"))),
         "admission snapshot directory differs from durable binding; refused"
     );
+}
+
+#[test]
+fn a_save_keeps_the_challenge_of_a_hardware_key() {
+    let case = case();
+    let response = Zeroizing::new(vec![7; 20]);
+    let material = key_material(None, Some(&response)).unwrap().unwrap();
+    let kdf = Kdf::Argon2 { id: false, iterations: 1, memory: 1 << 16, parallelism: 1, version: 0x13 };
+    let mut vault = Vault::create(Some("master"), Some(&material), Cipher::Aes256, kdf, 4).unwrap();
+    let root = vault.root_group().unwrap();
+    vault.add_entry(root, NewEntry { title: "One", password: "old", ..Default::default() });
+    write(&case.path, &vault.save().unwrap());
+    let challenge = read_challenge(&case.path);
+    assert!(challenge.is_some());
+    let keys = UnlockKeys { challenge: challenge.clone(), responses: vec![response], ..Default::default() };
+    let open = || {
+        let store = VaultStore::new(&case.path).unwrap();
+        let vault = store.open(Some("master"), None, Some(&keys)).unwrap();
+        (store, vault)
+    };
+    let (store, vault) = open();
+    let vault = store.commit(&vault, change, |_| Ok(())).unwrap();
+    store.commit(&vault, change, |_| Ok(())).unwrap();
+    assert_eq!(read_challenge(&case.path), challenge);
+    let (_, vault) = open();
+    assert_eq!(vault.entries()[0].password(&vault), Some("new"));
 }
 
 #[test]

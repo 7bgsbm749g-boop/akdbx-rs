@@ -6,12 +6,11 @@
 //! for each event. The broker locks on each byte, and when a watch ends. Its status shows the state as the
 //! source `macos`: `listening` while a watch is attached, else `unavailable`.
 
-use crate::desktop_lock::{Lockable, Stop};
+use crate::desktop_lock::{EVENT_WAIT, Lockable, Stop};
 pub use crate::desktop_lock::{WATCH_ACTION as ACTION, WATCH_REFUSAL as REFUSAL};
 use crate::json::{self, Object, Value, json};
 use crate::protocol::{receive_message, send_message};
 use crate::runtime::{own_uid, serves_another_user};
-use crate::unix_wait::readable;
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -27,7 +26,6 @@ pub const RETRY: Duration = Duration::from_secs(5);
 /// The session helper writes this once it hears the notifications.
 const READY: u8 = b'R';
 const READY_TIME: Duration = Duration::from_secs(30);
-const TICK: Duration = Duration::from_millis(500);
 pub const BUSY: &str = "lock watch refused: the broker already has two lock watches";
 const OLD_BROKER: &str = "the broker lacks lock watch protocol 1; require broker 0.87.0 or newer";
 
@@ -97,7 +95,7 @@ fn wait_ready(helper: &mut ChildStdout, stop: &Stop) -> Result<Vec<u8>, Reason> 
         if left.is_zero() {
             return Err("the session notifications did not start".to_owned());
         }
-        if readable(&[&*helper], left.min(TICK)).map_err(|error| error.to_string())?[0] {
+        if stop.wait_readable(&[&*helper], left).map_err(|error| error.to_string())?[0] {
             let mut data = [0; 4096];
             let size = helper.read(&mut data).map_err(|error| error.to_string())?;
             if size == 0 {
@@ -121,7 +119,7 @@ fn forward(helper: &mut ChildStdout, client: &mut UnixStream, stop: &Stop, pendi
         };
         send(client, pending)?;
         while !stop.is_set() {
-            let ready = readable(&[&*helper, &*client], TICK)?;
+            let ready = stop.wait_readable(&[&*helper, &*client], EVENT_WAIT)?;
             // The broker sends nothing more, so this is its end.
             if ready[1] {
                 return Ok("the broker closed the watch");

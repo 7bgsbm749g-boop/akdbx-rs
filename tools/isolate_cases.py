@@ -305,7 +305,7 @@ class Computer:
             return self.done()
         if words == ['--version']:
             version = Path(argv[place]).read_text().split()[-1]
-            return self.done(version if python else f'akdbx {version}')
+            return self.done(version)
         self.calls.append([*head, 'AKDBX', *words, f'({timeout} seconds, umask {umask})'])
         if any(text in ' '.join(argv) for text in self.runner.fail):
             return self.done('', 1, 'synthetic failure')

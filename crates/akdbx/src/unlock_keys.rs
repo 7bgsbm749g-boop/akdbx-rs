@@ -7,8 +7,7 @@
 //! The KDBX 4 composite key with a hardware key is `SHA-256(SHA-256(password) || key-file key ||
 //! SHA-256(response))`, and the challenge is the key derivation seed. The codec hashes
 //! `SHA-256(password) || key-file key`, so it gets a key file in memory whose key is `key-file key ||
-//! SHA-256(response)`. That key file has a marker: a vault opened with it keeps its seed on a save, because
-//! a new seed needs a new touch of the key. Only KDBX 4 vaults with an Argon2 key derivation work this way.
+//! SHA-256(response)`. Only KDBX 4 vaults with an Argon2 key derivation work this way.
 
 use crate::hardware_key::{self, HardwareKeyError};
 use crate::persistence::OpenError;
@@ -25,9 +24,11 @@ pub const KEYFILE_LIMIT: usize = 1024 * 1024;
 pub const RESPONSE_BYTES: usize = 20;
 /// A key may answer on both slots, and a user may have several keys.
 pub const MAX_RESPONSES: usize = 4;
-/// The first bytes of the key file in memory that carries a hardware key response.
-pub const MARKER: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><KeyFile><Meta><Version>2.0</Version>\
-                          <Generator>akdbx challenge-response</Generator></Meta>";
+/// The first bytes of the key file in memory that carries a hardware key response. Quick unlock and a restart keep
+/// such a key file, and compare it byte for byte. Other versions of the broker know by these bytes that a save must
+/// keep the seed of the key derivation, which is the challenge of the key.
+const MARKER: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><KeyFile><Meta><Version>2.0</Version>\
+                      <Generator>akdbx challenge-response</Generator></Meta>";
 const PLAIN: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><KeyFile><Meta><Version>2.0</Version></Meta>";
 const HEADER_LIMIT: u64 = 1024 * 1024;
 const SEARCH_INCOMPLETE: HardwareKeyError = HardwareKeyError(
@@ -46,6 +47,8 @@ pub struct UnlockKeys {
     pub broker_key: bool,
     /// The open vault's whole key material, from a quick unlock.
     pub material: Option<Secret>,
+    /// The result of the key derivation, also from a quick unlock. The vault opens without it, but later.
+    pub derived: Option<Secret>,
 }
 
 impl UnlockKeys {
@@ -59,11 +62,12 @@ impl fmt::Debug for UnlockKeys {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "UnlockKeys(keyfile={}, responses={}, broker_key={}, material={})",
+            "UnlockKeys(keyfile={}, responses={}, broker_key={}, material={}, derived={})",
             self.keyfile.is_some(),
             self.responses.len(),
             self.broker_key,
-            self.material.is_some()
+            self.material.is_some(),
+            self.derived.is_some()
         )
     }
 }
@@ -110,11 +114,6 @@ pub fn key_material(keyfile: Option<&[u8]>, response: Option<&[u8]>) -> Result<O
         material.extend_from_slice(part.as_bytes());
     }
     Ok(Some(material))
-}
-
-/// True for a vault opened with a hardware key response: its key derivation seed must stay.
-pub fn uses_hardware_key(material: Option<&[u8]>) -> bool {
-    material.is_some_and(|data| data.starts_with(MARKER.as_bytes()))
 }
 
 /// The responses to try, and whether every key was asked.
@@ -208,7 +207,7 @@ mod tests {
     const KDF: Kdf = Kdf::Argon2 { id: false, iterations: 1, memory: 1 << 16, parallelism: 1, version: 0x13 };
 
     fn vault(material: Option<&[u8]>) -> Vec<u8> {
-        Vault::create(Some("p"), material, Cipher::Aes256, KDF, 4).unwrap().save(false).unwrap()
+        Vault::create(Some("p"), material, Cipher::Aes256, KDF, 4).unwrap().save().unwrap()
     }
 
     fn open(data: &[u8], password: Option<&str>, keyfile: Option<&[u8]>) -> Result<Vault, OpenError> {
@@ -218,7 +217,6 @@ mod tests {
     #[test]
     fn a_response_opens_the_vault_only_for_its_challenge() {
         let material = key_material(Some(b"key file"), Some(&[5; 20])).unwrap().unwrap();
-        assert!(uses_hardware_key(Some(&material)));
         // The seed of the first save is random, so make the vault, then answer what it asks.
         let data = vault(Some(&material));
         let mut keys = UnlockKeys {
@@ -251,13 +249,34 @@ mod tests {
     }
 
     #[test]
+    fn key_material_has_the_same_bytes_in_every_version() {
+        let text = |keyfile, response| {
+            let material = key_material(keyfile, response).unwrap().unwrap();
+            String::from_utf8(material.to_vec()).unwrap()
+        };
+        let start = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><KeyFile><Meta><Version>2.0</Version>";
+        let marker = "<Generator>akdbx challenge-response</Generator>";
+        let file = "49FA4F610A5B1E8F4FC2324CDFA03ACD797BAC470233355F93512CDB34E1014E";
+        let response = "1FEB94D49848F44EF7A01DE00DFCE695F438DA4EAF1BAC2C6CD48CBB743742F2";
+        let end = |check: &str, key: &str| {
+            format!("</Meta><Key><Data Hash=\"{check}\">{key}</Data></Key></KeyFile>")
+        };
+        assert_eq!(text(None, Some(&[5; 20])), format!("{start}{marker}{}", end("46C5F60D", response)));
+        assert_eq!(
+            text(Some(b"key file"), Some(&[5; 20])),
+            format!("{start}{marker}{}", end("06AA1A1F", &format!("{file}{response}")))
+        );
+        assert_eq!(text(Some(b"key file"), None), format!("{start}{}", end("951B4D03", file)));
+    }
+
+    #[test]
     fn hex_is_exact_and_debug_text_has_no_key() {
         assert_eq!(*parse_hex("0a 0B", 2).unwrap(), [10, 11]);
         assert!(parse_hex("0a0", 1).is_none() && parse_hex("0_0a", 2).is_none());
         let keys = UnlockKeys { material: Some(Zeroizing::new(vec![42])), ..Default::default() };
         assert_eq!(
             format!("{keys:?}"),
-            "UnlockKeys(keyfile=false, responses=0, broker_key=false, material=true)"
+            "UnlockKeys(keyfile=false, responses=0, broker_key=false, material=true, derived=false)"
         );
     }
 }

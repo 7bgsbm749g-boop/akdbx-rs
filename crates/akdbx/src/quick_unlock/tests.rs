@@ -56,6 +56,8 @@ impl Key {
 struct MemoryStore {
     records: Mutex<Vec<Value>>,
     broken: Mutex<bool>,
+    /// Another broker changes the file.
+    busy: Mutex<bool>,
 }
 
 impl SetupStore for MemoryStore {
@@ -73,6 +75,10 @@ impl SetupStore for MemoryStore {
         Ok(())
     }
 
+    fn hold(&self, _wait: Duration) -> io::Result<Held> {
+        if *self.busy.lock() { Err(io::ErrorKind::WouldBlock.into()) } else { Ok(Box::new(())) }
+    }
+
     fn load_offer_hidden(&self) -> io::Result<bool> {
         self.load().map(|_| false)
     }
@@ -86,10 +92,18 @@ fn quick(store: &Arc<MemoryStore>, vault: &str) -> QuickUnlock {
     QuickUnlock::new(store.clone(), vault.to_owned(), Clock::new(|| 1000.5))
 }
 
+fn keys(password: Option<&str>, material: Option<&[u8]>) -> SavedKeys {
+    SavedKeys {
+        password: password.map(|text| text.to_owned().into()),
+        material: material.map(|data| data.to_vec().into()),
+        derived: None,
+    }
+}
+
 fn enroll(quick: &QuickUnlock, rp_id: &str, credential: &[u8], password: &str) -> Result<(), EnrollError> {
     let public_key = &Key::new(1).public();
     let setup = NewSetup { credential, prf: &SECRET, salt: &SALT, public_key, alg: -7 };
-    quick.enroll(rp_id, &setup, Some(password), None)
+    quick.enroll(rp_id, &setup, &keys(Some(password), None))
 }
 
 fn verify(quick: &QuickUnlock, credential: &[u8], signed: &Signed) -> Result<(), VerifyError> {
@@ -119,7 +133,7 @@ fn a_setup_opens_only_after_a_valid_signature_for_this_page() {
     assert_eq!((quick.take_setup(&token, RP), quick.take_setup(&token, RP)), (Some(salt), None));
     let setup =
         NewSetup { credential: CREDENTIAL, prf: &SECRET, salt: &salt, public_key: &key.public(), alg: -7 };
-    quick.enroll(RP, &setup, Some(MASTER), Some(b"<KeyFile>material</KeyFile>")).unwrap();
+    quick.enroll(RP, &setup, &keys(Some(MASTER), Some(b"<KeyFile>material</KeyFile>"))).unwrap();
     assert_eq!(quick.credentials(RP), [Credential { id: b64u(CREDENTIAL), salt: b64u(&salt) }]);
     assert_eq!(quick.registrations(RP), [(b64u(CREDENTIAL), Some(1000))]);
     assert!(quick.credentials("other.example").is_empty());
@@ -297,7 +311,7 @@ fn a_setup_refuses_wrong_input_and_a_damaged_record_says_so() {
     let key = Key::new(1).public();
     let good = || NewSetup { credential: CREDENTIAL, prf: &SECRET, salt: &SALT, public_key: &key, alg: -7 };
     let refused = |setup: NewSetup<'_>, password| {
-        matches!(quick.enroll(RP, &setup, password, None), Err(EnrollError::Invalid))
+        matches!(quick.enroll(RP, &setup, &keys(password, None)), Err(EnrollError::Invalid))
     };
     assert!(refused(NewSetup { alg: -257, ..good() }, Some(MASTER)));
     assert!(refused(NewSetup { alg: -8, ..good() }, Some(MASTER)));
@@ -306,7 +320,7 @@ fn a_setup_refuses_wrong_input_and_a_damaged_record_says_so() {
     assert!(refused(NewSetup { prf: b"short", ..good() }, Some(MASTER)));
     assert!(refused(NewSetup { credential: &[1; 1024], ..good() }, Some(MASTER)));
     assert!(refused(good(), None));
-    quick.enroll(RP, &good(), None, Some(b"material")).unwrap();
+    quick.enroll(RP, &good(), &keys(None, Some(b"material"))).unwrap();
     assert!(quick.open(RP, CREDENTIAL, &SECRET).unwrap().password.is_none());
     for (field, value, reason) in [
         ("nonce", "AAAA", QuickUnlockError::Damaged),
@@ -334,5 +348,76 @@ fn base64_is_bounded_and_strict() {
     assert_eq!(unb64u("-_9", 2).unwrap(), [0xfb, 0xff]);
     for (text, limit) in [("", 4), ("A", 4), ("AA==", 4), ("+/8", 4), ("é", 4), ("A A", 4), ("AAAA", 2)] {
         assert_eq!(unb64u(text, limit), None, "{text}");
+    }
+}
+
+#[test]
+fn a_setup_keeps_the_derived_key_and_gets_a_new_one() {
+    let store = Arc::<MemoryStore>::default();
+    let quick = quick(&store, "vault-a");
+    enroll(&quick, RP, CREDENTIAL, MASTER).unwrap();
+    enroll(&quick, RP, b"another", MASTER).unwrap();
+    let before = store.records.lock().clone();
+    assert!(quick.open(RP, CREDENTIAL, &SECRET).unwrap().derived.is_none());
+    let new = SavedKeys { derived: Some(vec![9; 64].into()), ..keys(Some(MASTER), Some(b"material")) };
+    quick.renew(RP, CREDENTIAL, &SECRET, &new).unwrap();
+    let found = quick.open(RP, CREDENTIAL, &SECRET).unwrap();
+    assert!(found.password == new.password && found.material == new.material && found.derived == new.derived);
+    // Only the sealed text of this one setup changes, with a nonce of its own.
+    let after = store.records.lock().clone();
+    assert_eq!(after[1], before[1]);
+    for (name, value) in before[0].as_object().unwrap() {
+        assert_eq!(after[0][name] != *value, ["nonce", "ciphertext"].contains(&name.as_str()), "{name}");
+    }
+    // A setup that is gone does not come back.
+    quick.forget(RP, Some(CREDENTIAL)).unwrap();
+    assert!(matches!(quick.renew(RP, CREDENTIAL, &SECRET, &new), Err(EnrollError::Invalid)));
+    assert_eq!(quick.count(RP), 1);
+}
+
+#[test]
+fn a_new_derived_key_does_not_meet_another_change() {
+    let store = Arc::<MemoryStore>::default();
+    let quick = quick(&store, "vault-a");
+    enroll(&quick, RP, CREDENTIAL, MASTER).unwrap();
+    let new = SavedKeys { derived: Some(vec![9; 64].into()), ..keys(Some(MASTER), None) };
+    let before = store.records.lock().clone();
+    let change = quick.hold();
+    assert!(matches!(quick.renew(RP, CREDENTIAL, &SECRET, &new), Err(EnrollError::Io(_))));
+    drop(change);
+    *store.busy.lock() = true;
+    assert!(matches!(quick.renew(RP, CREDENTIAL, &SECRET, &new), Err(EnrollError::Io(_))));
+    assert_eq!(*store.records.lock(), before);
+    // What the user asks for goes on.
+    enroll(&quick, RP, b"another", MASTER).unwrap();
+    assert_eq!(quick.forget(RP, Some(b"another")).unwrap(), 1);
+    *store.busy.lock() = false;
+    quick.renew(RP, CREDENTIAL, &SECRET, &new).unwrap();
+    assert!(quick.open(RP, CREDENTIAL, &SECRET).unwrap().derived == new.derived);
+}
+
+#[test]
+fn a_damaged_derived_key_leaves_the_other_keys() {
+    for derived in ["1", "\"*\"", "[]", "\"\"", "null"] {
+        let text = format!(r#"{{"password": "p", "material": "AAAA", "derived": {derived}}}"#);
+        let found = saved_keys(text.as_bytes()).unwrap();
+        assert!(found.password.unwrap().as_str() == "p" && found.material.unwrap().len() == 3);
+        assert!(found.derived.is_none(), "{derived}");
+    }
+    assert!(saved_keys(br#"{"password": "p", "material": "*"}"#).is_none());
+}
+
+#[test]
+fn the_buffer_of_the_sealed_text_never_grows() {
+    for password in
+        [None, Some(String::new()), Some("p".into()), Some("\u{1}".repeat(99)), Some("é😀".repeat(99))]
+    {
+        for size in [0, 1, 64, 5000] {
+            let data = (size > 0).then(|| Zeroizing::new(vec![9; size]));
+            let length = 2 * (size * 4).div_ceil(3) + 6 * password.as_ref().map_or(0, String::len);
+            let password = password.clone().map(Zeroizing::new);
+            let sealed = sealed_text(&SavedKeys { password, material: data.clone(), derived: data });
+            assert_eq!(sealed.capacity(), 128 + length, "{size}");
+        }
     }
 }

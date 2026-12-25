@@ -11,6 +11,7 @@
 use crate::broker::Broker;
 use crate::json::{Value, json};
 use crate::ssh_keys::wire::{Reader, put, strings};
+use crate::threads;
 use std::ffi::OsStr;
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -133,12 +134,14 @@ fn converse(mut connection: impl Read + Write, broker: &Broker, stopped: &Atomic
         }
         let mut message = vec![0; length];
         connection.read_exact(&mut message)?;
-        connection.write_all(&answer(broker, &message))?;
+        // A client can stay for minutes after a signature.
+        let Ok(reply) = threads::cleared(|| answer(broker, &message)) else { break };
+        connection.write_all(&reply)?;
     }
     Ok(())
 }
 
-/// Serve a client on its own thread. Beyond the limit the connection closes.
+/// Serve a client on another thread. Beyond the limit the connection closes.
 fn start_client(
     connection: impl Read + Write + Send + 'static,
     broker: &Arc<Broker>,
@@ -153,7 +156,7 @@ fn start_client(
         let _ = converse(connection, &broker, &stopped);
     };
     // Without a thread the closure ends here: it closes the connection and frees the slot.
-    let _ = thread::Builder::new().name("akdbx-ssh-client".into()).spawn(run);
+    let _ = threads::start(run);
 }
 
 #[cfg(unix)]
@@ -295,7 +298,7 @@ mod server {
             let mut events =
                 [PollFd::new(&endpoint.listener, PollFlags::IN), PollFd::new(woken, PollFlags::IN)];
             // The timeout only guards against a wake that got lost.
-            let _ = poll(&mut events, Some(&Timespec { tv_sec: 5, tv_nsec: 0 }));
+            let _ = poll(&mut events, Some(&Timespec { tv_sec: 60, tv_nsec: 0 }));
             if !events[0].revents().is_empty() && !stopped.load(Ordering::SeqCst) {
                 accept(&endpoint, broker, stopped, &used);
             }

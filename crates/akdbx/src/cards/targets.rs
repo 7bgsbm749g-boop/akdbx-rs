@@ -55,6 +55,11 @@ pub trait Targets: Send + Sync {
     /// End the references whose time is over.
     fn prune(&self) {}
 
+    /// Whether a reference is open that can end by its time.
+    fn is_holding(&self) -> bool {
+        false
+    }
+
     /// End every reference and make no new one, because the page server ended.
     fn close(&self) {}
 }
@@ -77,6 +82,10 @@ impl Route {
 
     pub fn prune(&self) {
         self.get().prune();
+    }
+
+    pub fn is_holding(&self) -> bool {
+        self.get().is_holding()
     }
 
     pub fn close(&self) {

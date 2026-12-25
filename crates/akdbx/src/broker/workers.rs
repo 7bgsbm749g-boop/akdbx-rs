@@ -1,6 +1,7 @@
 //! The threads that answer the connections of the broker's socket or pipe.
 
 use crate::json::{Value, refused};
+use crate::threads;
 use parking_lot::{Condvar, Mutex};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -31,15 +32,14 @@ impl Workers {
         })
     }
 
-    /// Answer a connection on its own thread. Beyond the limit, and when no thread can start, the connection closes
+    /// Answer a connection on another thread. Beyond the limit, and when no thread can start, the connection closes
     /// without an answer.
     pub fn start(self: &Arc<Self>, answer: impl FnOnce() + Send + 'static) {
         let Some(place) = self.enter() else { return };
-        let work = move || {
+        let _ = threads::start(move || {
             let _place = place;
             answer();
-        };
-        let _ = std::thread::Builder::new().name("request".to_owned()).spawn(work);
+        });
     }
 
     /// Let the running connections end, for a limited time.

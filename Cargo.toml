@@ -40,18 +40,20 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 x11rb = { version = "0.13", features = ["xtest", "xinput", "res", "composite"] }
 x509-parser = "0.18"
-argon2 = { version = "0.6", features = ["parallel"] }
-rayon = "1.12"
+argon2 = "0.6"
 base64 = "0.23"
+blake2 = "0.11"
 cbc = { version = "0.2", features = ["alloc"] }
 ctr = "0.10"
 des = "0.9"
 chacha20 = { version = "0.10", features = ["cipher"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-flate2 = "1.1"
+flate2 = { version = "1.1", default-features = false, features = ["runtime_detection", "zlib-rs"] }
 getrandom = "0.4"
 hmac = "0.13"
 httparse = "1.10"
+libz-rs-sys = "0.6"
+memchr = "2"
 salsa20 = "0.11"
 indexmap = "2"
 md-5 = "0.11"
@@ -79,6 +81,8 @@ strip = "symbols"
 
 # The key derivation is unusable without optimisation, also in tests.
 [profile.dev.package."*"]
+opt-level = 3
+[profile.dev.package.akdbx-kdbx]
 opt-level = 3
 [profile.dev]
 debug = "line-tables-only"

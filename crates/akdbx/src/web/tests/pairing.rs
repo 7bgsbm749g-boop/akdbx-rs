@@ -264,7 +264,7 @@ fn the_page_of_an_open_vault_asks_for_the_answer_to_its_own_challenge() {
     let material = key_material(None, Some(&RESPONSE)).unwrap().unwrap();
     let kdf = Kdf::Argon2 { id: false, iterations: 1, memory: 1 << 16, parallelism: 1, version: 0x13 };
     let mut made = Vault::create(None, Some(&material), Cipher::Aes256, kdf, 4).unwrap();
-    let vault = Vault::open(&made.save(false).unwrap(), None, Some(&material)).unwrap();
+    let vault = Vault::open(&made.save().unwrap(), None, Some(&material)).unwrap();
     let challenge: String = vault.challenge().unwrap().iter().map(|byte| format!("{byte:02x}")).collect();
     assert!(lab.broker.unlock(OpenVault { vault: vault.into(), store: None }));
     let _browser = attach(&lab);

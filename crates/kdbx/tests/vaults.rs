@@ -60,12 +60,13 @@ fn foreign_vaults_open_and_survive_a_save() {
         let mut vault = Vault::open(&data, password, None).unwrap();
         assert_eq!(hex(&vault.doc().to_bytes()), expected["xml_sha256"], "{name}");
         check(&name, &vault, &expected);
-        let (first, second) = (vault.save(false).unwrap(), vault.save(false).unwrap());
+        let (first, second) = (vault.save().unwrap(), vault.save().unwrap());
         assert_ne!(first, second);
-        let (third, opened) = vault.save_and_open(false).unwrap();
-        check(&name, &opened.unwrap(), &expected);
-        let (fourth, opened) = vault.save_and_open(true).unwrap();
-        check(&name, &opened.unwrap(), &expected);
+        let (third, mut opened) = vault.save_and_open(&data).unwrap();
+        check(&name, &opened, &expected);
+        let (fourth, opened) = opened.save_and_open(&second).unwrap();
+        check(&name, &opened, &expected);
+        check(&name, &vault.open_related(&first, &[&opened]).unwrap(), &expected);
         for saved in [first, second, third, fourth] {
             check(&name, &Vault::open(&saved, password, None).unwrap(), &expected);
         }
@@ -111,7 +112,7 @@ fn a_new_vault_keeps_its_records_in_each_format() {
             .add_entry(root, NewEntry { title: "Two", password: "{REF:P@T:One}!", ..Default::default() });
         assert_eq!(vault.resolve(two.password(&vault).unwrap()).unwrap().as_str(), "new!");
         let id = entry.uuid(&vault).unwrap();
-        let saved = vault.save(false).unwrap();
+        let saved = vault.save().unwrap();
         let vault = Vault::open(&saved, Some("a"), Some(b"key")).unwrap();
         assert_eq!((vault.version().0, vault.kdf().unwrap()), (major, kdf));
         let entry = vault.find_entry(id).unwrap();
@@ -125,15 +126,46 @@ fn a_new_vault_keeps_its_records_in_each_format() {
 }
 
 #[test]
-fn a_kept_salt_keeps_the_hardware_key_challenge() {
+fn protected_values_keep_their_order_also_inside_each_other() {
+    let texts = |vault: &Vault| -> Vec<Option<String>> {
+        let document = vault.doc();
+        let nodes = document.descendants(document.root()).into_iter();
+        let nodes = nodes.filter(|node| document.attribute(*node, "Protected").is_some());
+        nodes.map(|node| document.text(node).filter(|text| !text.is_empty()).map(str::to_owned)).collect()
+    };
+    for major in [4, 3] {
+        let mut vault =
+            Vault::create(Some("a"), None, Cipher::Aes256, Kdf::Aes { rounds: 1 }, major).unwrap();
+        let root = vault.root_group().unwrap();
+        let entry = vault.add_entry(root, NewEntry { title: "One", password: "first", ..Default::default() });
+        let document = vault.doc_mut();
+        let string = document.add(entry.0, "String", None);
+        document.add(string, "Key", Some("odd"));
+        let outer = document.add(string, "Value", Some("outer"));
+        for text in [Some("inner"), None, Some("after an empty one")] {
+            let inner = document.add(outer, "Value", text);
+            document.set_attribute(inner, "Protected", "True");
+        }
+        document.set_attribute(outer, "Protected", "True");
+        vault.add_entry(root, NewEntry { title: "Two", password: "last", ..Default::default() });
+        let before = texts(&vault);
+        assert_eq!(before.iter().flatten().count(), 5);
+        let opened = Vault::open(&vault.save().unwrap(), Some("a"), None).unwrap();
+        assert_eq!(texts(&opened), before);
+    }
+}
+
+#[test]
+fn a_save_keeps_the_hardware_key_challenge() {
     let kdf = Kdf::Argon2 { id: false, iterations: 1, memory: 1 << 16, parallelism: 1, version: 0x13 };
     let mut vault = Vault::create(Some("a"), None, Cipher::Aes256, kdf, 4).unwrap();
-    let first = vault.save(false).unwrap();
+    let first = vault.save().unwrap();
     let challenge = akdbx_kdbx::header_challenge(&first).unwrap();
-    let second = vault.save(true).unwrap();
+    let second = vault.save().unwrap();
     assert_eq!(akdbx_kdbx::header_challenge(&second).unwrap(), challenge);
     assert!(Vault::open(&second, Some("a"), None).is_ok());
-    assert_ne!(akdbx_kdbx::header_challenge(&vault.save(false).unwrap()).unwrap(), challenge);
+    let mut other = Vault::create(Some("a"), None, Cipher::Aes256, kdf, 4).unwrap();
+    assert_ne!(akdbx_kdbx::header_challenge(&other.save().unwrap()).unwrap(), challenge);
 }
 
 #[test]

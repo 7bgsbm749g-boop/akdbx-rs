@@ -1,21 +1,18 @@
 //! The outer file format: headers, key derivation, encryption and integrity checks.
 
+use crate::argon2;
+use crate::gzip::{gunzip, gzip};
 use crate::keyfile;
-use crate::xml::{Document, valid_text};
+use crate::xml::{Document, NodeId, Output, valid_text};
 use crate::{decode64_lenient, encode64};
 use aes::cipher::block_padding::Pkcs7;
 use aes::cipher::{
     Array, BlockCipherEncrypt, BlockModeDecrypt, BlockModeEncrypt, KeyInit, KeyIvInit, StreamCipher,
 };
-use flate2::Compression;
-use flate2::read::MultiGzDecoder;
-use flate2::write::GzEncoder;
 use hmac::{Hmac, Mac};
-use rayon::prelude::*;
 use sha2::{Digest, Sha256, Sha512};
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io::{Read, Write};
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -105,23 +102,25 @@ impl Cipher {
         })
     }
 
-    fn decrypt(self, key: &[u8], iv: &[u8], data: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
+    /// Decrypt in place, so that also after a failure nothing decrypted stays in memory.
+    fn decrypt(self, key: &[u8], iv: &[u8], mut data: Output) -> Result<Output, Error> {
         let bad = |_| Error::Malformed;
-        Ok(Zeroizing::new(match self {
+        let length = match self {
             Cipher::Aes256 => cbc::Decryptor::<aes::Aes256>::new_from_slices(key, iv)
                 .map_err(bad)?
-                .decrypt_padded_vec::<Pkcs7>(data)
-                .map_err(|_| Error::Malformed)?,
+                .decrypt_padded::<Pkcs7>(&mut data)
+                .map(<[u8]>::len),
             Cipher::Twofish => cbc::Decryptor::<twofish::Twofish>::new_from_slices(key, iv)
                 .map_err(bad)?
-                .decrypt_padded_vec::<Pkcs7>(data)
-                .map_err(|_| Error::Malformed)?,
+                .decrypt_padded::<Pkcs7>(&mut data)
+                .map(<[u8]>::len),
             Cipher::ChaCha20 => {
-                let mut output = data.to_vec();
-                chacha20::ChaCha20::new_from_slices(key, iv).map_err(bad)?.apply_keystream(&mut output);
-                output
+                chacha20::ChaCha20::new_from_slices(key, iv).map_err(bad)?.apply_keystream(&mut data);
+                Ok(data.len())
             }
-        }))
+        };
+        data.truncate(length.map_err(|_| Error::Malformed)?);
+        Ok(data)
     }
 }
 
@@ -217,7 +216,7 @@ impl Header {
         Ok((Header { minor, major, items }, data.len() - reader.0.len()))
     }
 
-    /// The header of a new vault. The seeds are set at each save.
+    /// The header of a new vault. Each save sets new seeds, but the one of the key derivation stays.
     pub fn new(major: u16, cipher: Cipher, kdf: Kdf) -> Result<Header, Error> {
         let id = match cipher {
             Cipher::Aes256 => AES_ID,
@@ -297,22 +296,6 @@ impl Header {
             let key = String::from_utf8(reader.sized()?.to_vec()).map_err(|_| Error::Malformed)?;
             found.push((kind, key, reader.sized()?.to_vec()));
         }
-    }
-
-    fn set_kdf_salt(&mut self, salt: &[u8]) -> Result<(), Error> {
-        let version = self.get(field::KDF)?[..2].to_vec();
-        let mut output = version;
-        for (kind, key, value) in self.kdf_parameters()? {
-            let value = if key == "S" { salt.to_vec() } else { value };
-            output.push(kind);
-            output.extend((key.len() as u32).to_le_bytes());
-            output.extend(key.as_bytes());
-            output.extend((value.len() as u32).to_le_bytes());
-            output.extend(value);
-        }
-        output.push(0);
-        self.set(field::KDF, &output);
-        Ok(())
     }
 
     /// The key derivation function and its salt.
@@ -461,49 +444,54 @@ fn derive(header: &Header, composite: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error
         }
         Kdf::Argon2 { id, iterations, memory, parallelism, version } => {
             let small = |value: u64| u32::try_from(value).map_err(|_| Error::Unsupported);
-            let parameters =
-                argon2::Params::new(small(memory / 1024)?, small(iterations)?, parallelism, Some(32))
-                    .map_err(|_| Error::Unsupported)?;
-            let version = argon2::Version::try_from(version).map_err(|_| Error::Unsupported)?;
-            let algorithm = if id { argon2::Algorithm::Argon2id } else { argon2::Algorithm::Argon2d };
-            // Reserve first: a header that asks for more memory than there is must not end the process.
-            let mut blocks: Vec<argon2::Block> = Vec::new();
-            blocks.try_reserve_exact(parameters.block_count()).map_err(|_| Error::System)?;
-            // Every processor fills a part: the first write to each page of a large memory takes most of the time.
-            (0..parameters.block_count())
-                .into_par_iter()
-                .map(|_| argon2::Block::default())
-                .collect_into_vec(&mut blocks);
-            let mut key = Zeroizing::new(vec![0; 32]);
-            argon2::Argon2::new(algorithm, version, parameters)
-                .hash_password_into_with_memory(composite, &salt, &mut key, &mut blocks)
-                .map_err(|_| Error::Unsupported)?;
-            Ok(key)
+            let parameters = argon2::Parameters {
+                kind: if id { argon2::Kind::Id } else { argon2::Kind::D },
+                version,
+                iterations: small(iterations)?,
+                memory: small(memory / 1024)?,
+                lanes: parallelism,
+            };
+            argon2::derive(parameters, composite, &salt)
         }
     }
 }
 
-/// The largest memory of a key derivation that two runs may use at the same time.
-const TWICE_MEMORY: u64 = 256 << 20;
-
-/// The result of a second run of the key derivation, with all that it depends on.
-pub(crate) struct Repeated {
+/// The result of a key derivation, with all that it depends on.
+#[derive(Clone)]
+pub(crate) struct DerivedKey {
     kdf: (Kdf, Vec<u8>),
     composite: Zeroizing<Vec<u8>>,
     transformed: Zeroizing<Vec<u8>>,
 }
 
-/// Run the key derivation twice at the same time: one key encrypts, and the other one proves the file. A fault in
-/// one of the runs then shows, as if the file was opened later. There is no second key when the memory of two runs
-/// could be too much.
-fn derive_twice(header: &Header, composite: &[u8]) -> Result<(Zeroizing<Vec<u8>>, Option<Repeated>), Error> {
-    let kdf = header.kdf()?;
-    if matches!(kdf.0, Kdf::Argon2 { memory, .. } if memory > TWICE_MEMORY) {
-        return Ok((derive(header, composite)?, None));
+impl DerivedKey {
+    fn new(header: &Header, composite: Zeroizing<Vec<u8>>) -> Result<DerivedKey, Error> {
+        Ok(DerivedKey { kdf: header.kdf()?, transformed: derive(header, &composite)?, composite })
     }
-    let (first, second) = rayon::join(|| derive(header, composite), || derive(header, composite));
-    let composite = Zeroizing::new(composite.to_vec());
-    Ok((first?, second.ok().map(|transformed| Repeated { kdf, composite, transformed })))
+
+    /// The digest of all that a derived key depends on. It is a secret: a guess of the password can be tried on it
+    /// without a key derivation.
+    fn origin((kdf, salt): &(Kdf, Vec<u8>), composite: &[u8]) -> Zeroizing<[u8; 32]> {
+        let origin = Sha256::new().chain_update(variant_dictionary(*kdf, salt)).chain_update(composite);
+        Zeroizing::new(origin.finalize().into())
+    }
+
+    /// The digest of the origin, and then the key.
+    pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
+        let origin = DerivedKey::origin(&self.kdf, &self.composite);
+        Zeroizing::new([origin.as_slice(), &self.transformed].concat())
+    }
+
+    /// The key of [`DerivedKey::to_bytes`], when a derivation from these parts gives the same one.
+    fn from_bytes(bytes: &[u8], kdf: &(Kdf, Vec<u8>), composite: &[u8]) -> Option<DerivedKey> {
+        let (origin, transformed) = bytes.split_first_chunk::<32>()?;
+        let is_same = transformed.len() == 32 && same(origin, DerivedKey::origin(kdf, composite).as_slice());
+        is_same.then(|| DerivedKey {
+            kdf: kdf.clone(),
+            composite: Zeroizing::new(composite.to_vec()),
+            transformed: Zeroizing::new(transformed.to_vec()),
+        })
+    }
 }
 
 /// The inner header of KDBX 4: the protected stream and the attachments.
@@ -534,7 +522,8 @@ pub(crate) struct Content {
     pub header: Header,
     pub inner: Inner,
     pub document: Document,
-    pub transformed: Zeroizing<Vec<u8>>,
+    /// The key of the last file. A new vault has none before its first save.
+    pub key: Option<DerivedKey>,
 }
 
 pub(crate) enum StreamKind {
@@ -568,63 +557,52 @@ fn stream(kind: StreamKind, key: &[u8]) -> Option<Box<dyn StreamCipher>> {
     }
 }
 
-fn protected_values(document: &Document) -> Vec<crate::NodeId> {
-    document
-        .descendants(document.root())
-        .into_iter()
-        .filter(|node| {
-            document.tag(*node) == "Value" && document.attribute(*node, "Protected") == Some("True")
-        })
-        .collect()
+/// True for a value that the inner stream encrypts.
+fn is_protected(document: &Document, node: NodeId) -> bool {
+    document.has_attributes(node)
+        && document.tag(node) == "Value"
+        && document.attribute(node, "Protected") == Some("True")
 }
 
 fn unprotect(document: &mut Document, cipher: Option<Box<dyn StreamCipher>>) -> Result<(), Error> {
+    let nodes = document.descendants(document.root());
     if let Some(mut cipher) = cipher {
-        for node in protected_values(document) {
-            let Some(text) = document.text(node) else { continue };
+        for node in &nodes {
+            if !is_protected(document, *node) {
+                continue;
+            }
+            let Some(text) = document.text(*node) else { continue };
             let mut data = Zeroizing::new(decode64_lenient(text).ok_or(Error::ProtectedFields)?);
             cipher.apply_keystream(&mut data);
             // Text that XML cannot hold would be lost at the next save: refuse the vault instead.
             let text = std::str::from_utf8(&data).ok().filter(|text| valid_text(text));
-            document.set_text(node, Some(text.ok_or(Error::ProtectedFields)?));
+            document.set_text(*node, Some(text.ok_or(Error::ProtectedFields)?));
         }
     }
     // Another spelling of the flag marks a value that this reader left encrypted.
-    let unclear = document.descendants(document.root()).into_iter().any(|node| {
-        document.tag(node) == "Value"
+    let unclear = nodes.into_iter().any(|node| {
+        document.has_attributes(node)
+            && document.tag(node) == "Value"
             && document.attribute(node, "Protected").is_some_and(|flag| flag != "True" && flag != "False")
     });
     if unclear { Err(Error::ProtectedFields) } else { Ok(()) }
 }
 
-fn protect(document: &Document, cipher: Option<Box<dyn StreamCipher>>) -> Document {
-    let mut document = document.clone();
-    if let Some(mut cipher) = cipher {
-        for node in protected_values(&document) {
-            let Some(text) = document.text(node) else { continue };
-            let mut data = text.as_bytes().to_vec();
-            cipher.apply_keystream(&mut data);
-            document.set_text(node, Some(&encode64(&data)));
-        }
-    }
-    document
+/// Write the XML with its protected values encrypted.
+fn write_protected(document: &Document, cipher: Option<Box<dyn StreamCipher>>, output: &mut Output) {
+    let Some(mut cipher) = cipher else { return document.write(output, &mut |_, _| None) };
+    document.write(output, &mut |document, node| {
+        let text = document.text(node).filter(|_| is_protected(document, node))?;
+        let mut data = Zeroizing::new(text.as_bytes().to_vec());
+        cipher.apply_keystream(&mut data);
+        Some(encode64(&data))
+    });
 }
 
 pub(crate) fn random(size: usize) -> Result<Vec<u8>, Error> {
     let mut data = vec![0; size];
     getrandom::fill(&mut data).map_err(|_| Error::System)?;
     Ok(data)
-}
-
-pub fn gunzip(data: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
-    let mut output = Zeroizing::new(Vec::new());
-    MultiGzDecoder::new(data).read_to_end(&mut output).map_err(|_| Error::Malformed)?;
-    Ok(output)
-}
-
-pub fn gzip(data: &[u8]) -> Vec<u8> {
-    let mut encoder = GzEncoder::new(Vec::new(), Compression::new(6));
-    encoder.write_all(data).and_then(|()| encoder.finish()).expect("writing to memory")
 }
 
 struct BlockKeys(Zeroizing<Vec<u8>>);
@@ -665,84 +643,195 @@ fn master_key(header: &Header, transformed: &[u8]) -> Result<Zeroizing<Vec<u8>>,
     Ok(Zeroizing::new(hash.to_vec()))
 }
 
+/// An encrypted file, split into its parts.
+struct Image<'a> {
+    header: Header,
+    raw_header: &'a [u8],
+    /// After the header and its checksum.
+    body: &'a [u8],
+}
+
+impl<'a> Image<'a> {
+    fn parse(encrypted: &'a [u8]) -> Result<Image<'a>, Error> {
+        let (header, length) = Header::parse(encrypted)?;
+        let (raw_header, mut body) = encrypted.split_at(length);
+        if header.major >= 4 {
+            let (sum, rest) = body.split_at_checked(32).ok_or(Error::Malformed)?;
+            if !same(&Sha256::digest(raw_header), sum) {
+                return Err(Error::HeaderChecksum);
+            }
+            body = rest;
+        }
+        Ok(Image { header, raw_header, body })
+    }
+
+    /// Check that a key belongs to this KDBX 4 file. Return the keys of its blocks, and the blocks.
+    fn blocks(&self, transformed: &[u8]) -> Result<(BlockKeys, Reader<'a>), Error> {
+        let keys = BlockKeys::new(self.header.get(field::MASTER_SEED)?, transformed);
+        let mut reader = Reader(self.body);
+        if !same(&keys.header(self.raw_header), reader.take(32)?) {
+            return Err(Error::Credentials);
+        }
+        Ok((keys, reader))
+    }
+
+    /// Check that a key belongs to this KDBX 3 file. Return the decrypted data, which begins with 32 checked bytes.
+    fn payload(&self, transformed: &[u8]) -> Result<Output, Error> {
+        let master = master_key(&self.header, transformed)?;
+        let mut data = Output::default();
+        data.push(self.body);
+        // With a wrong key the padding is wrong too: both mean wrong credentials.
+        let payload = self
+            .header
+            .cipher()?
+            .decrypt(&master, self.header.get(field::IV)?, data)
+            .map_err(|_| Error::Credentials)?;
+        let start = payload.get(..32).ok_or(Error::Credentials)?;
+        if !same(start, self.header.get(field::START_BYTES)?) {
+            return Err(Error::Credentials);
+        }
+        Ok(payload)
+    }
+
+    fn check_key(&self, transformed: &[u8]) -> Result<(), Error> {
+        if self.header.major >= 4 {
+            self.blocks(transformed).map(drop)
+        } else {
+            self.payload(transformed).map(drop)
+        }
+    }
+
+    fn open(&self, transformed: &[u8]) -> Result<(Inner, Document), Error> {
+        if self.header.major >= 4 {
+            self.open_4(transformed)
+        } else {
+            Ok((Inner::default(), self.open_3(transformed)?))
+        }
+    }
+}
+
+/// Open a file. A known key, or the bytes of one, takes the place of the key derivation when it depends on the same
+/// things.
 pub(crate) fn open(
     encrypted: &[u8],
     password: Option<&str>,
     keyfile: Option<&[u8]>,
-    repeated: Option<Repeated>,
+    known: &[&DerivedKey],
+    derived: Option<&[u8]>,
 ) -> Result<Content, Error> {
-    let (header, length) = Header::parse(encrypted)?;
-    let (raw_header, body) = encrypted.split_at(length);
-    if header.major >= 4 {
-        let sum = body.get(..32).ok_or(Error::Malformed)?;
-        if !same(&Sha256::digest(raw_header), sum) {
-            return Err(Error::HeaderChecksum);
-        }
-    }
+    let image = Image::parse(encrypted)?;
     let composite = keyfile::composite(password, keyfile).ok_or(Error::Credentials)?;
-    let kdf = header.kdf()?;
-    let transformed = match repeated {
-        Some(known) if known.kdf == kdf && same(&known.composite, &composite) => known.transformed,
-        _ => derive(&header, &composite)?,
+    let kdf = image.header.kdf()?;
+    let known = known.iter().find(|key| key.kdf == kdf && same(&key.composite, &composite));
+    // Copy the key first: what opens the file is then what a later save encrypts with.
+    let known = known.map(|key| (*key).clone());
+    let known = known.or_else(|| DerivedKey::from_bytes(derived?, &kdf, &composite));
+    let known = known.map(|key| (image.open(&key.transformed), key));
+    let (opened, key) = match known {
+        Some((opened, key)) if !matches!(opened, Err(Error::Credentials)) => (opened, key),
+        // Also after a fault in the memory of the known key.
+        _ => {
+            let key = DerivedKey::new(&image.header, composite)?;
+            (image.open(&key.transformed), key)
+        }
     };
-    let master = master_key(&header, &transformed)?;
-    let (inner, document) = if header.major >= 4 {
-        open_4(&header, raw_header, &body[32..], &transformed, &master)?
-    } else {
-        (Inner::default(), open_3(&header, body, &master)?)
-    };
-    Ok(Content { header, inner, document, transformed })
+    let (inner, document) = opened?;
+    Ok(Content { header: image.header, inner, document, key: Some(key) })
 }
 
-fn open_4(
-    header: &Header,
-    raw: &[u8],
-    body: &[u8],
-    transformed: &[u8],
-    master: &[u8],
-) -> Result<(Inner, Document), Error> {
-    let keys = BlockKeys::new(header.get(field::MASTER_SEED)?, transformed);
-    let mut reader = Reader(body);
-    if !same(&keys.header(raw), reader.take(32)?) {
-        return Err(Error::Credentials);
-    }
-    let mut data = Vec::with_capacity(body.len());
-    for index in 0u64.. {
-        let sum = reader.take(32)?;
-        let block = reader.sized()?;
-        if !same(&keys.block(index, block), sum) {
-            return Err(Error::PayloadChecksum);
+/// [`save`], and the content that the new bytes give when they are opened again.
+///
+/// The key derivation does not run, so a fault in the memory of the key must show in another way: the copy of the key
+/// that opens the new bytes also has to open `current`, the file that the content comes from.
+pub(crate) fn save_and_open(content: &mut Content, current: &[u8]) -> Result<(Vec<u8>, Content), Error> {
+    let key = content.key.clone().ok_or(Error::Credentials)?;
+    let has_seed =
+        |image: &Image| if image.header.kdf()? == key.kdf { Ok(()) } else { Err(Error::Credentials) };
+    let image = Image::parse(current)?;
+    has_seed(&image)?;
+    image.check_key(&key.transformed)?;
+    let encrypted = save(content, None, None)?;
+    let image = Image::parse(&encrypted)?;
+    has_seed(&image)?;
+    let (inner, document) = image.open(&key.transformed)?;
+    let opened = Content { header: image.header, inner, document, key: Some(key) };
+    Ok((encrypted, opened))
+}
+
+impl Image<'_> {
+    fn open_4(&self, transformed: &[u8]) -> Result<(Inner, Document), Error> {
+        let header = &self.header;
+        let (keys, mut reader) = self.blocks(transformed)?;
+        let master = master_key(header, transformed)?;
+        let mut data = Output::default();
+        data.try_reserve_exact(self.body.len()).map_err(|_| Error::System)?;
+        for index in 0u64.. {
+            let sum = reader.take(32)?;
+            let block = reader.sized()?;
+            if !same(&keys.block(index, block), sum) {
+                return Err(Error::PayloadChecksum);
+            }
+            if block.is_empty() {
+                break;
+            }
+            data.push(block);
         }
-        if block.is_empty() {
-            break;
+        let mut payload = header.cipher()?.decrypt(&master, header.get(field::IV)?, data)?;
+        if header.compressed()? {
+            payload = gunzip(&payload)?;
         }
-        data.extend_from_slice(block);
-    }
-    let mut payload = header.cipher()?.decrypt(master, header.get(field::IV)?, &data)?;
-    if header.compressed()? {
-        payload = gunzip(&payload)?;
-    }
-    let mut inner = Inner::default();
-    let mut reader = Reader(&payload);
-    loop {
-        let id = reader.u8()?;
-        let value = reader.sized()?;
-        match id {
-            3 => inner.binaries.push(value.to_vec()),
-            0..=2 => put(&mut inner.items, id, value),
-            _ => return Err(Error::Unsupported),
+        let mut inner = Inner::default();
+        let mut reader = Reader(&payload);
+        loop {
+            let id = reader.u8()?;
+            let value = reader.sized()?;
+            match id {
+                3 => inner.binaries.push(value.to_vec()),
+                0..=2 => put(&mut inner.items, id, value),
+                _ => return Err(Error::Unsupported),
+            }
+            if id == 0 {
+                break;
+            }
         }
-        if id == 0 {
-            break;
+        if inner.binaries.iter().any(Vec::is_empty) {
+            return Err(Error::Malformed);
         }
+        let mut document = Document::parse(reader.0).map_err(|_| Error::Malformed)?;
+        let cipher = inner_stream(&inner)?;
+        unprotect(&mut document, cipher)?;
+        Ok((inner, document))
     }
-    if inner.binaries.iter().any(Vec::is_empty) {
-        return Err(Error::Malformed);
+
+    fn open_3(&self, transformed: &[u8]) -> Result<Document, Error> {
+        let header = &self.header;
+        let payload = self.payload(transformed)?;
+        let mut reader = Reader(&payload[32..]);
+        let mut data = Output::default();
+        data.try_reserve_exact(payload.len()).map_err(|_| Error::System)?;
+        for index in 0u32.. {
+            if reader.u32()? != index {
+                return Err(Error::PayloadChecksum);
+            }
+            let sum = reader.take(32)?;
+            let block = reader.sized()?;
+            let expected = if block.is_empty() { vec![0; 32] } else { Sha256::digest(block).to_vec() };
+            if !same(&expected, sum) {
+                return Err(Error::PayloadChecksum);
+            }
+            if block.is_empty() {
+                break;
+            }
+            data.push(block);
+        }
+        if header.compressed()? {
+            data = gunzip(&data)?;
+        }
+        let mut document = Document::parse(&data).map_err(|_| Error::Malformed)?;
+        let kind = stream_kind(header.get(field::STREAM_ID)?)?;
+        unprotect(&mut document, stream(kind, header.get(field::STREAM_KEY)?))?;
+        Ok(document)
     }
-    let mut document = Document::parse(reader.0).map_err(|_| Error::Malformed)?;
-    let cipher = inner_stream(&inner)?;
-    unprotect(&mut document, cipher)?;
-    Ok((inner, document))
 }
 
 fn inner_stream(inner: &Inner) -> Result<Option<Box<dyn StreamCipher>>, Error> {
@@ -752,52 +841,17 @@ fn inner_stream(inner: &Inner) -> Result<Option<Box<dyn StreamCipher>>, Error> {
     Ok(stream(stream_kind(get(1)?)?, get(2)?))
 }
 
-fn open_3(header: &Header, body: &[u8], master: &[u8]) -> Result<Document, Error> {
-    // With a wrong key the padding is wrong too: both mean wrong credentials.
-    let payload =
-        header.cipher()?.decrypt(master, header.get(field::IV)?, body).map_err(|_| Error::Credentials)?;
-    let mut reader = Reader(&payload);
-    let start = reader.take(32).map_err(|_| Error::Credentials)?;
-    if !same(start, header.get(field::START_BYTES)?) {
-        return Err(Error::Credentials);
-    }
-    let mut data = Zeroizing::new(Vec::with_capacity(payload.len()));
-    for index in 0u32.. {
-        if reader.u32()? != index {
-            return Err(Error::PayloadChecksum);
-        }
-        let sum = reader.take(32)?;
-        let block = reader.sized()?;
-        let expected = if block.is_empty() { vec![0; 32] } else { Sha256::digest(block).to_vec() };
-        if !same(&expected, sum) {
-            return Err(Error::PayloadChecksum);
-        }
-        if block.is_empty() {
-            break;
-        }
-        data.extend_from_slice(block);
-    }
-    if header.compressed()? {
-        data = gunzip(&data)?;
-    }
-    let mut document = Document::parse(&data).map_err(|_| Error::Malformed)?;
-    let kind = stream_kind(header.get(field::STREAM_ID)?)?;
-    unprotect(&mut document, stream(kind, header.get(field::STREAM_KEY)?))?;
-    Ok(document)
-}
-
-/// Encrypt with a fresh master seed, IV and stream key. `keep_salt` keeps the key derivation seed
-/// and the key made from it: the seed is a hardware key's challenge, and a new one needs its touch.
-/// `twice` also gives the key of a second derivation, for [`open`].
+/// Encrypt with a fresh master seed, IV and stream key.
+///
+/// The seed of the key derivation stays, and with it the derived key: each guess of the password still costs one key
+/// derivation, whatever the number of saved versions. The encryption keys come from the fresh master seed. The seed is
+/// also the challenge of a hardware key: a new one would need a touch of that key at each save.
 pub(crate) fn save(
     content: &mut Content,
     password: Option<&str>,
     keyfile: Option<&[u8]>,
-    keep_salt: bool,
-    twice: bool,
-) -> Result<(Vec<u8>, Option<Repeated>), Error> {
+) -> Result<Vec<u8>, Error> {
     let header = &mut content.header;
-    let mut repeated = None;
     let cipher = header.cipher()?;
     header.set(field::MASTER_SEED, &random(SEED)?);
     header.set(field::IV, &random(cipher.iv_length())?);
@@ -809,33 +863,26 @@ pub(crate) fn save(
         header.set(field::STREAM_KEY, &random(length)?);
         header.set(field::START_BYTES, &random(SEED)?);
     }
-    if !keep_salt {
-        let salt = random(SEED)?;
-        if header.major >= 4 {
-            header.set_kdf_salt(&salt)?;
-        } else {
-            header.set(field::TRANSFORM_SEED, &salt);
+    let transformed = match &content.key {
+        Some(key) => &key.transformed,
+        None => {
+            let composite = keyfile::composite(password, keyfile).ok_or(Error::Credentials)?;
+            &content.key.insert(DerivedKey::new(header, composite)?).transformed
         }
-        let composite = keyfile::composite(password, keyfile).ok_or(Error::Credentials)?;
-        if twice {
-            (content.transformed, repeated) = derive_twice(header, &composite)?;
-        } else {
-            content.transformed = derive(header, &composite)?;
-        }
-    }
-    let master = master_key(header, &content.transformed)?;
+    };
+    let master = master_key(header, transformed)?;
     let mut output = header.build();
     let iv = header.get(field::IV)?.to_vec();
     if header.major >= 4 {
-        let keys = BlockKeys::new(header.get(field::MASTER_SEED)?, &content.transformed);
+        let keys = BlockKeys::new(header.get(field::MASTER_SEED)?, transformed);
         let (sum, mac) = (Sha256::digest(&output).to_vec(), keys.header(&output));
         output.extend(sum);
         output.extend(mac);
-        let mut payload = Zeroizing::new(Vec::new());
-        let item = |payload: &mut Vec<u8>, id: u8, value: &[u8]| {
-            payload.push(id);
-            payload.extend((value.len() as u32).to_le_bytes());
-            payload.extend(value);
+        let mut payload = Output::default();
+        let item = |payload: &mut Output, id: u8, value: &[u8]| {
+            payload.push(&[id]);
+            payload.push(&(value.len() as u32).to_le_bytes());
+            payload.push(value);
         };
         for (id, value) in content.inner.items.iter().filter(|item| item.0 != 0) {
             item(&mut payload, *id, value);
@@ -844,11 +891,9 @@ pub(crate) fn save(
             item(&mut payload, 3, value);
         }
         item(&mut payload, 0, b"");
-        payload.extend(
-            Zeroizing::new(protect(&content.document, inner_stream(&content.inner)?).to_bytes()).iter(),
-        );
+        write_protected(&content.document, inner_stream(&content.inner)?, &mut payload);
         if content.header.compressed()? {
-            payload = Zeroizing::new(gzip(&payload));
+            payload = gzip(&payload);
         }
         let data = cipher.encrypt(&master, &iv, &payload)?;
         for (index, block) in data.chunks(BLOCK).chain([&[][..]]).enumerate() {
@@ -856,7 +901,7 @@ pub(crate) fn save(
             output.extend((block.len() as u32).to_le_bytes());
             output.extend(block);
         }
-        return Ok((output, repeated));
+        return Ok(output);
     }
     // KDBX 3.1 has no header checksum in the file itself: the encrypted XML holds the hash.
     let document = &mut content.document;
@@ -869,77 +914,122 @@ pub(crate) fn save(
         }
     }
     let kind = stream_kind(header.get(field::STREAM_ID)?)?;
-    let mut data = Zeroizing::new(protect(document, stream(kind, header.get(field::STREAM_KEY)?)).to_bytes());
+    let mut data = Output::default();
+    write_protected(document, stream(kind, header.get(field::STREAM_KEY)?), &mut data);
     if header.compressed()? {
-        data = Zeroizing::new(gzip(&data));
+        data = gzip(&data);
     }
-    let mut payload = Zeroizing::new(header.get(field::START_BYTES)?.to_vec());
+    let mut payload = Output::default();
+    payload.push(header.get(field::START_BYTES)?);
     for (index, block) in data.chunks(BLOCK).chain([&[][..]]).enumerate() {
-        payload.extend((index as u32).to_le_bytes());
-        payload.extend(if block.is_empty() { vec![0; 32] } else { Sha256::digest(block).to_vec() });
-        payload.extend((block.len() as u32).to_le_bytes());
-        payload.extend(block);
+        payload.push(&(index as u32).to_le_bytes());
+        payload.push(&if block.is_empty() { vec![0; 32] } else { Sha256::digest(block).to_vec() });
+        payload.push(&(block.len() as u32).to_le_bytes());
+        payload.push(block);
     }
     output.extend(cipher.encrypt(&master, &iv, &payload)?);
-    Ok((output, repeated))
+    Ok(output)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const KDFS: [(u16, Kdf); 3] = [
+        (4, Kdf::Argon2 { id: true, iterations: 1, memory: 1 << 20, parallelism: 2, version: 0x13 }),
+        (4, Kdf::Aes { rounds: 10 }),
+        (3, Kdf::Aes { rounds: 10 }),
+    ];
+
+    fn content(major: u16, kdf: Kdf) -> Content {
+        let mut document = Document::new("KeePassFile");
+        document.add(document.root(), "Meta", None);
+        let header = Header::new(major, Cipher::Aes256, kdf).unwrap();
+        Content { header, inner: Inner::new().unwrap(), document, key: None }
+    }
+
+    fn key(content: &Content) -> &DerivedKey {
+        content.key.as_ref().unwrap()
+    }
+
     #[test]
-    fn a_second_key_proves_only_the_vault_that_it_belongs_to() {
-        let kdfs = [
-            Kdf::Argon2 { id: true, iterations: 1, memory: 1 << 20, parallelism: 2, version: 0x13 },
-            Kdf::Aes { rounds: 10 },
-        ];
-        for kdf in kdfs {
-            let mut content = Content {
-                header: Header::new(4, Cipher::Aes256, kdf).unwrap(),
-                inner: Inner::new().unwrap(),
-                document: Document::new("KeePassFile"),
-                transformed: Zeroizing::default(),
-            };
-            let mut save = |twice| save(&mut content, Some("synthetic"), None, false, twice).unwrap();
-            let (first, known) = save(true);
-            let known = known.unwrap();
-            let again = |change: fn(&mut Repeated)| {
-                let mut copy = Repeated {
-                    kdf: known.kdf.clone(),
-                    composite: known.composite.clone(),
-                    transformed: known.transformed.clone(),
-                };
-                change(&mut copy);
-                Some(copy)
-            };
-            let open = |data: &[u8], repeated| open(data, Some("synthetic"), None, repeated);
-            assert!(open(&first, again(|_| ())).is_ok());
-            // A fault in one of the two runs.
-            let faulty = open(&first, again(|copy| copy.transformed[0] ^= 1));
-            assert_eq!(faulty.err(), Some(Error::Credentials));
-            // A key for another password or another seed is not used.
-            assert!(open(&first, again(|copy| (copy.composite[0], copy.transformed[0]) = (0, 0))).is_ok());
-            let (second, none) = save(false);
-            assert!(none.is_none());
-            assert!(open(&second, again(|_| ())).is_ok());
-            assert_eq!(
-                super::open(&first, Some("other"), None, again(|_| ())).err(),
-                Some(Error::Credentials)
-            );
+    fn a_known_key_opens_only_the_files_that_it_belongs_to() {
+        for (major, kdf) in KDFS {
+            let mut content = content(major, kdf);
+            let file = save(&mut content, Some("synthetic"), None).unwrap();
+            let open = |password, known: &DerivedKey| open(&file, Some(password), None, &[known], None);
+            assert!(open("synthetic", key(&content)).is_ok());
+            assert_eq!(open("other", key(&content)).err(), Some(Error::Credentials));
+            // A changed key, and a key for another password, do not stop the key derivation.
+            for change in
+                [|key: &mut DerivedKey| key.transformed[0] ^= 1, |key: &mut DerivedKey| key.composite[0] ^= 1]
+            {
+                let mut known = key(&content).clone();
+                change(&mut known);
+                let opened = open("synthetic", &known).unwrap();
+                assert!(*key(&opened).transformed == *key(&content).transformed);
+            }
         }
     }
 
     #[test]
-    fn a_large_key_derivation_never_runs_twice_at_once() {
-        let kdf = Kdf::Argon2 {
-            id: false,
-            iterations: 1,
-            memory: TWICE_MEMORY + 1024,
-            parallelism: 4,
-            version: 0x13,
-        };
-        let header = Header::new(4, Cipher::Aes256, kdf).unwrap();
-        assert!(derive_twice(&header, &[0; 32]).unwrap().1.is_none());
+    fn the_bytes_of_a_derived_key_open_the_file_without_a_derivation() {
+        for (major, kdf) in KDFS {
+            let mut content = content(major, kdf);
+            let file = save(&mut content, Some("synthetic"), None).unwrap();
+            let bytes = key(&content).to_bytes();
+            let read =
+                |file: &[u8], password, bytes: &[u8]| open(file, Some(password), None, &[], Some(bytes));
+            assert!(*key(&read(&file, "synthetic", &bytes).unwrap()).to_bytes() == *bytes);
+            // A file with a key that no derivation gives.
+            content.key.as_mut().unwrap().transformed[0] ^= 1;
+            let other = save(&mut content, None, None).unwrap();
+            let bytes = key(&content).to_bytes();
+            assert!(read(&other, "synthetic", &bytes).is_ok());
+            assert_eq!(open(&other, Some("synthetic"), None, &[], None).err(), Some(Error::Credentials));
+            assert_eq!(read(&other, "another", &bytes).err(), Some(Error::Credentials));
+            // Bytes that do not fit change nothing: a wrong key, a file with another seed, or no key at all.
+            assert!(read(&file, "synthetic", &bytes).is_ok());
+            let seed = save(&mut self::content(major, kdf), Some("synthetic"), None).unwrap();
+            for bytes in [&bytes[..], &bytes[..40], b""] {
+                assert!(read(&seed, "synthetic", bytes).is_ok());
+            }
+        }
+    }
+
+    #[test]
+    fn a_save_keeps_the_derived_key_and_replaces_all_other_seeds() {
+        for (major, kdf) in KDFS {
+            let mut content = content(major, kdf);
+            let first = save(&mut content, Some("synthetic"), None).unwrap();
+            let (second, opened) = save_and_open(&mut content, &first).unwrap();
+            let [one, two] = [&first, &second].map(|file| Header::parse(file).unwrap().0);
+            assert_eq!(one.kdf().unwrap(), two.kdf().unwrap());
+            let mut fresh = vec![field::MASTER_SEED, field::IV];
+            if major == 3 {
+                fresh.extend([field::STREAM_KEY, field::START_BYTES]);
+            }
+            for id in fresh {
+                assert_ne!(one.get(id).unwrap(), two.get(id).unwrap());
+            }
+            let streams = [open(&first, Some("synthetic"), None, &[], None).unwrap(), opened];
+            assert!(major == 3 || streams[0].inner.items[1] != streams[1].inner.items[1]);
+        }
+    }
+
+    #[test]
+    fn a_key_that_does_not_open_the_current_file_encrypts_nothing() {
+        for (major, kdf) in KDFS {
+            let mut content = content(major, kdf);
+            assert!(save_and_open(&mut content, b"").is_err());
+            let current = save(&mut content, Some("synthetic"), None).unwrap();
+            assert!(save_and_open(&mut content, &current).is_ok());
+            content.key.as_mut().unwrap().transformed[0] ^= 1;
+            assert_eq!(save_and_open(&mut content, &current).err(), Some(Error::Credentials));
+            // Also a file with another seed of the key derivation.
+            let other = save(&mut self::content(major, kdf), Some("synthetic"), None).unwrap();
+            content.key = open(&other, Some("synthetic"), None, &[], None).unwrap().key;
+            assert_eq!(save_and_open(&mut content, &current).err(), Some(Error::Credentials));
+        }
     }
 }

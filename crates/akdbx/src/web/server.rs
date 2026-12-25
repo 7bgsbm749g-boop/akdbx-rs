@@ -207,6 +207,17 @@ pub(super) struct Pages(pub(super) Site);
 
 impl ConnectionHandler for Pages {
     fn handle(&self, connection: &mut dyn Connection) {
+        self.serve(connection);
+        self.0.broker.wake_sweeper();
+    }
+
+    fn tend(&self, stopped: &dyn Fn() -> bool) {
+        self.0.broker.sweep(stopped);
+    }
+}
+
+impl Pages {
+    fn serve(&self, connection: &mut dyn Connection) {
         let site = &self.0;
         let Some(link) = site.broker.link() else { return };
         let mut stream = Buffered::new(connection);
@@ -238,17 +249,6 @@ impl ConnectionHandler for Pages {
         if let Some(answer) = answer {
             exchange.send(&answer);
         }
-    }
-
-    /// Secrets whose time is over go also when nobody asks again.
-    fn idle(&self) {
-        let broker = &self.0.broker;
-        if let Some(_vault) = broker.try_lock_vault() {
-            broker.writes.prune(broker);
-            broker.cards.targets.prune();
-            broker.identities.targets.prune();
-        }
-        broker.sms.prune();
     }
 }
 

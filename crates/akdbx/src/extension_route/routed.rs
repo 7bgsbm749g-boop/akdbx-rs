@@ -134,6 +134,10 @@ impl<C: FieldTargets> FieldTargets for RoutedTargets<C> {
         self.cdp.prune();
     }
 
+    fn is_holding(&self) -> bool {
+        self.hub.has_pins() || self.cdp.is_holding()
+    }
+
     fn clear(&self) {
         self.cdp.clear();
     }
@@ -176,6 +180,10 @@ impl<C: FieldTargets + 'static> cards::Targets for Routes<C> {
 
     fn prune(&self) {
         FieldTargets::prune(&*self.0);
+    }
+
+    fn is_holding(&self) -> bool {
+        FieldTargets::is_holding(&*self.0)
     }
 
     fn close(&self) {

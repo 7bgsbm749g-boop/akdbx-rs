@@ -1,6 +1,6 @@
 //! The vault file on Windows: folders held open, access lists, one lock and a receipt for every replacement.
 
-use super::{OpenError, SaveError, open_encrypted, serialize_verified};
+use super::{OpenError, Ready, SaveError, open_unlocked, serialize_verified};
 use crate::json::{self, Object, json};
 use crate::runtime::client_sid;
 use crate::unlock_keys::{UnlockKeys, open_with_keys};
@@ -297,7 +297,7 @@ impl VaultStore {
             password,
             key_bytes.as_ref().map(|key| key.as_slice()),
             keys,
-            open_encrypted,
+            |encrypted, password, material| open_unlocked(encrypted, password, material, keys),
         )?;
         let capsules = versions::archives(&vault, None)?;
         self.state().verified_capsules = Some(capsules);
@@ -373,6 +373,13 @@ impl VaultStore {
             return Ok(self.merge_names_fit(&external, false));
         }
         Ok(true)
+    }
+
+    /// Whether a merge and a save could start, for the status of the broker. `saving` asks for the checks of
+    /// [`VaultStore::check_write_inputs`] too.
+    pub fn ready(&self, saving: bool) -> Ready {
+        let merge = self.merge_writable() && !self.recovery_required();
+        Ready { merge, save: saving && self.check_write_inputs().unwrap_or(false) }
     }
 
     /// Check the key file and look for unfinished saves and merges before a write is prepared.
@@ -580,7 +587,7 @@ impl VaultStore {
             let _scope = broker_files();
             mutate(&mut candidate)?;
         }
-        let (encrypted, verified) = serialize_verified(&mut candidate)?;
+        let (encrypted, verified) = serialize_verified(&mut candidate, &previous)?;
         if encrypted.len() as u64 > MAX_FILE {
             let message = "encrypted vault exceeds the Windows input budget; update not saved";
             return Err(SaveError::refused(message).into());
@@ -751,7 +758,7 @@ mod tests {
         let root = vault.root_group().unwrap();
         vault
             .add_entry(root, NewEntry { title: "One", username: "u", password: "old", ..Default::default() });
-        write_new(&path, &vault.save(false).unwrap(), false).unwrap();
+        write_new(&path, &vault.save().unwrap(), false).unwrap();
         (folder, path)
     }
 
@@ -768,7 +775,7 @@ mod tests {
 
     fn password(path: &Path) -> String {
         let data = read_private(path, MAX_FILE).unwrap().0;
-        let vault = open_encrypted(&data, Some(MASTER), None).unwrap();
+        let vault = Vault::open(&data, Some(MASTER), None).unwrap();
         vault.entries()[0].password(&vault).unwrap().to_owned()
     }
 
@@ -807,7 +814,7 @@ mod tests {
         let (store, vault) = open(&path);
         let mut external = vault.clone();
         change(&mut external).unwrap();
-        files::replace_private(&path, &external.save(false).unwrap(), true).unwrap();
+        files::replace_private(&path, &external.save().unwrap(), true).unwrap();
         let before = std::fs::read(&path).unwrap();
         let message = "private writes unavailable; check vault/key changes and path safety";
         assert_eq!(refusal(store.commit(&vault, change, |_| Ok(()))), message);

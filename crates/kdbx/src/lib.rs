@@ -1,15 +1,18 @@
 //! KDBX 3.1 and 4.x: the encrypted file, its XML tree and the entries in it.
 //!
 //! The crate writes no file. It turns encrypted bytes into a [`Vault`] and back, and each save gets
-//! fresh seeds.
+//! fresh encryption keys.
 
+mod argon2;
 mod codec;
+mod gzip;
 pub mod keyfile;
 pub mod time;
 mod vault;
 pub mod xml;
 
-pub use codec::{Cipher, EncryptionPolicy, Error, Kdf, gunzip, gzip, header_challenge};
+pub use codec::{Cipher, EncryptionPolicy, Error, Kdf, header_challenge};
+pub use gzip::{gunzip, gzip};
 pub use vault::{Entry, Group, NewEntry, RESERVED, Vault};
 pub use xml::{Document, NodeId};
 
@@ -24,7 +27,7 @@ pub fn encode64(data: &[u8]) -> String {
 }
 
 /// Strict Base64: no other character, and the right padding. Unused bits in the last character do
-/// not matter, as in Python.
+/// not matter.
 pub fn decode64(text: &str) -> Option<Vec<u8>> {
     const ENGINE: GeneralPurpose = GeneralPurpose::new(
         &alphabet::STANDARD,

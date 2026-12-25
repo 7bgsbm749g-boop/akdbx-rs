@@ -81,12 +81,18 @@ impl Timed for std::net::TcpStream {
 
 /// The bytes of a message. The size check comes before anything is sent.
 pub fn frame(value: &Value) -> Result<Vec<u8>, ProtocolError> {
-    let data = json::compact(value);
-    if data.len() > MAX_MESSAGE {
+    const HEAD: usize = size_of::<u32>();
+    // Room for the usual answers.
+    let mut frame = String::with_capacity(16 * 1024);
+    frame.push_str(&"\0".repeat(HEAD));
+    json::compact_into(value, &mut frame);
+    let size = frame.len() - HEAD;
+    let mut frame = frame.into_bytes();
+    if size > MAX_MESSAGE {
+        zeroize::Zeroize::zeroize(&mut frame);
         return Err(ProtocolError::Refused("message too large"));
     }
-    let mut frame = (data.len() as u32).to_be_bytes().to_vec();
-    frame.extend_from_slice(data.as_bytes());
+    frame[..HEAD].copy_from_slice(&(size as u32).to_be_bytes());
     Ok(frame)
 }
 

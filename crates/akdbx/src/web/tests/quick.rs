@@ -1,5 +1,5 @@
 use super::*;
-use crate::quick_unlock::{MAX_RECORDS, MAX_STORED, NewSetup};
+use crate::quick_unlock::{MAX_RECORDS, MAX_STORED, NewSetup, SavedKeys};
 
 const RP: &str = "node.example";
 const ROUTE: &str = "/quick-unlock";
@@ -87,6 +87,58 @@ fn a_security_key_unlocks_after_its_setup() {
     lab.broker.lock();
     touch(&lab, &page, &key, &key.prf, BASE).check(409, &["expired"]);
     assert_eq!(lab.remaining(), 3);
+}
+
+#[test]
+fn a_setup_follows_the_seed_of_the_vault_file() {
+    let (lab, key) = (locked(), first_key());
+    assert_eq!(set_up(&lab, &unlock(&lab), &key).status, 200);
+    let saved = || {
+        let quick = &lab.broker.link().unwrap().quick;
+        quick.open(RP, key.id, &key.prf).unwrap().derived.unwrap()
+    };
+    let state = lab.folder.join("state/notifications.json.quick-unlock");
+    let touch = || {
+        lab.broker.lock();
+        touch(&lab, &lab.get(&lab.link()), &key, &key.prf, BASE).check(200, &["Vault unlocked"]);
+        assert!(lab.broker.vault().unwrap().vault.derived_key().unwrap() == saved());
+        std::fs::read(&state).unwrap()
+    };
+    let (first, before) = (saved(), std::fs::read(&state).unwrap());
+    assert!(touch() == before, "nothing new to save");
+    // Another program saved the file with the same password and a new seed.
+    vault_file(&lab.path, Some(MASTER), None, |_| {});
+    let after = touch();
+    assert!(after != before && saved() != first);
+    assert!(touch() == after);
+}
+
+#[test]
+fn a_setup_never_gets_the_key_file_of_the_broker() {
+    let [first, second] = [1, 2].map(|byte| [byte; 32]);
+    let lab =
+        Lab::with(Setup { is_open: false, keyfile: Some(&first), own_keyfile: true, ..Setup::default() });
+    let key = first_key();
+    // The setup is from before the vault had a key file.
+    let quick = &lab.broker.link().unwrap().quick;
+    let public = key.key.verifying_key().to_public_key_der().unwrap();
+    let setup = NewSetup {
+        credential: key.id,
+        prf: &key.prf,
+        salt: &[7; 32],
+        public_key: public.as_bytes(),
+        alg: -7,
+    };
+    let keys = SavedKeys { password: Some(MASTER.to_owned().into()), ..SavedKeys::default() };
+    assert!(quick.enroll(RP, &setup, &keys).is_ok());
+    for keyfile in [first, second] {
+        std::fs::write(lab.folder.join("own.key"), keyfile).unwrap();
+        vault_file(&lab.path, Some(MASTER), Some(&keyfile), |_| {});
+        touch(&lab, &lab.get(&lab.link()), &key, &key.prf, BASE).check(200, &["Vault unlocked"]);
+        lab.broker.lock();
+        let saved = quick.open(RP, key.id, &key.prf).unwrap();
+        assert!(saved.material.is_none() && saved.derived.is_none());
+    }
 }
 
 #[test]
@@ -186,6 +238,7 @@ fn a_full_broker_offers_to_remove_the_setups_of_other_addresses() {
     let page = unlock(&lab);
     let quick = &lab.broker.link().unwrap().quick;
     let public = key.key.verifying_key().to_public_key_der().unwrap();
+    let keys = SavedKeys { password: Some(MASTER.to_owned().into()), ..SavedKeys::default() };
     for number in 0..MAX_STORED {
         let id = [number as u8];
         let new = NewSetup {
@@ -196,7 +249,7 @@ fn a_full_broker_offers_to_remove_the_setups_of_other_addresses() {
             alg: -7,
         };
         let address = format!("old{}.example", number / MAX_RECORDS);
-        assert!(quick.enroll(&address, &new, Some(MASTER), None).is_ok());
+        assert!(quick.enroll(&address, &new, &keys).is_ok());
     }
     let page = change(&lab, &setup_token(&page), &[("action", "forget")]);
     page.check(200, &["Removed 0 security keys.", "its limit"]);

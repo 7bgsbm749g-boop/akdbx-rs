@@ -81,7 +81,7 @@ fn packed_name(name: &str) -> &str {
 }
 
 fn packed_attributes(doc: &Document, node: NodeId) -> Object {
-    doc.attributes(node).iter().map(|(name, value)| (packed_name(name).to_owned(), json!(value))).collect()
+    doc.attributes(node).map(|(name, value)| (packed_name(name).to_owned(), json!(value))).collect()
 }
 
 /// An element as `[tag, attributes, text, children, tail]`.
@@ -91,7 +91,7 @@ pub fn packed(doc: &Document, node: NodeId) -> Value {
 
 fn packed_with(doc: &Document, node: NodeId, keep: impl Fn(&str) -> bool) -> Value {
     let (tag, attributes) = match doc.kind(node) {
-        Kind::Element(tag) => (tag.as_str(), packed_attributes(doc, node)),
+        Kind::Element(tag) => (tag, packed_attributes(doc, node)),
         Kind::Comment => ("#comment", Object::new()),
         Kind::Instruction(target) => ("#pi", Object::from_iter([("target".to_owned(), json!(target))])),
     };
@@ -230,7 +230,7 @@ struct Canonical<'a> {
 
 impl Canonical<'_> {
     fn empty(&self, node: NodeId) -> bool {
-        self.doc.attributes(node).is_empty() && self.doc.children(node).is_empty()
+        !self.doc.has_attributes(node) && self.doc.children(node).is_empty()
     }
 
     fn no_text(&self, node: NodeId) -> bool {
@@ -245,10 +245,10 @@ impl Canonical<'_> {
         };
         STANDARD.contains(&doc.text(key).unwrap_or(""))
             && self.no_text(value)
-            && doc.attributes(node).is_empty()
+            && !doc.has_attributes(node)
             && doc.children(node).len() == 2
             && self.empty(key)
-            && doc.attributes(value).iter().all(|(name, _)| name == "Protected")
+            && doc.attributes(value).all(|(name, _)| name == "Protected")
             && boolean(doc.attribute(value, "Protected").unwrap_or("False")) == "False"
             && doc.children(value).is_empty()
     }
@@ -274,7 +274,7 @@ impl Canonical<'_> {
         for child in self.doc.children(auto).to_vec() {
             let text = self.doc.text(child).unwrap_or("");
             let missing = |tag| self.doc.find_text(child, tag).is_none_or(str::is_empty);
-            let redundant = self.doc.attributes(child).is_empty()
+            let redundant = !self.doc.has_attributes(child)
                 && match self.doc.tag(child) {
                     "Enabled" => boolean(text) == "True",
                     "DataTransferObfuscation" => text == "0",
@@ -304,8 +304,7 @@ impl Canonical<'_> {
         let space = doc.attribute(node, XML_SPACE).map_or(inherited_space, |value| value == "preserve");
         let mut attributes: Vec<(String, String)> = doc
             .attributes(node)
-            .iter()
-            .map(|(name, value)| (packed_name(name).to_owned(), value.clone()))
+            .map(|(name, value)| (packed_name(name).to_owned(), value.to_owned()))
             .filter_map(|(name, value)| match name.as_str() {
                 "Protected" if boolean(&value) == "False" => None,
                 "Protected" => Some((name, boolean(&value).to_owned())),

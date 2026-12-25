@@ -40,7 +40,7 @@ type States = IndexMap<Uuid, State>;
 impl State {
     fn read(vault: &Vault, group: Group) -> Result<State> {
         let source = vault.doc();
-        if !source.attributes(group.0).is_empty() || !source.text(group.0).unwrap_or("").trim().is_empty() {
+        if source.has_attributes(group.0) || !source.text(group.0).unwrap_or("").trim().is_empty() {
             return Err(unsupported());
         }
         let mut doc = Document::new("Group");

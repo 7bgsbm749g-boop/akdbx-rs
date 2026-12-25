@@ -10,9 +10,10 @@
 
 use crate::broker_identity;
 use crate::json::{self, Object, Value, json};
-use crate::relay::{FolderError, PrivateFolder, equals, strerror};
+use crate::relay::{FolderError, Mark, PrivateFolder, equals, strerror};
 use crate::text;
 use icu_properties::props::GeneralCategoryGroup;
+use parking_lot::Mutex;
 use std::path::{Path, PathBuf};
 
 const FILE_NAME: &str = "codename.json";
@@ -119,8 +120,27 @@ impl CodenameStore {
     }
 
     /// The saved codename. A file or folder that fails a check is refused.
+    ///
+    /// The checks and the content of the last read stay valid until the file or its folder changes.
     pub fn load(&self) -> Result<Option<String>, FolderError> {
+        static LAST: Mutex<Option<(PathBuf, Mark, Option<String>)>> = Mutex::new(None);
         let folder = self.folder()?;
+        let Some(mark) = folder.mark(FILE_NAME) else { return Self::load_from(folder) };
+        let path = folder.path(FILE_NAME);
+        if let Some((last, state, name)) = &*LAST.lock()
+            && (last, state) == (&path, &mark)
+        {
+            return Ok(name.clone());
+        }
+        let name = Self::load_from(folder)?;
+        // A change during the read is newer than the state from before it.
+        if folder.mark(FILE_NAME).as_ref() == Some(&mark) {
+            *LAST.lock() = Some((path, mark, name.clone()));
+        }
+        Ok(name)
+    }
+
+    fn load_from(folder: &PrivateFolder) -> Result<Option<String>, FolderError> {
         let Some(data) = folder.read(FILE_NAME)? else { return Ok(None) };
         let parse = || {
             let saved: Value = serde_json::from_slice(&data).ok().filter(|_| data.len() <= MAX_FILE)?;
@@ -221,7 +241,7 @@ impl CodenameStore {
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn system_name() -> String {
-    std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default()
+    rustix::system::uname().nodename().to_str().unwrap_or_default().to_owned()
 }
 
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
@@ -365,6 +385,54 @@ mod tests {
             std::fs::set_permissions(&folder, PermissionsExt::from_mode(0o777)).unwrap();
             assert_eq!(store.apply("show", None)["ok"], false);
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_name_that_was_read_before_is_checked_again_after_each_change() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_folder, path) = private_folder();
+        let folder = path.join("broker-identity");
+        let store = CodenameStore::new(&folder);
+        let file = store.path().unwrap();
+        let mode =
+            |path: &Path, mode| std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+        // Long enough for a state that is kept.
+        let read = || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            assert_eq!(store.read(), store.read());
+            store.read()
+        };
+        let name = |name: &str| (Some(name.to_owned()), None);
+        assert_eq!(read(), (None, None));
+        store.apply("set", Some("Laptop"));
+        assert_eq!(store.read(), name("Laptop"));
+        assert_eq!(read(), name("Laptop"));
+        // The same size and the same file.
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, text.replace("Laptop", "Tablet")).unwrap();
+        assert_eq!(store.read(), name("Tablet"));
+        assert_eq!(read(), name("Tablet"));
+        let modes = [(&path, 0o777, 0o700), (&folder, 0o777, 0o700), (&file, 0o644, 0o600)];
+        for (path, unsafe_mode, safe_mode) in modes {
+            mode(path, unsafe_mode);
+            assert!(store.read().1.is_some() && read().1.is_some());
+            mode(path, safe_mode);
+            assert_eq!(store.read(), name("Tablet"));
+            assert_eq!(read(), name("Tablet"));
+        }
+        let moved = path.with_extension("moved");
+        std::fs::rename(&path, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &path).unwrap();
+        assert!(store.read().1.is_some() && read().1.is_some());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::rename(&moved, &path).unwrap();
+        assert_eq!(read(), name("Tablet"));
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(store.read(), (None, None));
+        assert_eq!(read(), (None, None));
+        store.apply("set", Some("Laptop"));
+        assert_eq!(store.read(), name("Laptop"));
     }
 
     #[test]

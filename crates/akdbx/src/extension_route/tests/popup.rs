@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::protocol::MAX_MESSAGE;
+use crate::relay::fakes::wait_until;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const REFUSED: &str = "extension request refused; page, frame or field not supported";
 const TEXT: &str = "G-482913 is your Google verification code.";
@@ -366,6 +368,25 @@ fn a_text_is_used_once_and_only_its_sealed_token_puts_it_back() {
     phone.lab.bench.wait(RESTORE_TTL);
     assert_eq!(phone.restore(&browser, &released["values"]["restore"]), refused());
     assert!(phone.inbox().is_empty());
+}
+
+#[test]
+fn a_text_that_is_put_back_still_ends_at_its_time() {
+    let phone = Phone::new();
+    let browser = phone.lab.attach(&[]);
+    phone.receive();
+    let handle = &phone.rows(&browser)[0]["handle"];
+    let released = opened(&browser, handle, &phone.release(&browser, handle));
+    let broker = phone.lab.bench.broker.clone();
+    let stopped = Arc::new(AtomicBool::new(false));
+    let (swept, stop) = (broker.clone(), stopped.clone());
+    let sweeper = std::thread::spawn(move || swept.sweep(&|| stop.load(Ordering::SeqCst)));
+    wait_until("rest", || broker.is_sweeper_resting());
+    assert_eq!(phone.restore(&browser, &released["values"]["restore"]), json!({"ok": true}));
+    wait_until("work", || !broker.is_sweeper_resting());
+    stopped.store(true, Ordering::SeqCst);
+    sweeper.thread().unpark();
+    sweeper.join().unwrap();
 }
 
 #[test]

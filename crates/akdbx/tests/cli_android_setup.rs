@@ -69,6 +69,12 @@ impl Home {
         let adb = adb.to_str().unwrap();
         self.run(&["setup", "--device", name, "--attach", serial, "--adb", adb, "--adb-port", &port])
     }
+
+    /// Attach a device that is not there yet.
+    fn add(&self, name: &str, serial: &str) {
+        let added = self.attach(name, serial);
+        assert_eq!(answer(&added), json!({"ok": true, "device": name, "changed": true}));
+    }
 }
 
 fn answer(output: &Output) -> Value {
@@ -83,8 +89,7 @@ fn refusal(output: &Output) -> String {
 #[test]
 fn an_attached_device_goes_into_a_private_file() {
     let home = Home::new();
-    let added = home.attach("tablet", "R5CT1234");
-    assert_eq!(answer(&added), json!({"ok": true, "device": "tablet", "changed": true}));
+    home.add("tablet", "R5CT1234");
     let mode = |name: &str| home.path(name).metadata().unwrap().permissions().mode() & 0o777;
     assert_eq!((mode("config"), mode("config/devices.json")), (0o700, 0o600));
     let adb = home.path("adb").canonicalize().unwrap();
@@ -103,8 +108,8 @@ fn an_attached_device_goes_into_a_private_file() {
 #[test]
 fn another_setup_keeps_the_devices_that_are_there() {
     let home = Home::new();
-    home.attach("external", "ABC");
-    home.attach("tablet", "XYZ");
+    home.add("external", "ABC");
+    home.add("tablet", "XYZ");
     let devices = home.devices();
     assert_eq!(devices["devices"].as_object().unwrap().len(), 2);
     let again = home.attach("tablet", "XYZ");
@@ -125,7 +130,7 @@ fn a_setup_with_a_wrong_option_changes_nothing() {
 #[test]
 fn a_program_runs_with_the_settings_of_its_device() {
     let home = Home::new();
-    home.attach("tablet", "R5CT1234");
+    home.add("tablet", "R5CT1234");
     let script = "echo $ANDROID_SERIAL $ANDROID_ADB_SERVER_PORT $(command -v adb); exit 7";
     let ran = home.run(&["run", "--device", "tablet", "--", "sh", "-c", script]);
     assert_eq!(ran.status.code(), Some(7), "{ran:?}");
@@ -137,7 +142,7 @@ fn a_program_runs_with_the_settings_of_its_device() {
 #[test]
 fn no_program_starts_without_the_server_of_an_attached_device() {
     let home = Home::new();
-    home.attach("tablet", "R5CT1234");
+    home.add("tablet", "R5CT1234");
     // A port that was free a moment ago has no server.
     let free = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let file = home.path("config/devices.json");
@@ -152,7 +157,7 @@ fn no_program_starts_without_the_server_of_an_attached_device() {
 #[test]
 fn only_a_registered_managed_device_can_be_woken() {
     let home = Home::new();
-    home.attach("tablet", "R5CT1234");
+    home.add("tablet", "R5CT1234");
     let attached = home.run(&["wake", "--device", "tablet"]);
     assert_eq!(refusal(&attached), "attached devices remain under operator control");
     let unknown = home.run(&["wake", "--device", "phone"]);

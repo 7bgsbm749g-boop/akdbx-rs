@@ -2,7 +2,7 @@
 
 #![allow(clippy::unnecessary_cast)] // The field types differ between Linux and macOS.
 
-use super::{OpenError, SaveError, open_encrypted, serialize_verified};
+use super::{OpenError, Ready, SaveError, open_unlocked, serialize_verified};
 use crate::json::{self, Object, json};
 use crate::runtime::{self, FOLDER_FLAGS, client_uid, own_uid, serves_another_user};
 use crate::unlock_keys::{UnlockKeys, open_with_keys};
@@ -266,17 +266,16 @@ impl VaultStore {
         self.beside(&format!(".akdbx-{kind}-{token}"))
     }
 
-    fn fits(folder: BorrowedFd<'_>, name: &OsString) -> Result<bool> {
+    fn fit(folder: BorrowedFd<'_>, names: &[OsString]) -> Result<bool> {
         // Every supported file system limits a name to at most this many bytes.
-        Ok(name.as_bytes().len() as u64 <= rustix::fs::fstatvfs(folder)?.f_namemax)
+        let limit = rustix::fs::fstatvfs(folder)?.f_namemax;
+        Ok(names.iter().all(|name| name.as_bytes().len() as u64 <= limit))
     }
 
     /// The names of an ordinary save fit in the folder.
     pub fn check_write_names(&self, folder: BorrowedFd<'_>) -> Result<()> {
         let token = "0".repeat(2 * WRITE_TOKEN_BYTES);
-        if Self::fits(folder, &self.write_name("backup", &token))?
-            && Self::fits(folder, &self.write_name("write", &token))?
-        {
+        if Self::fit(folder, &[self.write_name("backup", &token), self.write_name("write", &token)])? {
             return Ok(());
         }
         refuse("vault filename is too long for required write artifacts")
@@ -288,7 +287,7 @@ impl VaultStore {
         if replacement {
             name.push(".replace");
         }
-        if Self::fits(folder, &name)? {
+        if Self::fit(folder, &[name])? {
             Ok(())
         } else {
             refuse("vault filename is too long for required merge artifacts")
@@ -303,15 +302,20 @@ impl VaultStore {
                 continue;
             }
             fd = openat(&fd, part.as_os_str(), FOLDER_FLAGS, Mode::empty())?;
-            let info = fstat(&fd)?;
-            check_acl(fd.as_fd())?;
-            let sticky = info.st_uid == 0 && info.st_mode as u32 & 0o1000 != 0;
-            let trusted = info.st_uid == 0 || vault_owner(info.st_uid);
-            if writing && (!trusted || writable_by_others(fd.as_fd(), &info) && !sticky) {
-                return refuse("unsafe vault directory; use trusted ancestry");
-            }
+            Self::check_folder(fd.as_fd(), writing)?;
         }
         Ok(fd)
+    }
+
+    fn check_folder(fd: BorrowedFd<'_>, writing: bool) -> Result<()> {
+        let info = fstat(fd)?;
+        check_acl(fd)?;
+        let sticky = info.st_uid == 0 && info.st_mode as u32 & 0o1000 != 0;
+        let trusted = info.st_uid == 0 || vault_owner(info.st_uid);
+        if writing && (!trusted || writable_by_others(fd, &info) && !sticky) {
+            return refuse("unsafe vault directory; use trusted ancestry");
+        }
+        Ok(())
     }
 
     fn checked_info(info: Stat, writing: bool) -> Result<Stat> {
@@ -400,7 +404,7 @@ impl VaultStore {
             password,
             key_bytes.as_ref().map(|key| key.as_slice()),
             keys,
-            open_encrypted,
+            |encrypted, password, material| open_unlocked(encrypted, password, material, keys),
         )?;
         let capsules = versions::archives(&vault, None)?;
         self.check_keyfile()?;
@@ -483,20 +487,19 @@ impl VaultStore {
     }
 
     fn is_writable(&self, merging: bool) -> Result<bool> {
-        let Some(expected) = self.state().expected else { return Ok(false) };
-        let folder = self.directory(true)?;
-        let folder = folder.as_fd();
+        Ok(self.look(self.directory(true)?.as_fd(), merging)?.is_some())
+    }
+
+    /// `None` when no save, or no merge, can start in this folder. Else whether the files are the ones that were
+    /// read, which a merge does not need.
+    fn look(&self, folder: BorrowedFd<'_>, merging: bool) -> Result<Option<bool>> {
         self.check_write_names(folder)?;
         if merging {
             self.check_merge_names(folder, true)?;
         }
-        let target = openat(folder, self.file_name(), READ_FLAGS, Mode::empty())?;
-        let info = Self::file_info(target.as_fd(), true)?;
-        if !merging && identity(&info) != expected.file || !Self::can_write(folder) {
-            return Ok(false);
-        }
-        if !self.keyfile_unchanged()? && !merging {
-            return Ok(false);
+        let Some(unchanged) = self.is_unchanged(folder)? else { return Ok(None) };
+        if !(unchanged || merging) || !Self::can_write(folder) {
+            return Ok(None);
         }
         self.open_write_lock(folder, false)?;
         if let Some(external) = self.snapshot_directory(folder, None)?
@@ -504,7 +507,26 @@ impl VaultStore {
         {
             self.check_merge_names(external.as_fd(), false)?;
         }
-        Ok(true)
+        Ok(Some(unchanged))
+    }
+
+    /// Whether the vault and the key file are safe files and the ones that were read. `None` before the first read.
+    fn is_unchanged(&self, folder: BorrowedFd<'_>) -> Result<Option<bool>> {
+        let Some(expected) = self.state().expected else { return Ok(None) };
+        let target = openat(folder, self.file_name(), READ_FLAGS, Mode::empty())?;
+        let info = Self::file_info(target.as_fd(), true)?;
+        Ok(Some(self.keyfile_unchanged()? && identity(&info) == expected.file))
+    }
+
+    /// Whether a merge and a save could start, for the status of the broker. `saving` asks for the checks of
+    /// [`VaultStore::check_write_inputs`] too.
+    pub fn ready(&self, saving: bool) -> Ready {
+        let folder = self.directory(true).ok();
+        let found = folder.as_ref().and_then(|folder| self.look(folder.as_fd(), true).ok().flatten());
+        let merge = found.is_some() && !self.recovery_required();
+        // What lets a merge start lets a save start too, when the files are the ones that were read.
+        let looked = found == Some(true);
+        Ready { merge, save: saving && self.check_inputs(folder, looked).unwrap_or(false) }
     }
 
     /// Check the key file and unfinished merges before a write is prepared.
@@ -512,34 +534,60 @@ impl VaultStore {
     /// A merge that another broker began leaves this vault's metadata unchanged. This looks for it under the
     /// shared lock, so a new password is never accepted by a site and then refused at the save.
     pub fn check_write_inputs(&self) -> Result<bool> {
+        self.check_inputs(self.directory(true).ok(), false)
+    }
+
+    /// `looked`: a save was just found possible in this folder.
+    fn check_inputs(&self, folder: Option<OwnedFd>, looked: bool) -> Result<bool> {
         if !self.keyfile_unchanged()? {
             self.check_keyfile()?;
         }
-        if self.recovery_required() || !self.writable() {
+        let Some(folder) = folder.filter(|_| !self.recovery_required()) else { return Ok(false) };
+        let folder = folder.as_fd();
+        // Nothing is made in an unsafe folder.
+        if !looked && self.look(folder, false).ok().flatten().is_none() {
             return Ok(false);
         }
-        let folder = self.directory(true)?;
-        let lock = self.open_write_lock(folder.as_fd(), true)?.expect("created");
+        let lock = self.open_write_lock(folder, true)?.expect("created");
         // A running save or merge holds the lock: not ready now, but no failed recovery.
         let Ok(lock) = WriteLock::take(lock)? else { return Ok(false) };
-        if self.check_merge_recovery(folder.as_fd()).is_err() {
-            self.require_recovery();
+        match self.merges_finished(folder) {
+            Ok(Some(true)) => {}
+            Ok(Some(false)) => self.require_recovery(),
+            // A folder changes now. That is no reason to refuse every later save, which looks here again.
+            Ok(None) | Err(_) => return Ok(false),
         }
         drop(lock);
-        Ok(!self.recovery_required() && self.writable())
+        // A save of another program can have ended before the lock, and the folder can have changed.
+        let unchanged = || {
+            self.check_folder_path(folder)?;
+            Self::check_folder(folder, true)?;
+            Ok::<_, SaveError>(Self::can_write(folder) && self.is_unchanged(folder)? == Some(true))
+        };
+        Ok(!self.recovery_required() && unchanged().unwrap_or(false))
     }
 
     /// An interrupted merge blocks saves, also after a restart of the broker.
     pub fn check_merge_recovery(&self, folder: BorrowedFd<'_>) -> Result<()> {
-        self.scan_merge_recovery(folder)?;
-        if let Some(external) = self.snapshot_directory(folder, None)? {
-            self.scan_merge_recovery(external.as_fd())?;
+        if self.merges_finished(folder)? != Some(true) {
+            self.require_recovery();
         }
         Ok(())
     }
 
-    fn scan_merge_recovery(&self, folder: BorrowedFd<'_>) -> Result<()> {
+    /// Whether every merge came to its end, in the vault's folder and in the external one. `None` when the folder of
+    /// a merge cannot be read.
+    fn merges_finished(&self, folder: BorrowedFd<'_>) -> Result<Option<bool>> {
+        let here = self.scan_merges(folder)?;
+        let external = self.snapshot_directory(folder, None)?;
+        let there = external.map_or(Ok(Some(true)), |external| self.scan_merges(external.as_fd()))?;
+        Ok(if here == Some(false) || there == Some(false) { Some(false) } else { here.and(there) })
+    }
+
+    fn scan_merges(&self, folder: BorrowedFd<'_>) -> Result<Option<bool>> {
         let prefix = self.beside(".akdbx-merge-").into_vec();
+        let is_final = |state: &str| FINAL_STATES.contains(&state);
+        let mut all = Some(true);
         for item in Dir::read_from(folder)? {
             let item = item?;
             let name = item.file_name().to_bytes();
@@ -547,17 +595,27 @@ impl VaultStore {
             else {
                 continue;
             };
-            let finished = || -> Option<bool> {
-                let bundle = openat(folder, item.file_name(), FOLDER_FLAGS, Mode::empty()).ok()?;
-                let receipt =
-                    read_merge_receipt(bundle.as_fd(), std::str::from_utf8(operation).ok()?).ok()?;
-                Some(FINAL_STATES.contains(&receipt.get("state")?.as_str()?))
+            let bundle = openat(folder, item.file_name(), FOLDER_FLAGS, Mode::empty());
+            // Another program moves it away now.
+            if matches!(bundle, Err(Errno::NOENT)) {
+                all = None;
+                continue;
+            }
+            let receipt = || read_merge_receipt(bundle?.as_fd(), &String::from_utf8_lossy(operation));
+            let missing = [Errno::NOENT, Errno::NOTDIR, Errno::LOOP];
+            let finished = match receipt() {
+                Ok(receipt) => receipt.get("state").and_then(json::Value::as_str).map(is_final) == Some(true),
+                Err(SaveError::Io(error)) if !missing.map(Some).contains(&Errno::from_io_error(&error)) => {
+                    all = None;
+                    continue;
+                }
+                Err(_) => false,
             };
-            if finished() != Some(true) {
-                self.require_recovery();
+            if !finished {
+                return Ok(Some(false));
             }
         }
-        Ok(())
+        Ok(all)
     }
 
     /// The external folder for snapshots, bound for good by a small file beside the vault. So a later call
@@ -695,7 +753,7 @@ impl VaultStore {
         }
         let mut candidate = vault.clone();
         mutate(&mut candidate)?;
-        let (encrypted, verified) = serialize_verified(&mut candidate)?;
+        let (encrypted, verified) = serialize_verified(&mut candidate, &previous)?;
         drop(candidate);
         versions::verify(&verified, &retained).map_err(SaveError::from)?;
         verify(&verified)?;

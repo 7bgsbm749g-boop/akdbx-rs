@@ -10,6 +10,7 @@ use std::ffi::OsString;
 use std::io;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// `unlock_notifications_blocked_event`: a subscription made with `blocked_events: true` also gets
 /// `akdbx.unlock-blocked` when the unlock link is blocked, and stays subscribed for `akdbx.unlocked`.
@@ -48,6 +49,45 @@ pub struct StatePaths {
     pub offer: Option<PathBuf>,
     /// Windows default broker: the security key setups, in one file for the same reason.
     pub quick: Option<PathBuf>,
+}
+
+/// The lock of the setups file. It ends with this value.
+pub struct HeldSetups {
+    #[cfg(unix)]
+    folder: std::fs::File,
+    #[cfg(windows)]
+    _file: std::os::windows::io::OwnedHandle,
+}
+
+/// Lock the folder of the file, which stays when a save replaces the file. `None` when another broker has the lock.
+#[cfg(unix)]
+fn hold(path: &Path) -> io::Result<Option<HeldSetups>> {
+    use rustix::{fs, io::Errno};
+    let folder = std::fs::File::open(path.parent().unwrap_or(path))?;
+    match fs::flock(&folder, fs::FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => Ok(Some(HeldSetups { folder })),
+        Err(Errno::WOULDBLOCK) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// A program that starts now has a copy of the descriptor for a moment, and the copy would keep the lock.
+#[cfg(unix)]
+impl Drop for HeldSetups {
+    fn drop(&mut self) {
+        let _ = rustix::fs::flock(&self.folder, rustix::fs::FlockOperation::Unlock);
+    }
+}
+
+/// Hold a file beside it open alone, because a save replaces the file. `None` when another broker has it.
+#[cfg(windows)]
+fn hold(path: &Path) -> io::Result<Option<HeldSetups>> {
+    use crate::windows::{files::exclusive, handle::is_busy};
+    match exclusive(&renamed(path, |name| format!("{name}.lock"))) {
+        Ok(_file) => Ok(Some(HeldSetups { _file })),
+        Err(error) if is_busy(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 pub struct UnlockNotifications {
@@ -288,6 +328,21 @@ impl UnlockNotifications {
             Err(StateError::Folder(_)) => Err(StateError::Invalid("invalid quick unlock state")),
             Err(StateError::Malformed) => Err(StateError::Invalid("invalid quick unlock state")),
             result => result,
+        }
+    }
+
+    /// Keep the changes of other brokers that share the setups file away until the answer is dropped. The brokers of all
+    /// logon sessions on Windows share it, and so do brokers with one `--notification-state`.
+    pub fn hold_quick_unlock(&self, wait: Duration) -> io::Result<HeldSetups> {
+        let path =
+            self.quick_path().ok_or_else(|| io::Error::other("quick unlock needs a private state folder"))?;
+        let end = Instant::now() + wait;
+        loop {
+            match hold(&path)? {
+                Some(held) => return Ok(held),
+                None if Instant::now() >= end => return Err(io::ErrorKind::WouldBlock.into()),
+                None => std::thread::sleep(Duration::from_millis(5)),
+            }
         }
     }
 

@@ -248,6 +248,12 @@ impl SmsInbox {
         self.state.lock().prune(self.clock.now());
     }
 
+    /// Something is here that [`SmsInbox::prune`] drops later.
+    pub fn is_holding(&self) -> bool {
+        let state = self.state.lock();
+        !(state.messages.is_empty() && state.copies.is_empty() && state.setups.is_empty())
+    }
+
     // Sources ---------------------------------------------------------------
 
     /// Create (or with `replace` rotate) a source; return its new webhook token.

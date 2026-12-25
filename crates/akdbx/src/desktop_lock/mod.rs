@@ -9,12 +9,16 @@ mod macos;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(unix)]
+use crate::unix_wait::readable;
 use crate::vault_lock::VaultSession;
 use parking_lot::{Condvar, Mutex};
 use std::io;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+#[cfg(unix)]
+use std::{net::Shutdown, os::fd::AsFd, os::unix::net::UnixStream, sync::OnceLock};
 
 /// The request with which the desktop session of a macOS broker in its own account reports its locks.
 pub const WATCH_ACTION: &str = "lock-watch";
@@ -23,6 +27,9 @@ pub const WATCH_REFUSAL: &str =
 const RETRY: Duration = Duration::from_secs(5);
 /// The time for each thread to end when the broker stops.
 const JOIN: Duration = Duration::from_secs(4);
+/// The longest wait for an event. The stop ends it earlier.
+#[cfg(unix)]
+pub(crate) const EVENT_WAIT: Duration = Duration::from_secs(60 * 60);
 
 /// Whether the broker hears the events of one source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,16 +123,60 @@ pub trait Lockable: Send + Sync {
 }
 
 /// A request to stop, which wakes the threads that wait for it.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Stop {
     set: Mutex<bool>,
     changed: Condvar,
+    /// For a thread that waits for a descriptor: the second end can be read after the stop.
+    #[cfg(unix)]
+    ends: OnceLock<Option<(UnixStream, UnixStream)>>,
+    /// Another way to wake a thread that waits.
+    #[cfg(windows)]
+    wake: Mutex<Option<Box<dyn Fn() + Send>>>,
 }
 
 impl Stop {
     pub fn set(&self) {
         *self.set.lock() = true;
         self.changed.notify_all();
+        #[cfg(unix)]
+        if let Some(Some((end, _))) = self.ends.get() {
+            let _ = end.shutdown(Shutdown::Both);
+        }
+        #[cfg(windows)]
+        if let Some(wake) = &*self.wake.lock() {
+            wake();
+        }
+    }
+
+    /// Wait until one of the descriptors has data or its end, and tell which do. All are false after `time` and
+    /// after the stop.
+    #[cfg(unix)]
+    pub fn wait_readable(&self, descriptors: &[&dyn AsFd], time: Duration) -> io::Result<Vec<bool>> {
+        let Some((_, stopped)) = self.ends.get_or_init(|| UnixStream::pair().ok()) else {
+            // Without a free descriptor only short waits see the stop.
+            return readable(descriptors, time.min(Duration::from_millis(500)));
+        };
+        // The stop can have come before there was a descriptor to end.
+        if self.is_set() {
+            return Ok(vec![false; descriptors.len()]);
+        }
+        let mut ready = readable(&[descriptors, &[stopped]].concat(), time)?;
+        if ready.pop() == Some(true) {
+            ready.fill(false);
+        }
+        Ok(ready)
+    }
+
+    /// Call this at the stop, or at once when it already came.
+    #[cfg(windows)]
+    pub fn wake_with(&self, wake: impl Fn() + Send + 'static) {
+        *self.wake.lock() = Some(Box::new(wake));
+        if self.is_set()
+            && let Some(wake) = &*self.wake.lock()
+        {
+            wake();
+        }
     }
 
     pub fn is_set(&self) -> bool {
@@ -325,6 +376,30 @@ pub(crate) mod tests {
             assert!(Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_stop_ends_a_wait_for_a_descriptor() {
+        let (other, mut own) = UnixStream::pair().unwrap();
+        let stop = Arc::new(Stop::default());
+        let begin = Instant::now();
+        assert_eq!(stop.wait_readable(&[&other], Duration::from_millis(5)).unwrap(), [false]);
+        std::io::Write::write_all(&mut own, b"x").unwrap();
+        assert_eq!(stop.wait_readable(&[&own, &other], EVENT_WAIT).unwrap(), [false, true]);
+        let late = stop.clone();
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            late.set();
+        });
+        assert_eq!(stop.wait_readable(&[&own], EVENT_WAIT).unwrap(), [false]);
+        thread.join().unwrap();
+        // The stop counts more than data, also when it came before the first wait.
+        assert_eq!(stop.wait_readable(&[&other], EVENT_WAIT).unwrap(), [false]);
+        let early = Stop::default();
+        early.set();
+        assert_eq!(early.wait_readable(&[&other], EVENT_WAIT).unwrap(), [false]);
+        assert!(begin.elapsed() < Duration::from_secs(20));
     }
 
     #[test]

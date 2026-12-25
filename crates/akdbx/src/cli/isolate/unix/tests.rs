@@ -414,7 +414,7 @@ impl Lab {
     /// The installed program.
     fn program(&self, script: &mut Script, words: &[&str]) -> Finished {
         match words {
-            ["--version"] => finished(0, format!("akdbx {}\n", script.installed_version), ""),
+            ["--version"] => finished(0, format!("{}\n", script.installed_version), ""),
             ["status"] => {
                 if let Some(wanted) = &script.expect_origin {
                     let trust: Value = serde_json::from_str(&read(&self.trust())).unwrap();

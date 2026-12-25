@@ -1,6 +1,6 @@
 //! An open vault: its groups, entries, fields, history and attachments.
 
-use crate::codec::{self, Cipher, Content, EncryptionPolicy, Error, Header, Inner, Kdf};
+use crate::codec::{self, Cipher, Content, DerivedKey, EncryptionPolicy, Error, Header, Inner, Kdf};
 use crate::xml::{Document, NodeId};
 use crate::{decode64_lenient, encode64, time};
 use chrono::{DateTime, Utc};
@@ -26,7 +26,7 @@ impl Clone for Vault {
                 header: self.content.header.clone(),
                 inner: self.content.inner.clone(),
                 document: self.content.document.clone(),
-                transformed: self.content.transformed.clone(),
+                key: self.content.key.clone(),
             },
             password: self.password.clone(),
             keyfile: self.keyfile.clone(),
@@ -60,8 +60,43 @@ pub struct NewEntry<'a> {
 
 impl Vault {
     pub fn open(encrypted: &[u8], password: Option<&str>, keyfile: Option<&[u8]>) -> Result<Vault, Error> {
+        Vault::open_known(encrypted, password, keyfile, &[], None)
+    }
+
+    /// Open with a [`Vault::derived_key`] from an earlier time. The key derivation runs only when the file, the password
+    /// or the key file are not those of that key.
+    pub fn open_derived(
+        encrypted: &[u8],
+        password: Option<&str>,
+        keyfile: Option<&[u8]>,
+        derived: &[u8],
+    ) -> Result<Vault, Error> {
+        Vault::open_known(encrypted, password, keyfile, &[], Some(derived))
+    }
+
+    /// The result of the key derivation, for [`Vault::open_derived`]. It opens the file like the password, and gives a
+    /// fast test for guesses of the password: keep it only where the password itself could be.
+    pub fn derived_key(&self) -> Option<Zeroizing<Vec<u8>>> {
+        self.content.key.as_ref().map(DerivedKey::to_bytes)
+    }
+
+    /// Open with the password and the key file of this open vault. The key derivation does not run for a file with the
+    /// key derivation seed of this vault, or of one of the `others`.
+    pub fn open_related(&self, encrypted: &[u8], others: &[&Vault]) -> Result<Vault, Error> {
+        let known: Vec<_> =
+            [&[self], others].concat().iter().filter_map(|vault| vault.content.key.as_ref()).collect();
+        Vault::open_known(encrypted, self.password(), self.keyfile(), &known, None)
+    }
+
+    fn open_known(
+        encrypted: &[u8],
+        password: Option<&str>,
+        keyfile: Option<&[u8]>,
+        known: &[&DerivedKey],
+        derived: Option<&[u8]>,
+    ) -> Result<Vault, Error> {
         Ok(Vault {
-            content: codec::open(encrypted, password, keyfile, None)?,
+            content: codec::open(encrypted, password, keyfile, known, derived)?,
             password: password.map(|value| Zeroizing::new(value.to_owned())),
             keyfile: keyfile.map(|value| Zeroizing::new(value.to_vec())),
         })
@@ -88,12 +123,7 @@ impl Vault {
         document.add(root, "Root", None);
         let header = Header::new(major, cipher, kdf)?;
         let mut vault = Vault {
-            content: Content {
-                header,
-                inner: Inner::new()?,
-                document,
-                transformed: Zeroizing::new(Vec::new()),
-            },
+            content: Content { header, inner: Inner::new()?, document, key: None },
             password: password.map(|value| Zeroizing::new(value.to_owned())),
             keyfile: keyfile.map(|value| Zeroizing::new(value.to_vec())),
         };
@@ -103,24 +133,19 @@ impl Vault {
         Ok(vault)
     }
 
-    /// Encrypt with fresh seeds. `keep_salt` keeps the key derivation seed for a hardware key.
-    pub fn save(&mut self, keep_salt: bool) -> Result<Vec<u8>, Error> {
-        Ok(self.encrypt(keep_salt, false)?.0)
-    }
-
-    /// [`Vault::save`], and the vault that these bytes give when they are opened again. The key that opens them
-    /// comes from a key derivation of its own, which can run beside the one that encrypts.
-    pub fn save_and_open(&mut self, keep_salt: bool) -> Result<(Vec<u8>, Result<Vault, Error>), Error> {
-        let (encrypted, repeated) = self.encrypt(keep_salt, true)?;
-        let opened = codec::open(&encrypted, self.password(), self.keyfile(), repeated)
-            .map(|content| Vault { content, password: self.password.clone(), keyfile: self.keyfile.clone() });
-        Ok((encrypted, opened))
-    }
-
-    fn encrypt(&mut self, keep_salt: bool, twice: bool) -> Result<(Vec<u8>, Option<codec::Repeated>), Error> {
+    /// Encrypt with a fresh master seed, IV and stream key. The seed of the key derivation stays.
+    pub fn save(&mut self) -> Result<Vec<u8>, Error> {
         let password = self.password.as_ref().map(|value| value.as_str());
         let keyfile = self.keyfile.as_ref().map(|value| value.as_slice());
-        codec::save(&mut self.content, password, keyfile, keep_salt, twice)
+        codec::save(&mut self.content, password, keyfile)
+    }
+
+    /// [`Vault::save`], and the vault that these bytes give when they are opened again. The key must also open
+    /// `current`, the file that this vault comes from. This finds a fault in the memory of the key before a file has it.
+    pub fn save_and_open(&mut self, current: &[u8]) -> Result<(Vec<u8>, Vault), Error> {
+        let (encrypted, content) = codec::save_and_open(&mut self.content, current)?;
+        let opened = Vault { content, password: self.password.clone(), keyfile: self.keyfile.clone() };
+        Ok((encrypted, opened))
     }
 
     /// The major and minor format version.
@@ -188,18 +213,9 @@ impl Vault {
         self.doc().find(self.doc().root(), "Root/Group").map(Group)
     }
 
+    /// The elements with a tag that are not in a history: a vault has many more old versions than entries.
     fn all(&self, tag: &str) -> Vec<NodeId> {
-        let doc = self.doc();
-        // Walk without the history: a vault has many more old versions than entries.
-        let mut found = Vec::new();
-        let mut stack = vec![doc.root()];
-        while let Some(node) = stack.pop() {
-            if doc.tag(node) == tag {
-                found.push(node);
-            }
-            stack.extend(doc.children(node).iter().rev().filter(|child| doc.tag(**child) != "History"));
-        }
-        found
+        self.doc().elements_outside(tag, "History")
     }
 
     /// Every group, the root group first.
@@ -213,11 +229,22 @@ impl Vault {
     }
 
     pub fn find_entry(&self, uuid: Uuid) -> Option<Entry> {
-        self.entries().into_iter().find(|entry| entry.uuid(self) == Some(uuid))
+        self.find_uuid("Entry", uuid).map(Entry)
     }
 
     pub fn find_group(&self, uuid: Uuid) -> Option<Group> {
-        self.groups().into_iter().find(|group| group.uuid(self) == Some(uuid))
+        self.find_uuid("Group", uuid).map(Group)
+    }
+
+    fn find_uuid(&self, tag: &str, uuid: Uuid) -> Option<NodeId> {
+        let doc = self.doc();
+        let wanted = encode64(uuid.as_bytes());
+        self.all(tag).into_iter().find(|node| {
+            let Some(text) = doc.child(*node, "UUID").and_then(|node| doc.text(node)) else { return false };
+            // Most of the identifiers differ in the letters of the first 15 bytes, and need no decoding.
+            let other = text.len() == wanted.len() && text.as_bytes()[..20] != wanted.as_bytes()[..20];
+            !other && Entry(*node).uuid(self) == Some(uuid)
+        })
     }
 
     pub fn recycle_bin(&self) -> Option<Group> {

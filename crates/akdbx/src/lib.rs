@@ -101,6 +101,7 @@ pub mod target_error;
 #[cfg(test)]
 mod testing;
 pub mod text;
+pub mod threads;
 pub mod totp;
 pub mod totp_capture;
 #[cfg(unix)]

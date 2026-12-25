@@ -9,6 +9,7 @@ use super::tls::TlsSocket;
 use super::websocket::{self, CONNECT_TIMEOUT, Received, SocketError, WebSocket};
 use crate::clock::Clock;
 use crate::json::{Object, Value};
+use crate::threads;
 use crate::web::end_connection;
 use parking_lot::{Condvar, Mutex};
 use std::collections::HashMap;
@@ -351,7 +352,7 @@ impl RelayClient {
             // The phone sees a closed connection; there is nothing to report.
             let _ = client.stream(&stream);
         };
-        thread::Builder::new().name("akdbx-relay-stream".to_owned()).spawn(run).map(drop).map_err(|_| {
+        threads::start(run).map_err(|_| {
             self.streams.fetch_sub(1, Ordering::SeqCst);
             SocketError::Thread
         })
@@ -395,10 +396,7 @@ impl RelayClient {
                 page_to_relay(&page, &ws);
             }
         };
-        thread::Builder::new()
-            .name("akdbx-relay-stream-up".to_owned())
-            .spawn(upstream)
-            .map_err(|_| SocketError::Thread)?;
+        threads::start(upstream).map_err(|_| SocketError::Thread)?;
         let result = relay_to_page(&ws, &page);
         end_connection(&page);
         if result.is_ok() {
