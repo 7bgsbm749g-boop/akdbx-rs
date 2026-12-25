@@ -54,7 +54,7 @@ class PrivatePages(Labs):
         page = self.lab.browser.tab(answer['private_url'])
         for selector, value in {**CARD, '#number': '4111111111111112'}.items():
             page.type(selector, value)
-        page.click('input[name=confirmed]')
+        page.check('input[name=confirmed]')
         page.click('button[type=submit]')
         page.wait('document.querySelector("#number-error").textContent.trim() !== ""')
         page.close()

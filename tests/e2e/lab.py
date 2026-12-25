@@ -415,7 +415,7 @@ class Lab:
         for selector, value in fields.items():
             page.wait(f'document.querySelector({json.dumps(selector)}) !== null')
             if value is True:
-                page.click(selector)
+                page.check(selector)
             elif page.run(f'document.querySelector({json.dumps(selector)}).tagName') == 'SELECT':
                 page.run(f'document.querySelector({json.dumps(selector)}).value = {json.dumps(value)}')
             else:

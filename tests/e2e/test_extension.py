@@ -101,7 +101,7 @@ class Extension(Labs):
         page = cls.lab.browser.tab(state['pairing_url'])
         cls.codes = (before['code'], code, page.text())
         page.type('#password', MASTER_PASSWORD)
-        page.click('input[name=confirmed]')
+        page.check('input[name=confirmed]')
         page.click('form button:not([type=button])')
         page.wait('document.querySelector("form") === null')
         cls.paired_text = page.text()

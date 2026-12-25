@@ -20,6 +20,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import ssl
 import statistics
@@ -300,6 +301,8 @@ class Broker:
         seconds = time.perf_counter() - start
         limit.cancel()
         self.log.close()
+        if self.process.returncode == -signal.SIGKILL:
+            raise SystemExit('the broker did not stop')
         return seconds
 
     def ask(self, **request):
@@ -341,8 +344,8 @@ class Broker:
 
     def load(self):
         """The processor time of the broker so far, in seconds."""
-        threads = Path(f'/proc/{self.process.pid}/task').iterdir()
-        return sum(int((thread / 'schedstat').read_text().split()[0]) for thread in threads) / 1e9
+        # The clock of another process, as `clock_getcpuclockid` names it. It counts the threads that ended too.
+        return time.clock_gettime(~self.process.pid << 3 | 2)
 
 
 def token(url):
