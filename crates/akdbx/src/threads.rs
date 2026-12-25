@@ -4,7 +4,7 @@
 
 use parking_lot::{Condvar, Mutex};
 use std::io;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -34,8 +34,9 @@ pub fn start(work: impl FnOnce() + Send + 'static) -> io::Result<()> {
     THREADS.start(Box::new(work), IDLE_TIME)
 }
 
-/// Do a work that can leave copies of a secret on the stack, and clear them. A panic of the work goes on.
-pub fn cleared<T>(work: impl FnOnce() -> T) -> T {
+/// Do a work that can leave copies of a secret on the stack, and clear them. The error is a panic of the work: it does
+/// not go on, because Windows writes the registers of the processor to the stack for each panic.
+pub fn cleared<T>(work: impl FnOnce() -> T) -> std::thread::Result<T> {
     // Not inline, so that the stack of the work is below the one of this function.
     #[inline(never)]
     fn below<T>(work: impl FnOnce() -> T) -> T {
@@ -43,7 +44,7 @@ pub fn cleared<T>(work: impl FnOnce() -> T) -> T {
     }
     let result = catch_unwind(AssertUnwindSafe(|| below(work)));
     zeroize::zeroize_stack::<STACK>();
-    result.unwrap_or_else(|panic| resume_unwind(panic))
+    result
 }
 
 fn run_one(work: Work) {
@@ -69,7 +70,7 @@ impl Threads {
         let waiter = Arc::new(Waiter::default());
         loop {
             // A thread that waits would keep what the work left on its stack.
-            cleared(|| run_one(work));
+            let _ = cleared(|| run_one(work));
             {
                 let mut waiting = self.0.lock();
                 if waiting.len() >= IDLE_THREADS {
@@ -191,9 +192,9 @@ mod tests {
             marks_below()
         });
         assert!(without.join().unwrap() > 500);
-        cleared(|| leave_marks(false));
+        assert!(cleared(|| leave_marks(false)).is_ok());
         assert_eq!(marks_below(), 0);
-        assert!(catch_unwind(|| cleared(|| leave_marks(true))).is_err());
+        assert!(cleared(|| leave_marks(true)).is_err());
         assert_eq!(marks_below(), 0);
 
         let threads = threads();

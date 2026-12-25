@@ -135,7 +135,7 @@ fn converse(mut connection: impl Read + Write, broker: &Broker, stopped: &Atomic
         let mut message = vec![0; length];
         connection.read_exact(&mut message)?;
         // A client can stay for minutes after a signature.
-        let reply = threads::cleared(|| answer(broker, &message));
+        let Ok(reply) = threads::cleared(|| answer(broker, &message)) else { break };
         connection.write_all(&reply)?;
     }
     Ok(())
