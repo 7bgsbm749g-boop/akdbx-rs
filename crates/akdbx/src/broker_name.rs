@@ -413,13 +413,21 @@ mod tests {
         std::fs::write(&file, text.replace("Laptop", "Tablet")).unwrap();
         assert_eq!(store.read(), name("Tablet"));
         assert_eq!(read(), name("Tablet"));
-        for (path, unsafe_mode, safe_mode) in [(&folder, 0o777, 0o700), (&file, 0o644, 0o600)] {
+        let modes = [(&path, 0o777, 0o700), (&folder, 0o777, 0o700), (&file, 0o644, 0o600)];
+        for (path, unsafe_mode, safe_mode) in modes {
             mode(path, unsafe_mode);
             assert!(store.read().1.is_some() && read().1.is_some());
             mode(path, safe_mode);
             assert_eq!(store.read(), name("Tablet"));
             assert_eq!(read(), name("Tablet"));
         }
+        let moved = path.with_extension("moved");
+        std::fs::rename(&path, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &path).unwrap();
+        assert!(store.read().1.is_some() && read().1.is_some());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::rename(&moved, &path).unwrap();
+        assert_eq!(read(), name("Tablet"));
         std::fs::remove_file(&file).unwrap();
         assert_eq!(store.read(), (None, None));
         assert_eq!(read(), (None, None));

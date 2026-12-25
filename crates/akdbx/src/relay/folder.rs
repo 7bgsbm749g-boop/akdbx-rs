@@ -129,12 +129,18 @@ pub enum LockError {
     Folder(FolderError),
 }
 
-/// The state of a file and of its folder. The state of a file that does not exist counts too.
+/// The state of a file, of its folder and of the folders above. The state of a file that does not exist counts too.
 ///
 /// Only the system sets the time of the last change of a file. So while a file keeps its state, its content, its owner
 /// and its permissions are the same.
 #[derive(Clone, PartialEq, Debug)]
-pub struct Mark([Option<[u64; 5]>; 2]);
+pub struct Mark {
+    file: Option<State>,
+    folders: Vec<State>,
+}
+
+/// Device, file number, permissions, owner, size, and the times of the last change and of the last write.
+type State = [u64; 9];
 
 impl PrivateFolder {
     pub fn exists(&self) -> io::Result<bool> {
@@ -181,16 +187,33 @@ mod unix {
     /// Two changes in this time can get the same time stamp. A wide margin.
     const RECENT: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 2000 });
 
+    fn facts(info: &std::fs::Metadata) -> State {
+        let [mode, owner] = [info.mode(), info.uid()].map(u64::from);
+        let [changed, changed_part] = [info.ctime(), info.ctime_nsec()].map(|part| part as u64);
+        let [written, written_part] = [info.mtime(), info.mtime_nsec()].map(|part| part as u64);
+        let (device, number, size) = (info.dev(), info.ino(), info.size());
+        [device, number, mode, owner, size, changed, changed_part, written, written_part]
+    }
+
     /// The outer `None`: the state cannot be read, or another change could leave it as it is.
-    fn state(path: &Path) -> Option<Option<[u64; 5]>> {
+    fn state(path: &Path) -> Option<Option<State>> {
         let info = match path.symlink_metadata() {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(None),
             info => info.ok()?,
         };
         let changed = Duration::new(info.ctime().try_into().ok()?, info.ctime_nsec().try_into().ok()?);
         let age = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.checked_sub(changed)?;
-        let facts = [info.dev(), info.ino(), info.size(), changed.as_secs(), changed.subsec_nanos().into()];
-        (age > RECENT).then_some(Some(facts))
+        (age > RECENT).then(|| Some(facts(&info)))
+    }
+
+    /// The state of a folder above the one with the file. Each change of its contents sets its times, and these do not
+    /// count. On macOS they do, because a change of an access list shows in no other way.
+    fn state_above(path: &Path) -> Option<State> {
+        if cfg!(target_os = "macos") {
+            return state(path)?;
+        }
+        let [device, number, mode, owner, ..] = facts(&path.symlink_metadata().ok()?);
+        Some([device, number, mode, owner, 0, 0, 0, 0, 0])
     }
 
     impl PrivateFolder {
@@ -200,8 +223,9 @@ mod unix {
 
         /// `None` when a change could still leave the state as it is, and without a folder.
         pub fn mark(&self, name: &str) -> Option<Mark> {
-            let folder = state(&self.directory)?;
-            folder.is_some().then_some(Mark([folder, state(&self.path(name))?]))
+            let above = self.directory.ancestors().skip(1).map(state_above);
+            let folders = std::iter::once(state(&self.directory)?).chain(above).collect::<Option<_>>()?;
+            Some(Mark { file: state(&self.path(name))?, folders })
         }
 
         fn open(&self, create: bool) -> Result<OwnedFd, FolderError> {

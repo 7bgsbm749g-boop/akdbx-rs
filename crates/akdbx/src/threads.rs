@@ -107,7 +107,8 @@ impl Threads {
     }
 }
 
-/// Give the memory that nobody uses back to the system. The allocator keeps most of what many threads have freed.
+/// Give memory that nobody uses back to the system. The allocator keeps most of what many threads have freed. After
+/// this it can still keep the free end of the area of a thread.
 fn return_free_memory() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     // SAFETY: other threads can use the allocator at the same time.
