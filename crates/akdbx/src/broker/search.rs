@@ -2,19 +2,58 @@
 
 use super::{Broker, EntryRef};
 use crate::entries::{
-    self, ANDROID_APP_SCHEME, PASSKEY_PENDING, TOTP_PENDING, additional_urls, allowed_apps, is_card,
-    is_identity, is_secret_record, passwordless_method,
+    self, ANDROID_APP_SCHEME, PASSKEY_PENDING, TOTP_PENDING, additional_place, additional_urls, allowed_apps,
+    is_card, is_identity, is_secret_record, passwordless_method,
 };
 use crate::json::{self, Object, Value, json, refused};
 use crate::text::casefold;
 use crate::totp;
 use crate::versions::active_entries;
-use akdbx_kdbx::{Entry, Vault};
+use akdbx_kdbx::{Entry, NodeId, Vault};
+use std::collections::HashMap;
 
 const MAX_METADATA_BYTES: usize = 4 * 1024;
 const MAX_SEARCH_RESPONSE: usize = 48 * 1024;
 const MAX_MATCHES: usize = 20;
 const MAX_QUERY: usize = 500;
+
+/// Whether a text has the needle, which is in folded case.
+fn has(text: &str, needle: &str) -> bool {
+    if !text.is_ascii() {
+        return casefold(text).contains(needle);
+    }
+    needle.is_empty()
+        || text.as_bytes().windows(needle.len()).any(|part| part.eq_ignore_ascii_case(needle.as_bytes()))
+}
+
+/// Finds the entries that a closer look is worth.
+struct Filter<'a> {
+    vault: &'a Vault,
+    needle: &'a str,
+    /// The groups that were seen, and whether the needle is in their paths.
+    groups: HashMap<Option<NodeId>, bool>,
+}
+
+impl Filter<'_> {
+    /// False only for an entry that has the needle in none of the texts of [`candidate`].
+    fn accepts(&mut self, entry: Entry) -> bool {
+        let doc = self.vault.doc();
+        let text = |node, tag| doc.child(node, tag).and_then(|child| doc.text(child));
+        let in_field = doc.children_named(entry.0, "String").any(|node| match text(node, "Key") {
+            Some("Title" | "UserName" | "URL") => has(text(node, "Value").unwrap_or(""), self.needle),
+            // The answer has these in another form.
+            Some(key) => additional_place(key).is_some(),
+            None => false,
+        });
+        in_field
+            || *self.groups.entry(doc.parent(entry.0)).or_insert_with(|| {
+                let mut path = entry.path(self.vault);
+                path.pop();
+                let path: Vec<String> = path.into_iter().flatten().collect();
+                has(&path.join("/"), self.needle)
+            })
+    }
+}
 
 /// What a search shows of an entry. `None` when the entry does not match, or cannot be shown.
 fn candidate(vault: &Vault, entry: Entry, needle: &str) -> Option<Result<Value, ()>> {
@@ -36,7 +75,7 @@ fn candidate(vault: &Vault, entry: Entry, needle: &str) -> Option<Result<Value, 
     let mut texts = vec![title, username, url, &group];
     texts.extend(extra.iter().map(String::as_str));
     texts.extend(apps.iter().map(|(origin, _)| origin.as_str()));
-    if !needle.is_empty() && !texts.iter().any(|value| casefold(value).contains(needle)) {
+    if !needle.is_empty() && !texts.iter().any(|value| has(value, needle)) {
         return None;
     }
     if texts.iter().any(|value| value.len() > MAX_METADATA_BYTES) {
@@ -82,7 +121,11 @@ impl Broker {
         let Some(open) = self.vault() else { return refused("search failed") };
         let mut matches: Vec<(Value, Entry)> = Vec::new();
         let mut size = json::compact(&json!({"ok": true, "entries": []})).len();
+        let mut filter = Filter { vault: &open.vault, needle: &needle, groups: HashMap::new() };
         for entry in active_entries(&open.vault) {
+            if !filter.accepts(entry) {
+                continue;
+            }
             let found = match candidate(&open.vault, entry, &needle) {
                 None => continue,
                 Some(Ok(found)) => found,
@@ -103,5 +146,54 @@ impl Broker {
             entry["handle"] = handle.into();
         }
         json!({"ok": true, "entries": entries})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::Bench;
+    use akdbx_kdbx::NewEntry;
+
+    #[test]
+    fn the_filter_and_the_closer_look_find_the_same_entries() {
+        let words = ["Köln", "STRASSE", "Straße", "ann", "K\u{212a}", "a/b", "İx", "", "web", "ǅ"];
+        let bench = Bench::with(|vault| {
+            let root = vault.root_group().unwrap();
+            let mut group = root;
+            for (index, word) in words.iter().enumerate() {
+                let other = words[(index * 7 + 3) % words.len()];
+                let url = format!("https://{index}.example/{other}");
+                let new = NewEntry { title: word, username: other, url: Some(&url), ..Default::default() };
+                let entry = vault.add_entry(group, new);
+                match index % 4 {
+                    0 => entry.set_field(vault, "KP2A_URL_1", "https://Extra.example:443/", None),
+                    1 => entry.set_field(vault, "Other", "only here", None),
+                    2 => _ = entry.remove_field(vault, "Title"),
+                    _ => group = vault.add_group(if index == 3 { root } else { group }, word),
+                }
+            }
+        });
+        let open = bench.broker.vault().unwrap();
+        let entries = active_entries(&open.vault);
+        let mut needles: Vec<String> = words.iter().map(|word| casefold(word)).collect();
+        needles.extend(
+            ["extra.example", "443", "only here", "/", "example", "s", "ss", "0", "ann/"].map(str::to_owned),
+        );
+        let mut found = 0;
+        for needle in &needles {
+            let mut filter = Filter { vault: &open.vault, needle, groups: HashMap::new() };
+            for entry in &entries {
+                let shown = candidate(&open.vault, *entry, needle).is_some();
+                found += usize::from(shown);
+                assert!(filter.accepts(*entry) || !shown, "{needle} {:?}", entry.title(&open.vault));
+            }
+        }
+        assert!(found > 40 && found < needles.len() * entries.len(), "{found}");
+        for text in words.iter().chain(&["Ann", "xAnN", "GROSSE STRASSE"]) {
+            for needle in &needles {
+                assert_eq!(has(text, needle), casefold(text).contains(needle.as_str()), "{text} {needle}");
+            }
+        }
     }
 }

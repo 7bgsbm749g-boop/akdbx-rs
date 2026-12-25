@@ -203,7 +203,7 @@ mod tests {
                 };
                 threads.start(Box::new(work), idle_time).unwrap();
             }
-            (0..count).for_each(|_| drop(ids.recv().unwrap()));
+            (0..count).for_each(|_| _ = ids.recv().unwrap());
         };
         ask(3);
         wait_for_idle(threads, 3);
