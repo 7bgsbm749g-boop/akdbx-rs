@@ -10,6 +10,8 @@ use std::alloc::{Layout, alloc, dealloc};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
+#[cfg(target_os = "linux")]
+use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 const WORDS: usize = 128;
@@ -70,7 +72,18 @@ type Compress =
 struct Memory {
     blocks: NonNull<Block>,
     layout: Layout,
+    /// The nanoseconds that slow first uses of large pages took.
+    #[cfg(target_os = "linux")]
+    slow: AtomicU64,
 }
+
+/// The first use of a large page takes 0.1 ms. When no such page is free, the system can move other memory together to
+/// make one, which takes milliseconds each time.
+#[cfg(target_os = "linux")]
+const SLOW: Duration = Duration::from_millis(1);
+/// After this much time in slow first uses, the rest of the memory gets small pages.
+#[cfg(target_os = "linux")]
+const PATIENCE: Duration = Duration::from_millis(50);
 
 impl Memory {
     fn new(blocks: usize) -> Result<Memory, Error> {
@@ -81,19 +94,54 @@ impl Memory {
         let start = unsafe { alloc(layout) };
         // A header can ask for more memory than there is. This must not end the process.
         let blocks = NonNull::new(start.cast()).ok_or(Error::System)?;
+        let memory = Memory {
+            blocks,
+            layout,
+            #[cfg(target_os = "linux")]
+            slow: AtomicU64::new(0),
+        };
+        // Without large pages, the processor looks up the address of nearly every block in the page tables.
         #[cfg(target_os = "linux")]
-        if size >= LARGE_PAGE {
-            // Without large pages, the processor looks up the address of nearly every block in the page tables.
+        memory.advise(rustix::mm::Advice::LinuxHugepage);
+        Ok(memory)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn advise(&self, advice: rustix::mm::Advice) {
+        let size = self.layout.size() / LARGE_PAGE * LARGE_PAGE;
+        if size > 0 {
             // SAFETY: the range is a part of this allocation, and the advice does not change its content.
-            let _ = unsafe {
-                rustix::mm::madvise(
-                    start.cast(),
-                    size / LARGE_PAGE * LARGE_PAGE,
-                    rustix::mm::Advice::LinuxHugepage,
-                )
-            };
+            let _ = unsafe { rustix::mm::madvise(self.blocks.as_ptr().cast(), size, advice) };
         }
-        Ok(Memory { blocks, layout })
+    }
+
+    /// Use the page of a block for the first time, when the block is the first one of a large page.
+    ///
+    /// SAFETY: the block is in this memory, it has no value yet, and nobody else uses it.
+    #[inline]
+    unsafe fn begin_page(&self, block: *mut Block) {
+        #[cfg(target_os = "linux")]
+        if block.addr().is_multiple_of(LARGE_PAGE) {
+            let start = Instant::now();
+            // SAFETY: the caller has the block for itself.
+            unsafe { block.cast::<u8>().write_volatile(0) };
+            self.count(start.elapsed());
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = block;
+    }
+
+    #[cfg(target_os = "linux")]
+    fn count(&self, time: Duration) {
+        if time < SLOW {
+            return;
+        }
+        let time = time.as_nanos() as u64;
+        let before = self.slow.fetch_add(time, Ordering::Relaxed);
+        let patience = PATIENCE.as_nanos() as u64;
+        if before <= patience && before + time > patience {
+            self.advise(rustix::mm::Advice::LinuxNoHugepage);
+        }
     }
 }
 
@@ -131,7 +179,7 @@ fn derive_with(
     let length = u64::from(memory) / (SLICES * u64::from(lanes)) * SLICES;
     let blocks = usize::try_from(length * u64::from(lanes)).map_err(|_| Error::System)?;
     let space = Memory::new(blocks)?;
-    let fill = Fill { parameters, length, blocks: space.blocks.as_ptr(), compress: fastest() };
+    let fill = Fill { parameters, length, memory: &space, compress: fastest() };
 
     let mut hash = Blake2b512::new();
     let kind = if kind == Kind::Id { 2 } else { 0 };
@@ -190,16 +238,16 @@ fn first_block(start: &[u8], column: u32, lane: u32) -> Block {
     block
 }
 
-struct Fill {
+struct Fill<'a> {
     parameters: Parameters,
     /// The blocks of one lane.
     length: u64,
-    blocks: *mut Block,
+    memory: &'a Memory,
     compress: Compress,
 }
 
 // SAFETY: the threads agree on who writes each block, see `run`.
-unsafe impl Sync for Fill {}
+unsafe impl Sync for Fill<'_> {}
 
 /// The number of the segments that are done.
 #[derive(Default)]
@@ -245,10 +293,10 @@ struct Segment {
     lane: u64,
 }
 
-impl Fill {
+impl Fill<'_> {
     fn block(&self, lane: u64, column: u64) -> *mut Block {
         // SAFETY: the lane and the column are inside the allocation.
-        unsafe { self.blocks.add((lane * self.length + column) as usize) }
+        unsafe { self.memory.blocks.as_ptr().add((lane * self.length + column) as usize) }
     }
 
     /// Fill the memory with some threads, which take the segments in order. A segment can start when every one of the
@@ -298,8 +346,12 @@ impl Fill {
             let pseudo = if independent { addresses.get(index) } else { word };
             let other = self.reference(segment, index, pseudo);
             let column = start + index;
-            // SAFETY: `reference` gives only blocks that are done, and the new block belongs to this segment.
+            // SAFETY: `reference` gives only blocks that are done, and the new block belongs to this segment. In the first
+            // pass it has no value yet.
             unsafe {
+                if pass == 0 {
+                    self.memory.begin_page(self.block(lane, column));
+                }
                 (self.compress)(
                     self.block(lane, before(column)),
                     other,
@@ -648,6 +700,38 @@ mod tests {
             let key = derive_with(parameters, &password, &salt, threads).unwrap();
             assert_eq!(*key, other(parameters, &password, &salt), "{parameters:?}");
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn slow_large_pages_are_given_up() {
+        if !std::path::Path::new("/sys/kernel/mm/transparent_hugepage").exists() {
+            return;
+        }
+        let memory = Memory::new(16 << 10).unwrap();
+        // The flags of the mapping with the second large page.
+        let has = |flag: &str| {
+            let place = memory.blocks.addr().get() + LARGE_PAGE;
+            let mappings = std::fs::read_to_string("/proc/self/smaps").unwrap();
+            let mut inside = false;
+            for line in mappings.lines() {
+                let range = line.split(' ').next().unwrap().split_once('-');
+                let number = |text| usize::from_str_radix(text, 16).ok();
+                if let Some((start, end)) = range.and_then(|(start, end)| number(start).zip(number(end))) {
+                    inside = (start..end).contains(&place);
+                } else if inside && let Some(flags) = line.strip_prefix("VmFlags:") {
+                    return flags.split(' ').any(|other| other == flag);
+                }
+            }
+            unreachable!()
+        };
+        assert!(has("hg"));
+        // Quick ones do not count.
+        memory.count(SLOW - Duration::from_nanos(1));
+        memory.count(PATIENCE);
+        assert!(has("hg") && !has("nh"));
+        memory.count(SLOW);
+        assert!(has("nh") && !has("hg"));
     }
 
     #[test]
