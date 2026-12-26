@@ -50,6 +50,8 @@ pub const BDAY: Version = (0, 32, 0);
 pub const NAMECHEAP: Version = (0, 32, 4);
 /// The check of the form for an IP address.
 pub const NAMECHEAP_IP: Version = (0, 32, 5);
+/// Codes for a page with one box per digit. An older build refuses the first box at the fill.
+pub const TOTP_SPLIT: Version = (0, 33, 0);
 
 const LONGEST: usize = 23;
 

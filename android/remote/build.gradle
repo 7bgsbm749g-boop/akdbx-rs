@@ -1,0 +1,30 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+android {
+    namespace 'org.akdbx.remote'
+    compileSdk 35
+    sourceSets.main.res.srcDir '../shared/src/main/res'
+    defaultConfig {
+        minSdk 34
+        targetSdk 35
+        versionName rootProject.android.defaultConfig.versionName
+        versionCode rootProject.android.defaultConfig.versionCode
+    }
+    buildTypes {
+        debug { applicationIdSuffix '.debug' }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = '17' }
+}
+
+dependencies {
+    implementation 'com.squareup.okio:okio:3.15.0'
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    testImplementation 'junit:junit:4.13.2'
+}

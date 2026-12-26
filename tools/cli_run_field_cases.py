@@ -1,5 +1,5 @@
 """The commands for cards, identities, texts, SSH keys, Android devices, processors and Namecheap for `cli_run_interop.py`."""
-from akdbx import (android_route, browser_card, browser_code, browser_identity, card_processor, extension_route, fill_approvals,
+from akdbx import (android_remote, android_route, browser_card, browser_code, browser_identity, card_processor, extension_route, fill_approvals,
                    identities, mobile, namecheap, native_fields, reasons, sms, ssh_agent, target)
 from akdbx import card_cli, identity_cli, sms_cli
 
@@ -50,6 +50,9 @@ STATUS = {'ok': True, 'device': ID, 'paired': True, 'pending': False, 'register'
 PAIR = {'ok': True, 'device': ID, 'pairing_url': 'ORIGIN/android/pair?token=' + TOKEN}
 ANDROID_PIN = {'ok': True, 'target': HANDLE, 'expires_in': 30, 'android_delivery': CHROME, 'mode': 'password', 'origin': 'https://site.test',
                'site_source': 'chrome', 'package': 'com.android.chrome'}
+REMOTE_STATUS = {'ok': True, 'online': True, 'whole_device': False, 'busy': False, 'seconds_left': 3512}
+REMOTE_DONE = [{'ok': True, 'id': ID, 'state': 'pending'}, {'ok': True, 'id': ID, 'state': 'pending'}, {'ok': True, 'id': ID, 'state': 'performed'}]
+SCREEN = ['{"app": "org.example.mail", "width": 72', '0, "height": 1600, "truncated": false, "elements": [{"ref": "012345-1", "text": "\\u00e9"}], ', '"image": "/9j/AAAA"}']
 APPROVAL = {**PAGE, 'private_url': 'ORIGIN/app?token=' + TOKEN, 'metadata': {'title': 'a', 'username': 'b', 'url': 'c', 'group': 'd'},
             'app': {'package': 'test.app', 'signer': 'AB' * 32}}
 PROCESSOR_PAGE = {**PAGE, 'private_url': 'ORIGIN/processor?token=' + TOKEN, 'origin': 'https://pay.test'}
@@ -162,6 +165,30 @@ FIELD_CASES = [
     (['android', 'pairing-status', SHORT], STATUS),
     (['android', 'pairing-status', ID], STATUS),
     (['android', 'pairing-status', SHORT], {'ok': False, 'error': 'x'}),
+    (['android', 'remote-pair', ID], PAIR),
+    (['android', 'remote-pair', SHORT], PAIR),
+    (['android', 'remote-pair', ID], {'ok': False, 'error': 'x' * 400}),
+    (['android', 'remote', ID, 'status'], REMOTE_STATUS),
+    (['android', 'remote', ID, 'status', 'b' * 32], {'ok': True, 'id': 'b' * 32, 'state': 'uncertain'}),
+    (['android', 'remote', ID, 'status', 'b' * 32], {'ok': False, 'error': 'no request with this ID'}),
+    (['android', 'remote', SHORT, 'status'], REMOTE_STATUS),
+    (['android', 'remote', ID, 'press'], REMOTE_STATUS),
+    (['android', 'remote', ID, 'view'], [*REMOTE_DONE, *({'ok': True, 'id': ID, 'part': part, 'parts': 3, 'data': data} for part, data in enumerate(SCREEN))]),
+    (['android', 'remote', ID, 'apps'], [*REMOTE_DONE, {'ok': True, 'id': ID, 'part': 0, 'parts': 1, 'data': '{"apps": [{"package": "a.b", "name": "\\u00e9"}]}'}]),
+    (['android', 'remote', ID, 'tap', '0a1b2c-1'], REMOTE_DONE),
+    (['android', 'remote', ID, 'tap', '0a1b2c-1', 'anyway'], REMOTE_DONE),
+    (['android', 'remote', ID, 'enter', '0a1b2c-1'], REMOTE_DONE),
+    (['android', 'remote', ID, 'scroll', '0a1b2c-1', 'forward'], REMOTE_DONE),
+    (['android', 'remote', ID, 'type', '0a1b2c-1', '--help'], REMOTE_DONE),
+    (['android', 'remote', ID, 'type', '0a1b2c-1', '--', '--', 'anyway'], REMOTE_DONE),
+    (['android', 'remote', ID, 'add', '0a1b2c-1', '-', 'anyway'], REMOTE_DONE, '\ufeffé "x"\nline 2\r\n'.encode()),
+    (['android', 'remote', ID, 'add', '0a1b2c-1', '-'], REMOTE_DONE, b'\xff'),
+    (['android', 'remote', ID, 'back'], REMOTE_DONE),
+    (['android', 'remote', ID, 'home', 'x'], REMOTE_DONE),
+    (['android', 'remote', ID, 'open', 'org.example.maps'], REMOTE_DONE),
+    (['android', 'remote', ID, 'open', 'org.example.maps'], [REMOTE_DONE[0], {'ok': True, 'id': ID, 'state': 'unavailable'}]),
+    *((['android', 'remote', ID, 'back'], [REMOTE_DONE[0], {'ok': True, 'id': ID, 'state': state}]) for state in sorted(android_remote.STATES - {'pending'})),
+    (['android', 'remote', ID, 'home'], {'ok': False, 'error': 'the user allowed one app: home, apps and open need a session for the whole device'}),
     (['android', 'devices'], {'ok': True, 'devices': [{'name': 'phone'}]}),
     (['android', 'inspect', *ANDROID], {'ok': True, 'device': 'phone', 'app': 'x', 'fields': [], 'page_url': 'https://site.test/?secret'}),
     (['android', 'inspect', *ANDROID, '--page', ID[:16]], {'ok': True, 'pages': [{'page': ID[:16], 'origin': 'https://site.test'}]}),

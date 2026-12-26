@@ -15,6 +15,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import types
 from collections import Counter
 
@@ -484,6 +485,9 @@ def main():
         os.symlink(root, root + '/link')
         listener = socket.create_server(('127.0.0.1', 0), backlog=4096)
         port = listener.getsockname()[1]
+        # Only an accepted connection proves the owner of a port. The connections stay open to the end.
+        accepted = []
+        threading.Thread(target=lambda: [accepted.append(listener.accept()) for _ in iter(int, 1)], daemon=True).start()
         with socket.create_server(('127.0.0.1', 0)) as closing:
             free = closing.getsockname()[1]
         for name, text, mode in [('slot1', f'{port}\n/devtools/browser/a-1', 0o600), ('slot2', f'{port}\n/devtools/browser/b', 0o622),

@@ -71,6 +71,7 @@ nav:
     - Windows: windows.md
   - Android:
     - AKDBX for Android: android-provider.md
+    - Remote assistance: android-remote.md
     - Devices and emulators: android-devices.md
   - Accounts and keys:
     - Passwords: passwords.md

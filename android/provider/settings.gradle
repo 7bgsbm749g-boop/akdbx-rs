@@ -6,3 +6,5 @@ dependencyResolutionManagement {
     repositories { google(); mavenCentral() }
 }
 rootProject.name = 'AKDBX'
+include ':remote'
+project(':remote').projectDir = file('../remote')

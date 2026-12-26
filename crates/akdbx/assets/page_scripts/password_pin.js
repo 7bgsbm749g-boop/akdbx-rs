@@ -22,15 +22,26 @@
   const type = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'type').get;
   const attribute = Element.prototype.getAttribute;
   const originalPasswordAutocomplete = password ? attribute.call(password, 'autocomplete') : null;
-  // Explicit OTP mode admits one whole code only. Retain all field metadata;
-  // changing it away and back taints the pin as well.
-  const otpAttributes = mode === 'totp' && password ? [...password.attributes].map(a => [a.name, a.value]) : null;
-  const otpMetadata = e => otpAttributes.length === e.attributes.length &&
-    otpAttributes.every(([name, value]) => attribute.call(e, name) === value);
+  // Explicit OTP mode admits one whole code only, in one field or in one box per digit.
+  // Retain all field metadata; changing it away and back taints the pin as well.
+  // A single-character input counts only as the first box of a split code.
   const totpField = __TOTP_FIELD__;
-  const acceptsTotp = digits => mode === 'totp' && [6,8].includes(digits) && otpMetadata(password) && totpField(password, digits);
+  const totpBoxes = e => (__TOTP_BOXES__)(e, totpField, n => rules.shown(n, true, false));
+  const split = mode === 'totp' && password instanceof HTMLInputElement && password.maxLength === 1;
+  const boxes = split ? totpBoxes(password) : null;
+  const codeFields = boxes || (password ? [password] : []);
+  const otpAttributes = mode === 'totp' ? new Map(codeFields.map(e => [e, [...e.attributes].map(a => [a.name, a.value])])) : null;
+  const otpMetadata = () => codeFields.every(e => otpAttributes.get(e).length === e.attributes.length &&
+    otpAttributes.get(e).every(([name, value]) => attribute.call(e, name) === value));
+  const sameBoxes = () => {
+    if (!split) return true;
+    const now = boxes && totpBoxes(password);
+    return Boolean(now) && now.length === boxes.length && now.every((e, i) => e === boxes[i]);
+  };
+  const acceptsTotp = digits => mode === 'totp' && [6,8].includes(digits) && otpMetadata() && sameBoxes() &&
+    (split ? boxes.length === digits : totpField(password, digits));
   const hasAutocomplete = (e, secret) => {
-    if (mode === 'totp') return otpMetadata(e) && totpField(e);
+    if (mode === 'totp') return otpMetadata() && totpField(e) && sameBoxes();
     // The autocomplete IDL getter can deduplicate malformed raw token lists.
     const value = attribute.call(e, 'autocomplete') || '';
     if (value.length > 4096) return false;
@@ -74,8 +85,8 @@
   document.addEventListener('focusin', dirty, true);
   const observer = new MutationObserver(records => {
     for (const r of records) {
-      if (r.type === 'childList' && [...r.removedNodes].some(n => n === password || n === username || n.contains(password) || n.contains(username))) dirty();
-      if ((passwordPurpose || mode === 'totp') && r.type === 'attributes' && r.target === password) dirty();
+      if (r.type === 'childList' && [...r.removedNodes].some(n => n === username || n.contains(username) || codeFields.some(e => n.contains(e)))) dirty();
+      if ((passwordPurpose || mode === 'totp') && r.type === 'attributes' && codeFields.includes(r.target)) dirty();
     }
   });
   observer.observe(document, {childList:true, subtree:true, ...((passwordPurpose || mode === 'totp') ? {attributes:true, ...(mode === 'totp' ? {} : {attributeFilter:['autocomplete','type']})} : {})});
@@ -92,5 +103,5 @@
     (!username || valid(username, false) && one(mode === 'username' ? selector : usernameSelector) === username) &&
     (!password || !username || password !== username && password.form === username.form);
   if (!check() || originalFocus !== (username || password)) { dispose(); throw 0; }
-  return {password, username, setter, getter:Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').get, check, acceptsTotp, mode, url, dispose};
+  return {password, username, setter, getter:Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').get, check, acceptsTotp, boxes, mode, url, dispose};
 })

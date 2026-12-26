@@ -312,8 +312,20 @@ jobs:
           cmp "$RUNNER_TEMP/helper.dex" crates/akdbx/assets/android_assets/akdbx-android-helper.dex
       - name: Web view fixture
         run: ANDROID_SDK="$ANDROID_SDK_ROOT" android/webview-fixture/build.sh "$RUNNER_TEMP/fixture.apk" "$RUNNER_TEMP/fixture.keystore"
-      - name: Compile the provider and lab, check caller policy and run lint
+      - name: Build the provider, Remote and lab, check caller policy and run lint
         working-directory: android/provider
         run: >-
           gradle --no-daemon --init-script ../../.github/android-ci.gradle
           testDebugUnitTest lintDebug assembleDebug assembleDebugAndroidTest assembleRelease
+      - name: Check both release APKs
+        run: |
+          set -eu
+          provider=android/provider/build/outputs/apk/release/AKDBX-release-unsigned.apk
+          remote=android/remote/build/outputs/apk/release/remote-release-unsigned.apk
+          manifest="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/apkanalyzer"
+          "$manifest" manifest print "$provider" > "$RUNNER_TEMP/provider.xml"
+          "$manifest" manifest print "$remote" > "$RUNNER_TEMP/remote.xml"
+          grep -q BIND_CREDENTIAL_PROVIDER_SERVICE "$RUNNER_TEMP/provider.xml"
+          grep -q BIND_ACCESSIBILITY_SERVICE "$RUNNER_TEMP/remote.xml"
+          if grep -Eq 'BIND_ACCESSIBILITY_SERVICE|REQUEST_INSTALL_PACKAGES' "$RUNNER_TEMP/provider.xml"; then exit 1; fi
+          if grep -Eq 'BIND_CREDENTIAL_PROVIDER_SERVICE|BIND_AUTOFILL_SERVICE' "$RUNNER_TEMP/remote.xml"; then exit 1; fi

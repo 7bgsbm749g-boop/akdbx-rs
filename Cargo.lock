@@ -48,7 +48,7 @@ dependencies = [
 
 [[package]]
 name = "akdbx"
-version = "0.102.9"
+version = "0.104.0"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -105,7 +105,7 @@ dependencies = [
 
 [[package]]
 name = "akdbx-kdbx"
-version = "0.102.9"
+version = "0.104.0"
 dependencies = [
  "aes",
  "argon2",
@@ -130,7 +130,7 @@ dependencies = [
 
 [[package]]
 name = "akdbx-launchers"
-version = "0.102.9"
+version = "0.104.0"
 
 [[package]]
 name = "akdbx-relay"

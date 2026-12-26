@@ -12,12 +12,14 @@ fn pairing(device: &str) -> Pairing {
         sites: Vec::new(),
         groups: Vec::new(),
         shown: String::new(),
+        is_remote: false,
     }
 }
 
 fn grant(device: &str) -> Arc<Grant> {
     let key = Zeroizing::new([0; 32]);
-    Arc::new(Grant { pairing: pairing(device), groups: Vec::new(), key, state: Mutex::default() })
+    let pairing = pairing(device);
+    Arc::new(Grant { pairing, groups: Vec::new(), key, state: Mutex::default(), remote: None })
 }
 
 #[test]

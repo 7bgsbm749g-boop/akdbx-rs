@@ -37,6 +37,7 @@ static LASTING_PARTS: LazyLock<Object> = LazyLock::new(|| {
         ("extension_qr_capture_firefox_min_version", version(versions::FIREFOX_QR)),
         ("extension_read_focus_min_version", version(versions::READ_FOCUS)),
         ("extension_totp_alternation_min_version", version(versions::TOTP_ALTERNATION)),
+        ("extension_totp_split_min_version", version(versions::TOTP_SPLIT)),
         ("extension_focus_refusal_min_version", version(versions::FOCUS_REFUSAL)),
         ("extension_capture_protocol", json!(CAPTURE_PROTOCOL)),
         ("extension_capture_delivery", json!(CAPTURE_DELIVERY)),

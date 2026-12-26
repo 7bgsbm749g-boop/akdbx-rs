@@ -50,11 +50,18 @@ pub static READ_SELECTOR: LazyLock<String> = LazyLock::new(|| {
 
 /// The rule for a code field, as a script expression.
 pub const TOTP_FIELD: &str = include_str!("../../assets/page_scripts/totp_field.js");
+/// The boxes of a code that a page takes one digit at a time, in reading order, or null, as a script expression.
+///
+/// The element must be the first box. The nearest ancestor with 6 or 8 single-character inputs is the group, and a page
+/// may nest them ("123-456" in two halves). Each box must pass the rule for a code field and be visible and editable.
+/// The boxes must stand in one row in document order, so that the digits show in the order of the code.
+const TOTP_BOXES: &str = include_str!("../../assets/page_scripts/totp_boxes.js");
 /// The fill pin. Each script runs in a new isolated world, and keeps the real elements, setters, getters and
 /// document: the fill never finds a replacement by its selector.
 pub static CAPTURE: LazyLock<String> = LazyLock::new(|| {
     include_str!("../../assets/page_scripts/password_pin.js")
         .replace("__TOTP_FIELD__", TOTP_FIELD)
+        .replace("__TOTP_BOXES__", TOTP_BOXES)
         .replace("__FIELD_RULES__", &FIELD_RULES)
 });
 /// The read pin. The value stays in the page's process until the broker's own read; the pin's answer never has it.

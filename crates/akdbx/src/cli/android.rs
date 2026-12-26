@@ -2,6 +2,8 @@
 //!
 //! No command takes a secret as an argument, and the fills print only a receipt.
 
+pub mod remote;
+
 use super::android_setup;
 use super::lifetime;
 use super::output::{Step, answer, answer_line, refuse, stop};
@@ -55,6 +57,8 @@ type Outcome<T> = Result<T, AndroidError>;
 pub fn run(args: &Matches, broker: &dyn Requests) -> Step<i32> {
     let result = match args.word("android_command") {
         "pair" | "unpair" | "pairing-status" => pairing(args, broker).map(|reply| Ok(answer_line(&reply))),
+        "remote" => remote::run(args, broker).map(|reply| Ok(answer_line(&reply))),
+        "remote-pair" => remote::pair(args, broker).map(|reply| Ok(answer_line(&reply))),
         "setup" => android_setup::setup(args).map(|reply| Ok(answer_line(&reply))),
         "wake" | "run" => keep_awake(args).map(Ok),
         _ => return on_device(args, broker),

@@ -10,6 +10,9 @@
 //! each use, and belongs to the official app. Until then the grant answers nothing. Each password, code or passkey
 //! sign-in that a phone receives adds a line to the fill log.
 //!
+//! AKDBX Remote is another app with its own signing domain. Its grant reaches only [`crate::android_remote`]: no vault
+//! entry, and no attested key, because it answers the broker with no user at the screen and also runs on emulators.
+//!
 //! Lock order: the vault lock, then the table of phones, then the state of one grant. A blocked unlock link revokes the
 //! pairing pages with the broker's state lock held, so nothing here reads the open vault while it holds the table.
 
@@ -22,6 +25,7 @@ mod tests;
 pub use routes::PhoneRoutes;
 
 use crate::android_attestation::{AttestedKey, Rules};
+use crate::android_remote::{self, Assistance};
 use crate::broker::Broker;
 use crate::clock::Clock;
 use crate::entries::group_for;
@@ -43,7 +47,8 @@ use zeroize::Zeroizing;
 pub const PAIR_ROUTE: &str = "/android/pair";
 pub const API_ROUTE: &str = "/android/v1";
 /// The requests of the command line that need no open vault.
-pub const CONTROL: [&str; 3] = ["android-pair", "android-unpair", "android-pairing-status"];
+pub const CONTROL: [&str; 5] =
+    ["android-pair", "android-unpair", "android-pairing-status", "android-remote-pair", "android-remote"];
 
 /// The seconds that a pairing link works.
 const LINK_LIFETIME: f64 = 600.0;
@@ -74,6 +79,8 @@ struct Pairing {
     groups: Vec<String>,
     /// The code as the phone shows it.
     shown: String,
+    /// For AKDBX Remote, which gets no vault entry.
+    is_remote: bool,
 }
 
 /// The approved rights of one phone, until the vault locks.
@@ -84,6 +91,8 @@ struct Grant {
     /// Makes the references to the accounts that the phone may choose.
     key: Zeroizing<[u8; 32]>,
     state: Mutex<GrantState>,
+    /// The sessions of AKDBX Remote. The provider has none.
+    remote: Option<Mutex<Assistance>>,
 }
 
 #[derive(Default)]
@@ -109,6 +118,7 @@ struct Phones {
 
 /// What the private page shows of a pairing.
 struct PairingView {
+    is_remote: bool,
     code: String,
     rights: Vec<&'static str>,
     scope: Vec<String>,
@@ -207,14 +217,20 @@ impl Mobile {
         };
         let mut answer = match action {
             "android-pairing-status" => return self.status(broker, &device),
+            "android-remote" => return self.assist(broker, request, &device),
             "android-unpair" => {
-                let _vault = broker.lock_vault();
-                let mut phones = self.phones.lock();
-                phones.grants.remove(&device);
-                phones.pending.retain(|_, item| item.device != device);
+                let grant = {
+                    let mut phones = self.phones.lock();
+                    phones.pending.retain(|_, item| item.device != device);
+                    phones.grants.remove(&device)
+                };
+                if grant.is_some_and(|grant| grant.remote.is_none()) {
+                    // A request that already has the vault ends before the answer. It also needs the table.
+                    drop(broker.lock_vault());
+                }
                 json!({"ok": true, "device": device})
             }
-            _ => match self.stage(broker, request, &device, short) {
+            _ => match self.stage(broker, request, &device, short, action == "android-remote-pair") {
                 Ok(answer) => answer,
                 Err(error) => return refused(error),
             },
@@ -234,6 +250,16 @@ impl Mobile {
                "register": has(|pairing| pairing.register), "passwords": has(|pairing| pairing.passwords)})
     }
 
+    /// A request of the command line for the session of a phone with AKDBX Remote.
+    fn assist(&self, broker: &Broker, request: &Object, device: &str) -> Value {
+        let phones = self.phones.lock();
+        let remote = phones.active_grant(broker, device).and_then(|grant| grant.remote.as_ref());
+        match remote {
+            Some(remote) => remote.lock().control(request, self.clock.now()),
+            None => refused("this device is not paired: run akdbx android remote-pair CODE"),
+        }
+    }
+
     /// Make a pairing link.
     fn stage(
         &self,
@@ -241,9 +267,10 @@ impl Mobile {
         request: &Object,
         device: &str,
         short: Option<&str>,
+        is_remote: bool,
     ) -> Result<Value, String> {
         let base = broker.writes.public_base();
-        let (sites, groups) = limits(request)?;
+        let (sites, groups) = if is_remote { Default::default() } else { limits(request)? };
         // An early answer when the vault is open and not busy. The approval checks the groups again in any case.
         if !groups.is_empty()
             && let Some(_vault) = broker.try_lock_vault_for(GROUP_CHECK_WAIT)
@@ -269,11 +296,12 @@ impl Mobile {
         let pairing = Pairing {
             device: device.to_owned(),
             until: now + LINK_LIFETIME,
-            passwords: allows(request, "passwords"),
-            register: allows(request, "register"),
+            passwords: !is_remote && allows(request, "passwords"),
+            register: !is_remote && allows(request, "register"),
             sites,
             groups,
             shown: short.map_or_else(|| code::in_fours(device), str::to_owned),
+            is_remote,
         };
         phones.pending.insert(token, pairing);
         Ok(answer)
@@ -297,6 +325,22 @@ impl Mobile {
     fn pairing_view(&self, token: &str) -> Option<PairingView> {
         let phones = self.phones.lock();
         let item = phones.pending.get(token).filter(|item| item.until > self.clock.now())?;
+        if item.is_remote {
+            let rights = vec![
+                "Show the phone to your agent and let it tap, scroll and type there, each time you allow a session on \
+                 the phone",
+            ];
+            let scope = [
+                "One app or the whole device: you choose on the phone for each session",
+                "Nothing in your vault",
+            ];
+            return Some(PairingView {
+                is_remote: true,
+                code: item.shown.clone(),
+                rights,
+                scope: scope.map(str::to_owned).to_vec(),
+            });
+        }
         let mut rights = vec!["Sign in with passkeys"];
         if item.register {
             rights.push("Create passkeys");
@@ -315,12 +359,29 @@ impl Mobile {
         if let Some(first) = names.first().filter(|_| item.register) {
             scope.push(format!("New passkeys go to the group {first}"));
         }
-        Some(PairingView { code: item.shown.clone(), rights, scope })
+        Some(PairingView { is_remote: false, code: item.shown.clone(), rights, scope })
     }
 
     /// Whether this token is a live link.
     pub fn issued(&self, token: &str) -> bool {
         self.pairing_view(token).is_some()
+    }
+
+    /// Whether this token is a link for AKDBX Remote.
+    fn is_remote(&self, token: &str) -> bool {
+        self.phones.lock().pending.get(token).is_some_and(|item| item.is_remote)
+    }
+
+    /// The longest body that a phone may send now.
+    fn body_limit(&self) -> usize {
+        let now = self.clock.now();
+        let phones = self.phones.lock();
+        let mut remotes = phones.grants.values().filter_map(|grant| grant.remote.as_ref());
+        if remotes.any(|remote| remote.lock().awaits_screen(now)) {
+            android_remote::MAX_SCREEN_BODY
+        } else {
+            routes::MAX_BODY
+        }
     }
 
     /// Give a phone its rights, after the page checked the vault credentials.
@@ -336,16 +397,19 @@ impl Mobile {
         };
         let device = pairing.device.clone();
         let key = Zeroizing::new(random::bytes());
-        let grant = Grant { pairing, groups, key, state: Mutex::default() };
+        let remote = pairing.is_remote.then(Mutex::default);
+        let body = if pairing.is_remote {
+            "<p>Approved. Start a session in AKDBX Remote on the phone. The pairing lasts until the vault locks or the \
+             broker restarts.</p>"
+        } else {
+            "<p>Approved. Select Check approval on the phone to finish the pairing. It lasts until the vault locks or \
+             the broker restarts.</p>"
+        };
+        let grant = Grant { pairing, groups, key, state: Mutex::default(), remote };
         phones.grants.insert(device.clone(), Arc::new(grant));
         // With the table still locked: a subscription comes before this or finds the grant.
         broker.pairing_notifications.publish(Some(&device), None);
-        Approved::Page {
-            title: "Android approval granted",
-            body: "<p>Approved. Select Check approval on the phone to finish the pairing. It lasts until the vault \
-                   locks or the broker restarts.</p>"
-                .to_owned(),
-        }
+        Approved::Page { title: "Android approval granted", body: body.to_owned() }
     }
 
     /// End every pairing link. A link from before a block or a new unlock link must not get the new attempts.

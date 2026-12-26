@@ -77,6 +77,19 @@ earlier "Register new security key" failed with "Security key registration
 failed." Data such as `id`, `rawId` and `response` stays read-only
 (`extension_passkey_page_methods_min_version`).
 
+From 0.103.0 (fill extension 0.33.0, `extension_totp_split_min_version`)
+`fill-totp` fills a code that a page takes in one box per digit, on the CDP and
+extension routes. Pin the first box. The nearest ancestor that holds 6 or 8
+inputs with `maxlength="1"` is the group, and it must have one box per digit of
+the code, in one row in document order. Every box must pass the code field
+rules, be visible and editable, and have no `pattern` or one that takes a decimal
+digit only, so boxes for a recovery code with letters refuse. The digits go in
+one at a time, each with its `input` and `change` events, because a page that
+keeps the code in its own state redraws the boxes after each one. If the page
+takes a box away, closes it or changes the URL before the last digit, the fill
+stops and its outcome is uncertain. The extension popup still needs one
+whole-code field.
+
 From 0.61.7 (fill extension 0.25.1, `extension_totp_alternation_min_version`)
 `fill-totp` fills a field whose `pattern` has top-level `|` alternatives when
 one of them is exactly a supported whole-code digit pattern for the code's

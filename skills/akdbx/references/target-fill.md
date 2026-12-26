@@ -5,7 +5,7 @@ with the CDP or extension route, then `fill-totp --target-url EXACT_CHALLENGE_UR
 Require `browser_totp_protocol: 1`; extension also needs `extension_totp_protocol: 1`
 and fill extension 0.10.0+. The same retained-node, focus, expiry, single-use and
 same-site child-frame rules apply. Password and TOTP pins cannot cross modes.
-Only one whole-code input is supported, with no keyboard/Tab/clipboard fallback.
+One whole-code input, or one box per digit from 0.103.0, with no keyboard/Tab/clipboard fallback.
 See [TOTP](totp.md) for exact origin/URL checks, format limits and platform scope.
 
 

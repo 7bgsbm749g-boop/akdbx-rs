@@ -10,12 +10,12 @@ use crate::web::pairing::{self, Pairing, Texts};
 use crate::web::{Exchange, JSON, Response, Routes, other_page};
 use std::sync::Arc;
 
-const MAX_BODY: usize = 96 * 1024;
+pub(super) const MAX_BODY: usize = 96 * 1024;
 
 const TEXTS: Texts = Texts {
     title: "Pair an Android device",
-    gone: "<p>This Android link has expired or is invalid. Use <code>akdbx android pair</code> with the code on the \
-           device for a new ten-minute link.</p>",
+    gone: "<p>This Android link has expired or is invalid. Use <code>akdbx android pair</code> (or <code>akdbx \
+           android remote-pair</code> for AKDBX Remote) with the code on the device for a new ten-minute link.</p>",
     confirm: "My phone shows this code and I approve these permissions",
     submit: "Pair Android",
     busy: "Pairing Android…",
@@ -24,6 +24,8 @@ const TEXTS: Texts = Texts {
     passkey: "Pair with a passkey",
     again: "Pair the phone again.",
 };
+const REMOTE_TEXTS: Texts =
+    Texts { unconfirmed: "Check the pairing in AKDBX Remote on your phone.", ..TEXTS };
 
 /// The paths of the phones, for the page servers of this broker.
 pub struct PhoneRoutes {
@@ -43,7 +45,9 @@ impl Routes for PhoneRoutes {
 
     fn answer(&self, exchange: &mut Exchange<'_>) -> Option<Response> {
         if exchange.request.path() == PAIR_ROUTE {
-            return pairing::answer(exchange, &PhonePairing(&self.broker));
+            let is_remote = self.broker.mobile.is_remote(&exchange.token());
+            let texts = if is_remote { &REMOTE_TEXTS } else { &TEXTS };
+            return pairing::answer(exchange, &PhonePairing { broker: &self.broker, texts });
         }
         // The address of the requests has no query. With one it is an address that no component knows.
         if exchange.request.target != API_ROUTE {
@@ -75,34 +79,38 @@ fn request(mobile: &Mobile, exchange: &mut Exchange<'_>) -> Option<Reply> {
     if !is_plain {
         return None;
     }
-    let raw = exchange.read_form(MAX_BODY)?;
+    let raw = exchange.read_form(mobile.body_limit())?;
     if exchange.expired() {
         return None;
     }
     let body: Value = serde_json::from_slice(&raw).ok()?;
-    mobile.call(exchange.broker, &body, exchange.public_key()?)
+    mobile.call(exchange.broker, body, exchange.public_key()?)
 }
 
 /// The pairing links of the phones.
-struct PhonePairing<'a>(&'a Broker);
+struct PhonePairing<'a> {
+    broker: &'a Broker,
+    texts: &'static Texts,
+}
 
 impl Pairing for PhonePairing<'_> {
     fn texts(&self) -> &'static Texts {
-        &TEXTS
+        self.texts
     }
 
     fn is_live(&self, token: &str) -> bool {
-        self.0.mobile.issued(token)
+        self.broker.mobile.issued(token)
     }
 
     fn prompt(&self, token: &str) -> Option<String> {
-        let view = self.0.mobile.pairing_view(token)?;
+        let view = self.broker.mobile.pairing_view(token)?;
+        let app = if view.is_remote { "AKDBX Remote" } else { "AKDBX" };
         let items = |values: &mut dyn Iterator<Item = &str>| -> String {
             values.map(|value| format!("<li>{}</li>", escape(value))).collect()
         };
         let size = if code::is_short(&view.code) { "" } else { " is-long" };
         Some(format!(
-            "<p>Pair only your own phone with the official AKDBX app. Check that AKDBX on the phone shows this code:</p>\
+            "<p>Pair only your own phone with the official {app} app. Check that {app} on the phone shows this code:</p>\
              <p class=\"pairing-code{size}\">{}</p>\
              <p class=\"permission-heading\">This phone can</p><ul class=\"permission-list\">{}</ul>\
              <p class=\"permission-heading\">On</p><ul class=\"permission-list\">{}</ul>",
@@ -113,6 +121,6 @@ impl Pairing for PhonePairing<'_> {
     }
 
     fn approve(&self, token: &str) -> Approved {
-        self.0.mobile.approve(self.0, token)
+        self.broker.mobile.approve(self.broker, token)
     }
 }

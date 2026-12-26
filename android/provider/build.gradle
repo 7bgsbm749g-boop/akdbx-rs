@@ -6,6 +6,7 @@ plugins {
 android {
     namespace 'org.akdbx.provider'
     compileSdk 35
+    sourceSets.main.res.srcDir '../shared/src/main/res'
     defaultConfig {
         minSdk 34
         targetSdk 35
