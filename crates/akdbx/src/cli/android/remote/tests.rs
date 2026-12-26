@@ -35,7 +35,7 @@ impl Lab {
         let args = commands::parser()
             .parse(["android", "remote", CODE].iter().chain(words).map(Into::into))
             .unwrap_or_else(|exit| panic!("{}", exit.error));
-        let answer = act(&args, self, Some(folder.join("akdbx/remote")), &mut input.as_bytes());
+        let answer = act(&args, self, Some(folder.join("akdbx").join("remote")), &mut input.as_bytes());
         (answer.map_err(|error| error.to_string()), self.seen.take())
     }
 }
@@ -139,7 +139,7 @@ fn a_wrong_command_reaches_no_phone() {
 fn a_view_replaces_the_picture_of_the_last_one() {
     let (_keep, folder) = private_folder();
     let lab = Lab::new("performed");
-    let pictures = folder.join("akdbx/remote");
+    let pictures = folder.join("akdbx").join("remote");
     let file = pictures.join(format!("{CODE}.jpg"));
     for _ in 0..2 {
         let (answer, seen) = lab.run(&["view"], &folder, "");
