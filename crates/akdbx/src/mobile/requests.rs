@@ -5,6 +5,7 @@
 
 use super::{ANNOUNCE_LIFETIME, Grant, MAX_ANNOUNCED, Mobile, code};
 use crate::android_attestation::describe_with;
+use crate::android_remote;
 use crate::broker::{Broker, EntryRef};
 use crate::broker_identity::canonical_origin;
 use crate::entries::{modified, passwordless_method};
@@ -90,9 +91,9 @@ fn prune<K>(items: &mut HashMap<K, f64>, now: f64) {
     items.retain(|_, until| *until > now);
 }
 
-/// The hash that names a phone and is shown as its code.
-pub(super) fn device_hash(tls_key: &[u8], public_key: &[u8]) -> String {
-    let mut text = [DOMAIN, tls_key, public_key].concat();
+/// The hash that names a phone and is shown as its code. Each app has its own `domain`.
+pub(super) fn device_hash(domain: &[u8], tls_key: &[u8], public_key: &[u8]) -> String {
+    let mut text = [domain, tls_key, public_key].concat();
     text = sha256_hex(&text).into_bytes();
     text.truncate(32);
     String::from_utf8(text).unwrap_or_default()
@@ -243,30 +244,42 @@ impl Mobile {
     }
 
     /// Answer a request that came over the broker's own TLS with this key. `None` is a refusal.
-    pub(super) fn call(&self, broker: &Broker, body: &Value, tls_key: &[u8]) -> Option<Reply> {
-        let body = body.as_object()?;
+    pub(super) fn call(&self, broker: &Broker, body: Value, tls_key: &[u8]) -> Option<Reply> {
+        let Value::Object(mut body) = body else { return None };
+        let is_remote = body.shift_remove("remote") == Some(Value::Bool(true));
+        let domain = if is_remote { android_remote::DOMAIN } else { DOMAIN };
         let public_key = binary(body.get("public"))?;
         if public_key.len() != PUBLIC_KEY_BYTES || tls_key.is_empty() {
             return None;
         }
-        let device = device_hash(tls_key, &public_key);
-        if has_only(body, &["public", "announce"]) {
+        let device = device_hash(domain, tls_key, &public_key);
+        if has_only(&body, &["public", "announce"]) && !is_remote {
             // The phone asks for its short code before the pairing. This grants nothing.
             return if body["announce"] == true { self.announce(&device) } else { None };
         }
+        // The approval page named what one app may do: the other app cannot use that approval.
         let grant = self.phones.lock().grants.get(&device).cloned()?;
-        if has_only(body, &["public"]) {
+        if grant.remote.is_some() != is_remote {
+            return None;
+        }
+        if has_only(&body, &["public"]) {
             return grant.new_challenge(self.clock.now());
         }
         let message = body.get("message")?.as_str()?;
         let signature = Signature::from_der(&binary(body.get("signature"))?).ok()?;
         let key = VerifyingKey::from_public_key_der(&public_key).ok()?;
-        key.verify(&[DOMAIN, message.as_bytes()].concat(), &signature).ok()?;
+        key.verify(&[domain, message.as_bytes()].concat(), &signature).ok()?;
         let mut request: Object = serde_json::from_str(message).ok()?;
         let challenge = request.remove("nonce")?;
         let until = grant.state.lock().challenges.remove(challenge.as_str()?)?;
         if until <= self.clock.now() {
             return None;
+        }
+        if let Some(remote) = &grant.remote {
+            // No use of the vault: a merge that holds the vault for minutes does not end the session.
+            let phones = self.phones.lock();
+            phones.active_grant(broker, &device).filter(|current| Arc::ptr_eq(current, &grant))?;
+            return Some(Reply::of(&remote.lock().phone(&request, self.clock.now())));
         }
         let chain = request.remove("attestation");
         let is_status = request.get("kind").is_some_and(|kind| kind == "status");

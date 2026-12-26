@@ -152,6 +152,11 @@ jobs:
           name: android-provider
           path: android/provider/build/outputs/apk/release/AKDBX-release-unsigned.apk
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-remote
+          path: android/remote/build/outputs/apk/release/remote-release-unsigned.apk
+          if-no-files-found: error
 
   install:
     name: Install (${{ matrix.platform }})
@@ -284,9 +289,13 @@ jobs:
         with:
           name: android-provider
           path: apk
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-remote
+          path: apk
       - run: |
           "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"
-      - name: Sign Android provider
+      - name: Sign Android provider and Remote
         env:
           STORE: ${{ secrets.AKDBX_ANDROID_KEYSTORE }}
           STORE_PASSWORD: ${{ secrets.AKDBX_ANDROID_PASSWORD }}
@@ -294,7 +303,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "$STORE" && -z "$STORE_PASSWORD" ]]; then
-            echo "::notice::No Android signing key configured. Skipping the APK."
+            echo "::notice::No Android signing key configured. Skipping both APKs."
             exit 0
           fi
           test -n "$STORE" && test -n "$STORE_PASSWORD"
@@ -304,11 +313,14 @@ jobs:
           printf '%s' "$STORE" | base64 --decode > "$key"
           unset STORE
           signer="$ANDROID_SDK_ROOT/build-tools/35.0.0/apksigner"
-          output="dist/akdbx-android-$VERSION.apk"
-          "$signer" sign --ks "$key" --ks-type PKCS12 --ks-pass env:STORE_PASSWORD --v4-signing-enabled false \
-            --out "$output" apk/AKDBX-release-unsigned.apk
+          sign_apk() {
+            "$signer" sign --ks "$key" --ks-type PKCS12 --ks-pass env:STORE_PASSWORD --v4-signing-enabled false \
+              --out "$2" "$1"
+            "$signer" verify --verbose --print-certs "$2"
+          }
+          sign_apk apk/AKDBX-release-unsigned.apk "dist/akdbx-android-$VERSION.apk"
+          sign_apk apk/remote-release-unsigned.apk "dist/akdbx-android-remote-$VERSION.apk"
           unset STORE_PASSWORD
-          "$signer" verify --verbose --print-certs "$output"
       - name: Add the extension archives and refresh all checksums
         env:
           SIGNED: ${{ needs.extension.outputs.signed }}

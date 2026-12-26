@@ -1,0 +1,7 @@
+<resources>
+    <string name="disclosure">AKDBX Remote uses this access to show the app or the device that you choose to your paired agent, and to tap, scroll and type there. It does this only during a session that you allow. You can stop the session at any time.</string>
+    <string name="visible">Your agent sees and uses %1$s</string>
+    <string name="paused">Paused. Return to %1$s to continue.</string>
+    <string name="paused_device">Paused. Your agent cannot see this screen.</string>
+    <string name="stop">Stop</string>
+</resources>

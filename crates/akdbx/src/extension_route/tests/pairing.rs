@@ -63,6 +63,7 @@ fn the_status_names_the_route_without_a_connection() {
         ("extension_qr_capture_firefox_min_version", "0.14.2"),
         ("extension_read_focus_min_version", "0.25.0"),
         ("extension_totp_alternation_min_version", "0.25.1"),
+        ("extension_totp_split_min_version", "0.33.0"),
         ("extension_focus_refusal_min_version", "0.26.0"),
         ("extension_passkey_min_version", "0.22.0"),
         ("extension_passkey_page_methods_min_version", "0.25.2"),

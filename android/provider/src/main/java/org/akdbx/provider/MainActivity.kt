@@ -66,6 +66,11 @@ class MainActivity : Screen() {
             button("Open a KeePass file") { pick(IMPORT) }
             button("Create a device vault") { local(null, false) }
         }
+        button("About AKDBX Remote ↗") {
+            val guide = Uri.parse("https://docs.akdbx.org/android-remote/")
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW, guide).addCategory(Intent.CATEGORY_BROWSABLE)) }
+                .onFailure { home("Open $guide in a browser.") }
+        }
     }
 
     private fun themeButton() = ImageButton(this, null, android.R.attr.actionButtonStyle).apply {

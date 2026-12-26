@@ -345,8 +345,9 @@ akdbx fill HANDLE_FROM_SEARCH --mode password --target TARGET_FROM_PIN
 - TOTP: `pin-password-target --mode totp --route extension`, then
   `fill-totp HANDLE --target-url EXACT_CHALLENGE_URL --target PIN [--pending]`.
   Require `browser_totp_protocol: 1`, `extension_totp_protocol: 1` and fill
-  extension 0.10.0+. One retained whole-code field only; password/TOTP pins
-  cannot cross modes. A field whose `pattern` alternates a whole-code digit
+  extension 0.10.0+. One retained whole-code field, or the first of one box
+  per digit with fill extension 0.33.0+ (`extension_totp_split_min_version`);
+  password/TOTP pins cannot cross modes. A field whose `pattern` alternates a whole-code digit
   pattern with another format (GitHub's sudo box: TOTP or recovery code) needs
   fill extension 0.25.1+ (`extension_totp_alternation_min_version`); an older
   build refuses it at the fill. The exact challenge URL and authorized entry origin

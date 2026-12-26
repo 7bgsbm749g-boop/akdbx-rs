@@ -96,7 +96,27 @@ pub(super) fn commands() -> Vec<Parser> {
                                 .help("allow only entries in this vault group and its subgroups, e.g. \
                                        Internet/Shopping (repeatable)"),
                         ),
-                    Parser::new("unpair").summary("revoke Android provider access").arg(Arg::word("code")),
+                    Parser::new("remote-pair")
+                        .summary("pair AKDBX Remote, which shows a phone to the agent; no vault access")
+                        .arg(Arg::word("code").help("the 32-digit device code shown by AKDBX Remote")),
+                    Parser::new("remote")
+                        .summary("see and use an app or the whole device in a session allowed on the phone")
+                        .arg(Arg::word("code").help("the 32-digit device code shown by AKDBX Remote"))
+                        .arg(Arg::word("op").choices(&crate::cli::android::remote::NAMES))
+                        .arg(
+                            // A text can start with a dash.
+                            Arg::word("values").rest().metavar("VALUE").help(
+                                "tap or enter: an element REF of the last view, then \"anyway\" if only a clock or \
+                                 timer changed; type: a REF, then the plain text that replaces the content of the \
+                                 field, or - to read it from standard input (\"anyway\" after it also replaces a \
+                                 text that the list shows cut); add: the same, for a text at the end of the \
+                                 content; scroll: a REF, then forward or back; open: a package name from apps; \
+                                 status: an optional request ID",
+                            ),
+                        ),
+                    Parser::new("unpair")
+                        .summary("revoke Android provider or Remote access")
+                        .arg(Arg::word("code")),
                     Parser::new("pairing-status")
                         .summary("check active Android provider rights and pending approval")
                         .arg(Arg::word("code")),

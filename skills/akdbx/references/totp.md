@@ -71,8 +71,16 @@ and the pinned frame origin before any OTP configuration is read. URLs must use
 ASCII HTTPS spelling, including punycode. An exact `KP2A_URL*` origin can also
 authorize an entry.
 
-Only one input of type `text`, `tel`, `number` or `password` is supported.
-Split-digit fields, textareas, hidden/disabled/read-only fields, conflicting
+One input of type `text`, `tel`, `number` or `password` takes the whole code.
+From 0.103.0 (fill extension 0.33.0 on the extension route,
+`extension_totp_split_min_version`), a code split over one box per digit also
+fills: focus the first box and pin it with a selector that matches only that
+box. The page must show 6 or 8 boxes with `maxlength="1"`, one per digit of the
+code, in one row. A box that also takes letters (a recovery code), a hidden or
+closed box, or another number of boxes refuses. The digits go in one at a time;
+if the page closes a box or changes the URL before the last digit, the result is
+`autofill outcome uncertain`: check the page. Many such pages submit the code
+themselves after the last digit. Textareas, hidden/disabled/read-only fields, conflicting
 password/card hints and unsupported format constraints refuse. Metadata, URL,
 focus and the retained element must remain stable through assignment. The site
 may then consume the code and advance its form during notification. Leading

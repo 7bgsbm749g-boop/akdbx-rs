@@ -3,6 +3,7 @@
 pub mod admission;
 pub mod android_attestation;
 pub mod android_lifecycle;
+pub mod android_remote;
 pub mod android_route;
 pub mod android_worker;
 pub mod args;

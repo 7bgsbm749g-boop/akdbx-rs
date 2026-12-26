@@ -73,9 +73,11 @@ and choose the account in the popup. This needs extension 0.12.0+ and
 `extension_popup_totp_protocol: 1`. From extension 0.15.0
 (`extension_popup_sms_protocol: 1`) the popup also lists the texts in the SMS
 inbox for that field; see the skill's SMS reference.
-Only a single focused visible editable `text`, `tel`, `number` or `password`
-input is supported, with stable metadata and no conflicting password/card hints.
-Split-digit inputs and unsupported format constraints refuse. Six/eight digit
+One focused visible editable `text`, `tel`, `number` or `password` input is
+supported, with stable metadata and no conflicting password/card hints. From
+0.103.0 (fill extension 0.33.0, `extension_totp_split_min_version`) a code split
+over one box per digit fills too: focus and pin the first box. Unsupported format
+constraints refuse. Six/eight digit
 codes preserve leading zeros and must fit `maxlength`. Password and TOTP pins
 cannot cross modes. Neither browser route uses keyboard, Tab or clipboard input.
 

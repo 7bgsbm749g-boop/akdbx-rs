@@ -10,9 +10,9 @@ use crate::versions::{live_entries, sha256_hex};
 use akdbx_kdbx::Group;
 use rcgen::{KeyPair, PublicKeyData};
 
-const TLS_KEY: &[u8] = b"the synthetic public key of the listener";
+pub(super) const TLS_KEY: &[u8] = b"the synthetic public key of the listener";
 const DOMAIN: &[u8] = b"akdbx-android-v1\0";
-const WEB: &str = SITE.origin;
+pub(super) const WEB: &str = SITE.origin;
 const OTHER: &str = "https://other.example";
 const SECRET: &str = "test-password";
 /// The user is present and verified, and the passkey can be backed up but is not yet; a new one comes with its data.
@@ -20,7 +20,7 @@ const ASSERTED: u8 = 0x0d;
 const CREATED: u8 = 0x4d;
 const DENIED: &str = r#"{"ok": false}"#;
 
-fn fill(vault: &mut Vault) {
+pub(super) fn fill(vault: &mut Vault) {
     let root = vault.root_group().unwrap();
     // The test key of RFC 6238.
     let otp = Some("otpauth://totp/Mobile?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ");
@@ -54,7 +54,7 @@ fn app_origin() -> String {
 }
 
 /// A broker whose own HTTPS listener serves the phones.
-fn lab(fill: fn(&mut Vault)) -> Lab {
+pub(super) fn lab(fill: fn(&mut Vault)) -> Lab {
     let mut lab = Lab::with(Setup { fill, ..Setup::default() });
     let Site { broker, .. } = lab.pages.0;
     broker.mobile.set_https();
@@ -67,18 +67,18 @@ fn lab(fill: fn(&mut Vault)) -> Lab {
     lab
 }
 
-struct Phone<'a> {
+pub(super) struct Phone<'a> {
     lab: &'a Lab,
     /// The hardware that attests the key.
     hardware: synthetic::Phone,
     key: SigningKey,
-    public: String,
+    pub(super) public: String,
     /// The hash that the phone shows as its code.
-    code: String,
+    pub(super) code: String,
 }
 
 impl<'a> Phone<'a> {
-    fn new(lab: &'a Lab) -> Self {
+    pub(super) fn new(lab: &'a Lab) -> Self {
         let hardware = synthetic::Phone::new();
         let roots: Vec<[u8; 32]> = vec![Sha256::digest(hardware.root.subject_public_key_info()).into()];
         let apps = Box::leak(Box::new([(synthetic::APP, synthetic::signer())]));
@@ -117,7 +117,7 @@ impl<'a> Phone<'a> {
 
     /// Approve new rights, and send the attestation as the app does.
     #[track_caller]
-    fn approve(&self, more: Value) {
+    pub(super) fn approve(&self, more: Value) {
         let page = self.approve_page(&self.pair(more), MASTER);
         page.check(200, &["Android approval granted", "Select Check approval on the phone"]);
         let status = self.call(json!({"kind": "status", "attestation": self.chain()}));
@@ -138,7 +138,7 @@ impl<'a> Phone<'a> {
     }
 
     #[track_caller]
-    fn send(&self, body: Value) -> Value {
+    pub(super) fn send(&self, body: Value) -> Value {
         serde_json::from_str(&self.send_with(&body.to_string(), &[]).body).unwrap()
     }
 
@@ -198,7 +198,7 @@ fn with(request: &Value, name: &str, value: Value) -> Value {
 }
 
 #[track_caller]
-fn path_of(answer: &Value) -> String {
+pub(super) fn path_of(answer: &Value) -> String {
     local(answer["pairing_url"].as_str().unwrap_or_else(|| panic!("no link: {answer}")))
 }
 

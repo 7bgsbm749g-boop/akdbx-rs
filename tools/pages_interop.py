@@ -40,7 +40,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 ROOT = Path(__file__).resolve().parent.parent
 HOST = 'node.example'
 FORM = 'application/x-www-form-urlencoded'
-RANDOM = re.compile(r'(?<![A-Za-z0-9_+-])(?:[0-9a-f]{96}|[0-9a-f]{64}|[A-Za-z0-9_-]{86}|[A-Za-z0-9_-]{43})(?![A-Za-z0-9_+/=-])')
+RANDOM = re.compile(r'(?<![A-Za-z0-9_+-])(?:[0-9a-f]{96}|[0-9a-f]{64}|[0-9a-f]{32}|[0-9a-f]{6}(?=-[1-9])|[A-Za-z0-9_-]{86}|[A-Za-z0-9_-]{43})'
+                    r'(?![A-Za-z0-9_+/=]|-(?![1-9]))')
 LABEL = re.compile(r'(?:<#|%3C%23)(\d+)(?:>|%3E)')
 TOTP = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP'
 KEYFILE = b'<?xml version="1.0"?><KeyFile><Meta><Version>1.00</Version></Meta><Key><Data>' + base64.b64encode(
@@ -349,6 +350,8 @@ class Phone:
     """A synthetic phone with one key for both brokers, and the website that its passkeys are for."""
 
     DOMAIN = b'akdbx-android-v1\0'
+    # What each body of this app also has.
+    MORE = {}
 
     def __init__(self, certificate, hardware):
         self.hardware, self.tls_key = hardware, b''
@@ -371,7 +374,7 @@ class Phone:
         def body(show):
             message = show(json.dumps(request) if isinstance(request, dict) else request)
             signature = (private or self.private).sign(self.DOMAIN + message.encode(), ec.ECDSA(hashes.SHA256()))
-            return json.dumps({'public': self.public, 'message': message, 'signature': b64u(signature)})
+            return json.dumps({'public': self.public, **self.MORE, 'message': message, 'signature': b64u(signature)})
         return body
 
     def change(self, client, side, answer):
@@ -403,6 +406,21 @@ class Phone:
         return re.sub(rb'Content-Length: \d+', b'Content-Length: <length>', head) + b'\r\n\r\n' + json.dumps(reply).encode()
 
 
+class Remote(Phone):
+    """A synthetic phone with AKDBX Remote."""
+
+    DOMAIN = b'akdbx-android-remote-v1\0'
+    MORE = {'remote': True}
+
+    def renew(self):
+        super().renew()
+        # The session, the requests of the command line, and the ones with a screen or a list of apps.
+        self.session, self.asked, self.shown = 'x', ['0' * 32], []
+
+    def change(self, client, side, answer):
+        return answer
+
+
 def spki(key):
     return key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
 
@@ -412,6 +430,7 @@ class Round:
 
     def __init__(self, chance, pair, setup, seeded, seen, phone, phones):
         self.phone, self.phones = phone, phones
+        self.remote = Remote(setup['certificate'], phone.hardware)
         self.chance, self.pair, self.setup, self.seeded, self.seen = chance, pair, setup, seeded, seen
         self.key, self.stranger = Authenticator(chance), Authenticator(chance)
         self.pages, self.used, self.entries, self.setup_tokens, self.requests = [], [], [], [], []
@@ -864,8 +883,11 @@ class Round:
             target = pick(['/android/v1?', '/android/v1?token=x', '/android/v1/', '/android/v1#x', '/android'])
         if not self.https:
             all_headers.append(('Tailscale-User-Login', 'ann'))
-        answer = self.pair.http(pick(['POST'] * 60 + ['GET', 'PUT', 'HEAD']), target, all_headers, body,
-                                change=functools.partial(self.phone.change, client), **options)
+        change = functools.partial(self.phone.change, client)
+        if len(body(str) if callable(body) else body) > 96 * 1024:
+            # Neither broker reads a large body that it refuses, so the refusal can get lost with the connection.
+            change = lambda side, answer: answer if answer.startswith(b'HTTP/1.0 200') else b'HTTP/1.0 403 Forbidden\r\n\r\n'
+        answer = self.pair.http(pick(['POST'] * 60 + ['GET', 'PUT', 'HEAD']), target, all_headers, body, change=change, **options)
         _, _, text = answer.partition('\r\n\r\n')
         try:
             reply = json.loads(text)
@@ -878,7 +900,7 @@ class Round:
     def call_phone(self, request, name, client=None):
         """Get a challenge and send a signed request. A few of them are damaged."""
         chance, pick, phone = self.chance, self.chance.choice, self.phone
-        reply = self.send_phone(json.dumps({'public': phone.public}), 'challenge')
+        reply = self.send_phone(json.dumps({'public': phone.public, **phone.MORE}), 'challenge')
         nonce = reply.get('nonce', 'x' * 43)
         phone.is_paired = 'nonce' in reply
         request = {**request, 'nonce': nonce}
@@ -949,8 +971,114 @@ class Round:
             request['app'] = 'org.example.app'
         return request, client
 
+    def visit_remote(self):
+        """The command line and the phone of a session of AKDBX Remote."""
+        own, self.phone = self.phone, self.remote
+        try:
+            self.step_remote()
+        finally:
+            self.phone = own
+
+    def step_remote(self):
+        chance, pick, phone = self.chance, self.chance.choice, self.phone
+        value = chance.random()
+        call = lambda kind, **more: self.call_phone({'kind': kind, 'session': phone.session, **more}, kind)
+        if not phone.is_paired and value < .8:
+            # Sometimes the approval is for the other app.
+            answer = self.request({'action': pick(['android-remote-pair'] * 9 + ['android-pair']), 'device': phone.code,
+                                   **pick([{}, {}, {'passwords': True, 'sites': ['x']}])})
+            if 'pairing_url' in answer:
+                target = answer['pairing_url'].removeprefix(self.setup['base'])
+                self.visit('GET', target)
+                self.visit('POST', target, *self.encode(self.credentials(''), [('confirmed', 'yes')]))
+                phone.session = call('remote-start', whole=pick([True, True, False, 1])).get('session', 'x')
+        elif value < .03:
+            self.request({'action': pick(['android-unpair', 'android-pairing-status']), 'device': phone.code})
+        elif value < .06:
+            self.pair({'do': 'clock', 'seconds': pick([1, 29, 30, 31, 61, 3601])})
+        elif value < .1:
+            phone.session = call('remote-start', whole=pick([True, True, True, False, None])).get('session', phone.session)
+        elif value < .12:
+            call(pick(['remote-stop', 'status', 'password', 'remote-start ']), origin='https://example.com')
+        elif value < .14:
+            self.send_phone(json.dumps({'public': phone.public, **pick([{}, {'remote': 1}, {'remote': False}, {'remote': True, 'announce': True},
+                                                                        {'remote': True, 'x': 1}])}), 'odd body')
+        elif value < .3:
+            self.read_remote(pick([None, None, *phone.asked[-3:], 5, 'x']))
+        else:
+            self.act_remote(call)
+
+    def act_remote(self, call):
+        """A new request of the command line, and what the phone does with it."""
+        chance, pick, phone = self.chance, self.chance.choice, self.phone
+        ref, text = pick(['0a1b2c-1', '0a1b2c-300']), pick(['', 'Hello', '-é"\n中', '中' * 4000])
+        op, more = pick([
+            ('view', {}), ('view', {}), ('view', {}), ('apps', {}), ('apps', {}), ('home', {}), ('back', {}), ('open', {'value': 'org.example.maps'}),
+            ('scroll', {'value': pick(['forward', 'back']), 'ref': ref}), ('tap', {'ref': ref}), ('enter', {'ref': ref, 'value': 'anyway'}),
+            ('type', {'ref': ref, 'text': text}), ('add', {'ref': ref, 'text': text, 'value': pick([None, 'anyway'])})])
+        if chance.random() < .15:
+            more = {**more, pick(['value', 'ref', 'text']): pick([None, 5, '', 'x', 'anyway', '0a1b2c-0', '0A1b2c-1', '0a1b2c-1000', '中' * 4001, 'a b', []])}
+        answer = self.request({'action': 'android-remote', 'device': phone.code, 'op': op if chance.random() < .97 else pick(['press', None, 5]), **more})
+        self.seen[f'remote {op}: {answer.get("error", "ok")[:60]}'] += 1
+        key = answer.get('id', phone.asked[-1])
+        phone.asked.append(key)
+        if chance.random() < .9:
+            call('remote-next')
+        if chance.random() < .9:
+            sent = {'view': {'screen': self.screen()}, 'apps': {'apps': self.apps()}}.get(op, {})
+            result = pick(['performed'] * 8 + ['unseen', 'unavailable', 'paused', 'protected', 'pending', 'x', None])
+            for _ in range(pick([1, 1, 1, 2])):
+                call('remote-result', id=key if chance.random() < .95 else pick(phone.asked), result=result, **sent)
+            self.read_remote(key)
+            if sent:
+                parts = 1
+                for part in range(20):
+                    if part >= parts or chance.random() < .05:
+                        break
+                    asked = part if chance.random() < .95 else pick([-1, 99, None, '0', 1.0, True])
+                    answer = self.request({'action': 'android-remote', 'device': phone.code, 'op': 'screen', 'value': key, 'part': asked})
+                    self.seen[f'remote screen: {answer.get("error", "ok")}'] += 1
+                    parts = answer.get('parts', 0)
+
+    def read_remote(self, key):
+        answer = self.request({'action': 'android-remote', 'device': self.phone.code, 'op': 'status', 'value': key})
+        self.seen[f'remote status: {answer.get("error", answer.get("state", answer.get("online")))}'] += 1
+
+    def apps(self):
+        chance, pick = self.chance, self.chance.choice
+        apps = [{'package': f'org.example.app{number}', 'name': pick(['Maps', 'é"中', '中' * 100]), 'more': 1} for number in range(pick([0, 1, 2, 300, 1000]))]
+        return self.odd(apps, [None, {}, [{}], [5], 'x', [{'package': 'a b', 'name': 'x'}], [{'package': 'a', 'name': 'x' * 101}], [{'package': 'a', 'name': 5}],
+                               [{'package': 'a', 'name': 'x'}] * 1001])
+
+    def screen(self):
+        chance, pick = self.chance, self.chance.choice
+        element = lambda: {'text': pick(['', 'Next', 'é"\n中', 'x' * 200]), 'box': [chance.randrange(4097) for _ in range(4)],
+                           **{name: chance.random() < .5 for name in ('tap', 'scroll', 'type', 'empty', 'cut')}}
+        elements = [element() for _ in range(pick([0, 1, 5, 300]))]
+        if elements and chance.random() < .3:
+            wrong = {'text': [None, 5, 'x' * 201, 'x' * 4001, 'é' * 4000], 'box': [None, [], [0, 0, 1], [0, 0, 1, 4097], [0, 0, 1, -1], [0, 0, 1, 1.0], [0, 0, 1, True], 'abcd'],
+                     'tap': [None, 0, 'x'], 'type': [1, None], 'cut': [None, 1]}
+            name = pick(list(wrong))
+            elements[-1] = {**elements[-1], name: pick(wrong[name])}
+        screen = {'app': 'org.example.mail', 'width': pick([1, 720, 4096]), 'height': 1600, 'truncated': chance.random() < .5, 'elements': elements, 'more': 1,
+                  'image': base64.b64encode(b'\xff\xd8\xff' + chance.randbytes(pick([0, 100, 200_000]))).decode()}
+        if chance.random() < .2:
+            wrong = {'app': [None, 'a b', '', 'x' * 256], 'width': [0, 4097, 720.0, '720', None, True], 'truncated': [None, 1], 'elements': [None, 5, [{}], [element()] * 301],
+                     'image': [None, 5, '', '?', 'AAAA', '/9j/', '/9j/A', '/9j/\n', '/9j/é', base64.b64encode(b'\xff\xd8\xff' + bytes(512 * 1024)).decode()]}
+            name = pick(list(wrong))
+            screen[name] = pick(wrong[name])
+            if chance.random() < .2:
+                del screen[name]
+        return self.odd(screen, [None, [], 5, {}])
+
+    def odd(self, value, others):
+        """Mostly the value."""
+        return value if self.chance.random() < .85 else self.chance.choice(others)
+
     def visit_phone(self):
         chance, pick, phone = self.chance, self.chance.choice, self.phone
+        if self.https and chance.random() < .3:
+            return self.visit_remote()
         value = chance.random()
         if self.https and not phone.is_paired and value < .8:
             limits = pick([{}, {}, {}, {'groups': ['Work']}, {'groups': ['Home', 'Work/Deep']}, {'sites': ['example.com']}, {'passwords': False}, {'register': False}])

@@ -579,6 +579,16 @@ impl Lab {
         self.fill_until(pinned, mode, origin, clock::monotonic() + 30.0)
     }
 
+    /// Fill a code into a page of the login host.
+    fn fill_code(&self, pinned: &Value, code: &str) -> Result<(), DeliveryError> {
+        let mut pin = self
+            .passwords
+            .consume(pinned["target"].as_str().unwrap())
+            .map_err(|_| DeliveryError { started: false })?;
+        let deadline = clock::monotonic() + 30.0;
+        self.passwords.deliver(&mut pin, Mode::Totp, "", code, &origins(LOGIN), &|| true, deadline)
+    }
+
     fn read(&self, pinned: &Value, origin: &str) -> cdp::Result<String> {
         let mut pin = self.passwords.consume(pinned["target"].as_str().unwrap())?;
         let value = self.passwords.read(&mut pin, &origins(origin), &|| true, clock::monotonic() + 30.0)?;
@@ -845,14 +855,144 @@ fn codes_fill_only_as_a_whole(lab: &Lab) {
         let pinned = lab.pin(&request).unwrap();
         assert_eq!(lab.fill(&pinned, Mode::Totp, "https://sso.example.com"), Ok(()));
         assert_eq!(lab.observer.frame(&frame, "[otp.value, username.value]"), json!(["050471", ""]));
-        // A field for one digit never gets the code.
+        // A field for one digit that is not the first box of a split code never gets the code.
         lab.observer.frame(&frame, "otp.value=''; otp.maxLength=1");
+        assert_eq!(lab.pin(&request), refused("field-kind"));
+        assert_eq!(lab.observer.frame(&frame, "otp.value"), "");
+        // Neither does a field that becomes one after the pin.
+        lab.observer.frame(&frame, "otp.removeAttribute('maxlength')");
         let pinned = lab.pin(&request).unwrap();
+        lab.observer.frame(&frame, "otp.maxLength=1");
         assert_eq!(
             lab.fill(&pinned, Mode::Totp, "https://sso.example.com"),
             Err(DeliveryError { started: false })
         );
         assert_eq!(lab.observer.frame(&frame, "otp.value"), "");
+    }
+}
+
+/// Boxes for one digit each, on a page that keeps the code in its own state: each edit builds the next code from the
+/// last drawn one, draws every box from it and moves the focus to the next box.
+const SPLIT_PAGE: &str = r#"(({boxes, attributes, halves, style, extra}) => {
+  const row = Array.from({length: boxes}, (_, i) =>
+    `<div><input id="b${i}" maxlength=1 ${attributes} ${(extra || {})[i] || ''}></div>`);
+  const half = inputs => '<div style="display:flex">' + inputs.join('') + '</div>';
+  document.body.innerHTML = '<input id="key" disabled value="unrelated"><div id="group" style="display:flex;gap:4px;' +
+    (style || '') + '">' + (halves ? half(row.slice(0, boxes / 2)) + '<b>-</b>' + half(row.slice(boxes / 2)) : row.join('')) +
+    '</div>';
+  const all = [...document.querySelectorAll('#group input')];
+  window.splitBoxes = all; window.keyEvents = 0; window.completed = []; window.edits = 0; window.closeAfter = null;
+  document.onkeydown = () => keyEvents++;
+  let code = Array(boxes).fill('');
+  all.forEach((e, i) => {
+    e.style.width = '20px';
+    e.addEventListener('input', () => {
+      edits++;
+      code = code.map((d, n) => n === i ? e.value : d);
+      all.forEach((other, n) => { other.value = code[n]; });
+      if (closeAfter === i) all.forEach(other => { other.disabled = true; });
+      if (code.join('').length === boxes) { completed.push(code.join('')); all.forEach(other => { other.disabled = true; }); }
+      else if (i + 1 < boxes) all[i + 1].focus();
+    });
+  });
+})"#;
+const BLANK_URL: &str = "https://login.example.com/blank";
+const NO_DIGIT: &str = "splitBoxes.every(e => e.value === '') && edits === 0 && keyEvents === 0";
+
+/// Draw the boxes, focus one of them and give the request that pins it.
+fn split_page(lab: &Lab, selector: &str, changes: Value) -> Object {
+    let frame = lab.open(BLANK_URL, BLANK_URL);
+    let mut options = json!({"boxes": 6, "attributes":
+                             "type=text inputmode=numeric pattern=\"[0-9]*\" placeholder=0"});
+    options.as_object_mut().unwrap().extend(object(changes));
+    lab.observer.top(&format!("{SPLIT_PAGE}({options})"));
+    lab.activate(lab.window);
+    lab.observer.top(&format!("window.focus(); document.querySelector('{selector}').focus()"));
+    wait("the focus of the page", || (lab.observer.top("document.hasFocus()") == true).then_some(()));
+    with(&lab.request(BLANK_URL, &frame, Mode::Totp, None), json!({"selector": selector}))
+}
+
+fn a_split_code_fills_one_digit_into_each_box(lab: &Lab) {
+    for (options, code) in [
+        (json!({}), "050471"),
+        (json!({"halves": true}), "050471"),
+        (json!({"attributes": "type=tel autocomplete=one-time-code"}), "050471"),
+        (json!({"attributes": "type=password aria-label=\"OTP digit\""}), "050471"),
+        (json!({"attributes": r#"type=text pattern="\d{1}" autocomplete=off"#}), "050471"),
+        (json!({"boxes": 8}), "07081804"),
+        (json!({"boxes": 8, "halves": true}), "07081804"),
+    ] {
+        let request = split_page(lab, "#b0", options.clone());
+        let pinned = lab.pin(&request).unwrap_or_else(|error| panic!("{options}: {error}"));
+        assert_eq!(lab.fill_code(&pinned, code), Ok(()), "{options}");
+        let found = lab.observer.top("[completed, edits, keyEvents, key.value]");
+        assert_eq!(found, json!([[code], code.len(), 0, "unrelated"]), "{options}");
+        assert_eq!(lab.fill_code(&pinned, code), Err(DeliveryError { started: false }));
+    }
+}
+
+fn other_groups_of_boxes_get_no_digit(lab: &Lab) {
+    let extra = |number: &str, attributes: &str| json!({"extra": {number: attributes}});
+    for (selector, options) in [
+        // Not the first box.
+        ("#b1", json!({})),
+        ("#b0", json!({"boxes": 4})),
+        ("#b0", json!({"boxes": 5})),
+        ("#b0", json!({"boxes": 7})),
+        ("#b0", json!({"boxes": 9})),
+        // Eight boxes and a code of six digits.
+        ("#b0", json!({"boxes": 8})),
+        // Boxes that also take the letters of a recovery code.
+        ("#b0", json!({"attributes": "type=text pattern=\"[A-Za-z0-9]*\""})),
+        ("#b0", json!({"attributes": "type=text pattern=\"[0-9]{6}\""})),
+        ("#b0", json!({"attributes": "type=text autocomplete=cc-number"})),
+        ("#b0", extra("3", "aria-label=\"Card number\"")),
+        ("#b0", extra("3", "style=\"opacity:0\"")),
+        ("#b0", extra("3", "disabled")),
+        ("#b0", extra("3", "readonly")),
+        ("#b0", json!({"attributes": "", "extra": {"5": "type=hidden"}})),
+        ("#b0", json!({"style": "flex-direction:row-reverse"})),
+        ("#b0", json!({"style": "flex-direction:column"})),
+    ] {
+        let request = split_page(lab, selector, options.clone());
+        if let Ok(pinned) = lab.pin(&request) {
+            assert_eq!(lab.fill_code(&pinned, "050471"), Err(DeliveryError { started: false }), "{options}");
+        }
+        assert_eq!(lab.observer.top(NO_DIGIT), true, "{options}");
+    }
+}
+
+fn a_changed_box_ends_the_pin_of_a_split_code(lab: &Lab) {
+    for change in [
+        "b3.remove()",
+        "b3.outerHTML='<input id=b3 maxlength=1>'",
+        "b3.maxLength=2;b3.maxLength=1",
+        "b3.disabled=true",
+        "b3.style.display='none'",
+        "b3.setAttribute('aria-label','Card number')",
+        "b1.focus()",
+        "group.insertAdjacentHTML('beforeend','<input maxlength=1>')",
+        "group.style.flexDirection='row-reverse'",
+    ] {
+        let pinned = lab.pin(&split_page(lab, "#b0", json!({}))).unwrap();
+        lab.observer.top(&format!("{change}; null"));
+        assert_eq!(lab.fill_code(&pinned, "050471"), Err(DeliveryError { started: false }), "{change}");
+        assert_eq!(lab.observer.top(NO_DIGIT), true, "{change}");
+    }
+}
+
+fn a_page_that_stops_a_split_code_gets_no_more_digits(lab: &Lab) {
+    for stop in [
+        "closeAfter = 2",
+        "b2.addEventListener('input', () => b3.remove())",
+        "b2.addEventListener('input', () => history.pushState(null, '', '/other'))",
+    ] {
+        let request = split_page(lab, "#b0", json!({}));
+        lab.observer.top(&format!("{stop}; null"));
+        let pinned = lab.pin(&request).unwrap();
+        assert_eq!(lab.fill_code(&pinned, "050471"), Err(DeliveryError { started: true }), "{stop}");
+        let left = "edits === 3 && completed.length === 0 && splitBoxes.slice(3).every(e => e.value === '')";
+        assert_eq!(lab.observer.top(left), true, "{stop}");
     }
 }
 
@@ -1552,6 +1692,10 @@ fn the_main_document_in_a_real_browser() {
         a_login_writes_both_fields_before_any_page_handler,
         a_page_without_the_focus_has_one_reason,
         codes_fill_only_as_a_whole,
+        a_split_code_fills_one_digit_into_each_box,
+        other_groups_of_boxes_get_no_digit,
+        a_changed_box_ends_the_pin_of_a_split_code,
+        a_page_that_stops_a_split_code_gets_no_more_digits,
     );
 }
 

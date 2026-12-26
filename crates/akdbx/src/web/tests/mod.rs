@@ -7,6 +7,7 @@ mod listener;
 mod pairing;
 mod phones;
 mod quick;
+mod remote;
 mod results;
 mod saves;
 mod sms;
