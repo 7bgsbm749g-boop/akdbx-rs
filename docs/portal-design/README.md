@@ -42,6 +42,8 @@ same `Success` or `Failure`, and the result text appears under the button.
 Motion follows the original design: an 800 ms sheet entrance, staggered fields,
 slow ambient lighting and a subtle button glint. These effects run only with
 `prefers-reduced-motion: no-preference`.
+The ambient lights move five times a second, both at the same moment, because each
+move redraws the page and the sheet's live blur.
 
 Password fields have a keyboard-accessible eye button with a stable accessible
 name and a pressed state that means visible. Values start hidden, and are hidden
