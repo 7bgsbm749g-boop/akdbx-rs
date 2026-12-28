@@ -47,6 +47,33 @@ class Unlock(Labs):
         self.refused('locked', self.lab.akdbx, 'search', 'Example')
         self.assertNotEqual(self.lab.akdbx('status')['unlock_url'], status['unlock_url'])
 
+    def test_the_background_drift_redraws_at_most_five_times_a_second(self):
+        page = self.lab.browser.tab(self.lab.akdbx('status')['unlock_url'])
+        # A computer with animations turned off, such as a Windows server, plays no drift.
+        page.call('Emulation.setEmulatedMedia',
+                  {'features': [{'name': 'prefers-reduced-motion', 'value': 'no-preference'}]})
+        # Each new position of a light redraws the blurred sheet above it, so count the positions in two
+        # seconds of animation time, at the start and at the fastest part, and compare the two lights.
+        changes = page.run("""(() => {
+          const lights = [...document.querySelectorAll('.light')];
+          const animations = lights.map(light => light.getAnimations()[0]);
+          animations.forEach(animation => animation.pause());
+          return [0, 11000].map(start => lights.map((light, i) => {
+            const at = []; let last = null;
+            for (let t = start + 5; t < start + 2000; t += 10) {
+              animations[i].currentTime = t;
+              const now = getComputedStyle(light).transform;
+              if (last !== null && now !== last) at.push(t);
+              last = now;
+            }
+            return at;
+          }));
+        })()""")
+        page.close()
+        for first, second in changes:
+            self.assertTrue(1 <= len(first) <= 10, first)
+            self.assertEqual(first, second)  # The lights move together, so they share each redraw.
+
     def test_three_wrong_passwords_end_the_link(self):
         link = self.lab.akdbx('status')['unlock_url']
         page = self.lab.browser.tab(link)
