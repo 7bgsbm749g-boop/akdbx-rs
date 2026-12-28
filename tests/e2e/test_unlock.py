@@ -49,6 +49,9 @@ class Unlock(Labs):
 
     def test_the_background_drift_redraws_at_most_five_times_a_second(self):
         page = self.lab.browser.tab(self.lab.akdbx('status')['unlock_url'])
+        # A computer with animations turned off, such as a Windows server, plays no drift.
+        page.call('Emulation.setEmulatedMedia',
+                  {'features': [{'name': 'prefers-reduced-motion', 'value': 'no-preference'}]})
         # Each new position of a light redraws the blurred sheet above it, so count the positions in two
         # seconds of animation time, at the start and at the fastest part, and compare the two lights.
         changes = page.run("""(() => {
